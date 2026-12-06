@@ -19,6 +19,17 @@ jobs:
       - name: Run pure-module host tests
         run: npm run fw:test
 
+  simulator:
+    name: simulator visual diff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and curl
+        run: sudo apt-get update && sudo apt-get install -y clang curl
+      - name: Render fixtures and diff against committed references
+        # LVGL 9.6.0 is fetched at the tag the firmware pins, so this job needs no ESP-IDF.
+        run: npm run sim:check
+
   secrets:
     name: secret scan
     runs-on: ubuntu-latest

@@ -1,0 +1,11 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": false, "heap": 71 },
+  "screen": {
+    "title": "Deploy",
+    "rows": [
+      { "id": "build", "type": "status", "label": "Build", "value": "passed", "tone": "ok" },
+      { "id": "deploy", "type": "action", "label": "Deploy", "action": { "kind": "event", "event": "deploy" } }
+    ]
+  },
+  "alert": { "title": "Deploy failed", "body": "Check the build logs", "tone": "err", "sticky": true }
+}

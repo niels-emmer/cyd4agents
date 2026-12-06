@@ -1,0 +1,16 @@
+{
+  "status": { "wifi": true, "ip": "10.0.0.42", "ha": false, "heap": 58 },
+  "screen": {
+    "title": "Status",
+    "rows": [
+      { "id": "cpu", "type": "status", "label": "CPU", "value": "42", "unit": "%", "tone": "warn" },
+      { "id": "mem", "type": "status", "label": "Memory", "value": "81", "unit": "%", "tone": "err" },
+      { "id": "disk", "type": "status", "label": "Disk", "value": "12", "unit": "%", "tone": "muted" },
+      { "id": "lamp", "type": "toggle", "label": "Lamp", "on": false, "entity": "light.desk" },
+      { "id": "fan", "type": "stepper", "label": "Fan", "value": 2, "min": 0, "max": 5, "step": 1, "entity": "fan.desk", "service": "fan.set_speed", "field": "speed" },
+      { "id": "refresh", "type": "action", "label": "Refresh", "action": { "kind": "event", "event": "refresh" } },
+      { "type": "divider" },
+      { "id": "uptime", "type": "status", "label": "Uptime", "value": "3d", "tone": "ok" }
+    ]
+  }
+}
