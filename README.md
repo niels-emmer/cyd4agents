@@ -5,6 +5,18 @@
 **Status: documentation of an approved design; implementation has not started (M0).** The contracts
 below are the target. Nothing here is running yet.
 
+## Documentation
+
+Two audiences, two entry points, deliberately:
+
+- **`README.md` (this file) is the human manual.** What it is, how to build, flash, provision and use
+  it, where to look when it breaks. It is sufficient to go from a clone to a working device.
+- **[`AGENTS.md`](AGENTS.md) and [`docs/`](docs/) are the agent contract and governance.** Architecture,
+  invariants, the wire contract, the session process, decisions and the threat model. An agent — or a
+  human changing behaviour — starts at `AGENTS.md`, which routes into `docs/`.
+
+Operator facts live here. Rules for changing the device correctly live there.
+
 ## Why
 
 Agents can write text, but they cannot *show* a value in the room or *ask* a person a question
@@ -48,6 +60,33 @@ persists it across reboots, and renders a live Home Assistant panel even when no
 | Build | Docker image `espressif/idf:release-v6.2`; `esptool` on the host for flashing |
 | Tooling | Node (≥ 22) **build/flash/provision only** — no runtime dependency |
 | Tests | Host clang tests of pure modules; LVGL simulator with pixel-diff in CI |
+
+## Hardware
+
+The target is the **Sunton ESP32-2432S028R** ("CYD"), original micro-USB revision (the CYD2USB
+revision adds USB-C and different panel batches). Sources: [board overview](https://www.espboards.dev/esp32/cyd-esp32-2432s028/)
+· [datasheet](https://cdn.espboards.net/boards/cyd-esp32-2432s028/docs/datasheet.pdf).
+
+| Part | Detail |
+|---|---|
+| SoC | ESP32 dual-core @ 240 MHz, **520 KB SRAM**, **4 MB flash**, **no PSRAM** |
+| Display | 2.8" 240×320 TFT, **ILI9341**; some later batches ship **ST7789** (wrong variant = white screen) |
+| Touch | XPT2046, resistive, single-point |
+| Serial | CH340 UART bridge (no native USB) |
+| RGB LED | **active-low**: R GPIO4, G GPIO16, B GPIO17 |
+| Extras | backlight GPIO21, speaker GPIO26 (8002A amp, DAC2), LDR GPIO34, BOOT GPIO0 |
+| Free | GPIO22, GPIO27; GPIO35 is input-only |
+
+| Function | Pins | Bus |
+|---|---|---|
+| Display (HSPI) | SCK 14, MOSI 13, MISO 12, CS 15, DC 2, BL 21 | SPI2 |
+| Touch (VSPI) | CLK 25, MOSI 32, MISO 39, CS 33, IRQ 36 | SPI3 |
+| microSD (unused) | CS 5, CLK 18, MISO 19, MOSI 23 | SPI3, separate CS |
+
+Two SPI buses, and they stay separate: sharing clock/MOSI hangs the display during init. There is no
+PSRAM, so the display draws in partial buffers and never allocates a full framebuffer. Construction
+notes and the full pin rationale are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#hardware);
+symptoms and fixes are in [`docs/DEBUGGING.md`](docs/DEBUGGING.md).
 
 ## Quick start
 
@@ -154,7 +193,7 @@ sim/                                                    host LVGL renderer for C
 tests/                                                  clang host tests of pure modules
 scripts/                                                fw-build.sh, fw-flash.sh, provision.mjs, sim-check.mjs
 tools/                                                  optional dev CLI (status/screen/ask/ha)
-docs/                                                   architecture, API, invariants, plan, decisions, debugging
+docs/                                                   architecture, API, invariants, process, plan, decisions, debugging
 package.json                                            dev tooling only — nothing at runtime
 ```
 

@@ -153,20 +153,37 @@ post-hoc excuse.
 **Flash:** re-partition to `factory` **2.0 MB** + `storage` SPIFFS **~1.94 MB** (D11). Removed
 protocol code offsets the added JSON/MCP/HTTP-client code; the image size is measured on every build.
 
-## Hardware map
+## Hardware
 
-| Function | Pins | Bus |
+Target board: **Sunton ESP32-2432S028R**, the original micro-USB revision (the CYD2USB revision adds
+USB-C and different panel batches). Sources: [board overview](https://www.espboards.dev/esp32/cyd-esp32-2432s028/)
+and [datasheet](https://cdn.espboards.net/boards/cyd-esp32-2432s028/docs/datasheet.pdf).
+
+- **SoC:** ESP32 dual-core at 240 MHz, **520 KB SRAM**, **4 MB flash**, **no PSRAM**.
+- **Display:** 2.8" 240×320 TFT with an **ILI9341** controller; some later batches ship **ST7789**,
+  so the panel is identified by behaviour, not silkscreen (wrong variant = white screen).
+- **Touch:** XPT2046, resistive, single-point.
+- **Serial:** CH340 UART bridge (no native USB).
+- **RGB LED:** **active-low**, R GPIO4 / G GPIO16 / B GPIO17.
+- **Extras:** backlight GPIO21; speaker GPIO26 through an 8002A amplifier on DAC2; LDR GPIO34;
+  BOOT GPIO0.
+
+| Function | Pins | Bus / note |
 |---|---|---|
-| Display ILI9341, landscape 320×240 | CLK 14, MOSI 13, MISO 12, CS 15, DC 2, BL 21 | HSPI (SPI2) |
+| Display ILI9341, landscape 320×240 | SCK 14, MOSI 13, MISO 12, CS 15, DC 2, BL 21 | HSPI (SPI2) |
 | Touch XPT2046 | CLK 25, MOSI 32, MISO 39, CS 33, IRQ 36 | VSPI (SPI3) |
-| SD card (unused in v1) | CS 5, CLK 18, MISO 19, MOSI 23 | VSPI (shared, separate CS) |
+| microSD (unused in v1) | CS 5, CLK 18, MISO 19, MOSI 23 | VSPI, separate CS |
 | RGB LED (active low) | R 4, G 16, B 17 | `ledc` |
-| LDR / speaker | 34 / 26 | — |
-| Free | 35 (input only), 22, 27 | — |
+| Backlight | 21 | `ledc` PWM |
+| Speaker | 26 | 8002A amp, DAC2 |
+| LDR | 34 | ADC |
+| BOOT button | 0 | strapping pin |
+| Free | 22, 27; 35 input-only | — |
 
 Two buses exist because the board wires them that way. Treating display and touch as one bus hangs
-the display during init; see [`DEBUGGING.md`](DEBUGGING.md#display-initialises-then-hangs). There are
-only three free GPIOs, so v1 adds no buttons, no key matrix and no audio (speaker deferred).
+the display during init; see [`DEBUGGING.md`](DEBUGGING.md#display-initialises-then-hangs). With only
+GPIO22/27 free (plus input-only 35), v1 adds no buttons, no key matrix and no audio — the speaker is
+deferred even though the amplifier is wired.
 
 ## Storage and state
 

@@ -60,7 +60,7 @@ Four traps produce identical silence. Check in this order — each was hit for r
 The ILI9341 is on HSPI (CLK 14, MOSI 13, MISO 12) and the XPT2046 on VSPI (CLK 25, MOSI 32, MISO 39).
 Initialising the touch controller on the display's bus hangs the display mid-init and looks exactly
 like a dead board. Two `spi_bus_config_t` instances, two `spi_bus_initialize` calls. See I1 and the
-[hardware map](ARCHITECTURE.md#hardware-map).
+[hardware map](ARCHITECTURE.md#hardware).
 
 ## Image fills about three quarters of the width, with a band of noise
 

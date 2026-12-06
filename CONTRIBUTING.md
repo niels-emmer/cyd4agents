@@ -2,7 +2,8 @@
 
 Read [`AGENTS.md`](AGENTS.md) first — it is the contract, and it applies to humans too. The rules in
 [`docs/INVARIANTS.md`](docs/INVARIANTS.md) are numbered so a reviewer can check them without reading
-the whole system; a change that breaks one is rejected regardless of tests.
+the whole system; a change that breaks one is rejected regardless of tests. The session ritual and
+the audit checklist are in [`docs/PROCESS.md`](docs/PROCESS.md).
 
 ## Getting set up
 
@@ -21,6 +22,19 @@ the whole system; a change that breaks one is rejected regardless of tests.
   touch [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests in one commit.
 - **Do not invent implemented behaviour.** If a piece is planned, say "planned (Mx)". The repo is
   allowed to be honest about what does not exist.
+
+## Ending a session
+
+Every work session — implementation, CI recovery, review follow-up, docs — closes with both gates in
+[`docs/PROCESS.md`](docs/PROCESS.md):
+
+1. **Docs in the same commit** as the behaviour they describe. A doc that contradicts the code is a
+   defect.
+2. **The security and code audit**, with its ten concrete checks, recorded in the session report or PR
+   body. A failed row blocks “done”; an inapplicable row is marked N/A with a reason.
+
+This applies to documentation-only and review-only sessions too: the static checks (secrets, bearer
+gate, docs integrity) are always in scope.
 
 ## Verification before requesting review
 

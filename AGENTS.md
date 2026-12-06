@@ -18,6 +18,21 @@ started. There is no firmware, no `package.json`, no simulator and no test suite
 expected to become true. Do not read a route, tool or invariant as implemented until its milestone
 status says so.
 
+## Documentation split
+
+Two audiences, two entry points, deliberately:
+
+- **`README.md` is the human manual.** What/why, features, quick start (build → flash → provision),
+  configuration, usage examples, troubleshooting pointers, repository layout, scripts, testing,
+  roadmap and license. A newcomer must be able to clone, build, flash and use the device from the
+  README alone.
+- **`AGENTS.md` and `docs/` are the agent contract and governance.** This file is the entry point:
+  architecture in one paragraph, hardware traps, build/verify commands, conventions, safety, and a
+  routing table into `docs/`. The deeper rules (invariants, API, process, decisions) live there.
+
+If a fact is needed to *operate* the device, it belongs in the README. If it is needed to *change* the
+device correctly, it belongs here or in `docs/`.
+
 ## Architecture in one paragraph
 
 An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, stateless, no SSE) and
@@ -38,6 +53,7 @@ network starts**, so it is a working dashboard with no agent and no WiFi.
 | Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
 | Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D12 with rejected alternatives |
 | Setting up a machine, building, flashing, provisioning, testing over LAN | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
+| Starting or ending any work session (docs + security audit ritual) | [`docs/PROCESS.md`](docs/PROCESS.md) |
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |
 | Anything involving the network surface or secrets | [`SECURITY.md`](SECURITY.md) and [`docs/threat-models/device.md`](docs/threat-models/device.md) |
 | Module boundaries, data flow, pin map, resource budget | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
@@ -47,7 +63,7 @@ network starts**, so it is a working dashboard with no agent and no WiFi.
 - **Two SPI buses, and they must stay separate.** Display (HSPI/SPI2): CLK 14, MOSI 13, MISO 12,
   CS 15, DC 2, backlight 21. Touch (VSPI/SPI3): CLK 25, MOSI 32, MISO 39, CS 33, IRQ 36. Sharing
   clock/MOSI hangs the display during init and looks exactly like a dead board. Full map:
-  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#hardware-map).
+  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#hardware).
 - **Landscape 320×240, no PSRAM, 4 MB flash.** The glass addresses 320 columns; a 240-wide
   framebuffer leaves a stale-GRAM band. Never allocate a full framebuffer (150 KB); partial draw
   buffers only, ≤ 15 KB (currently 20 lines = 12,800 bytes). See I1.
