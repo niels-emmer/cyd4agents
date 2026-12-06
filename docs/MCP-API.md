@@ -435,7 +435,7 @@ itself**, not `{"screen": …}`.
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
 | `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (bearer-gated) |
-| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated) |
+| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated); a pending prompt's option id answers it |
 
 `GET /api/events?after=0` and `POST /api/events/wait` exist so a script can follow taps without an
 MCP client. `POST /api/events/wait` uses the same async-handler pattern as `ask`, so it does not hold

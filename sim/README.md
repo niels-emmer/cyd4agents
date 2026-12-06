@@ -68,7 +68,8 @@ Fixtures and the reasons they exist:
 | `default.json` | title, `status`, `toggle`, `stepper`, `action`, `divider`, a live status strip |
 | `dense.json` | the 8-row maximum: tight row height, `ok`/`warn`/`err`/`muted` tones, toggle off |
 | `alert.json` | banner over the screen (sticky `err` alert) |
-| `modal.json` | offline strip (red) plus the blocking `ask` modal (urgent, two options) |
+| `modal.json` | offline strip (red) plus the blocking `ask` modal (urgent, short question, two options) |
+| `modal-long.json` | a wrapped question: the label wraps to two lines and the buttons start below it (guards the fixed-Y overlap regression) |
 
 Adding a fixture: drop a `*.json` in `sim/fixtures/`, then `npm run sim:check -- --update` to write its
 reference. `sim:check` picks up every `*.json` automatically; there is no list to keep in sync.
@@ -77,7 +78,7 @@ reference. `sim:check` picks up every `*.json` automatically; there is no list t
 
 **Covers:** row layout and sizing (1–8 rows, dividers), every row type (`status`, `toggle`, `stepper`,
 `action`, `divider`), tone colours, title and rule, the status strip (`wifi`/`offline`, IP, heap,
-alert count), the alert banner, and the ask modal (question wrap, options, cancel). Geometry, colours
+alert count), the alert banner, and the ask modal (short and wrapped questions, the three-line clamp with an ellipsis, options, cancel). Geometry, colours
 and text come from `ui.c` itself.
 
 **Does not cover:** the physical panel (colour calibration, MADCTL/mirror behaviour, gamma), touch

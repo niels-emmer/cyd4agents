@@ -19,6 +19,7 @@ the PPM capture workflow, is [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md).
 | Serial heartbeat (every ~6 s) | `alive uptime=… heap=… free_block=… wifi=<ip>\|down ha=up\|down rev=…` on the console |
 | What the panel actually shows | `curl -s -o /tmp/cyd.ppm http://<ip>/debug/screen.ppm -H "Authorization: Bearer <device-token>"` (P6 320×240) |
 | Replay a tap without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"ok"}'` |
+| Answer a pending prompt without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"<option-id>"}'` |
 | Why a request failed | the response body (`400` names the field; `401` means the token; `405` means the wrong method) |
 
 Only one process may hold the serial port. A stray `screen` session is the most common cause of
@@ -375,6 +376,11 @@ was not, the diff names the regression. Never loosen the pixel tolerance to make
   `{"promptId":7,"replaced":true}`.
 - A prompt that is never answered auto-cancels after 5 minutes; the modal disappearing on its own is
   expected.
+- An **MCP** `tools/call` `ask` runs the blocking wait on the single HTTP worker, so every other route
+  is unreachable for the window: a `/debug/screen.ppm` capture or `/debug/click` sent mid-call times
+  out. The REST mirror `POST /api/ask` is async and keeps the server responsive. Otherwise capture or
+  tap **after** the call returns — a timed-out `ask` leaves the modal up because the prompt stays
+  pending.
 
 ## A second `ask` replaced the first
 

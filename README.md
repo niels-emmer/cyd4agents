@@ -418,7 +418,7 @@ Same handlers, same bearer gate, same limits. Bodies are the tool arguments dire
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
 | `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (gated) |
-| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap (gated) |
+| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap (gated); a pending prompt's option id answers it |
 
 Unknown paths return `401` without a token and `404` when authenticated.
 

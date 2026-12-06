@@ -227,7 +227,7 @@ Two bearer-gated routes exist for bring-up only, not as product API:
 
 - `GET /debug/screen.ppm` — streams the LVGL framebuffer as a 320×240 PPM (`P6`) via the flush hook;
   no full framebuffer is allocated.
-- `POST /debug/click {"id":"<row>"}` — replays a row action from the LVGL task without a physical tap
+- `POST /debug/click {"id":"<row>"}` — replays a row action from the LVGL task without a physical tap; a pending prompt's option id answers it
   (used to reproduce the stack overflow above).
 
 ## Storage and state
