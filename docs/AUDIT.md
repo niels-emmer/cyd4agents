@@ -3,8 +3,9 @@
 Point-in-time security and code audit of the integrated tree: five finished worker branches merged
 into `main` plus the glue that connects them (HA-config surface, self-describing tools, `help`,
 discovery, async `events/wait`). It follows the ten checks in [`PROCESS.md`](PROCESS.md). This
-session was **local only**: no push, no PR. The firmware was built, flashed once and exercised on the
-accepted board.
+session was **local only**: no push, no PR. The firmware was built, flashed and exercised on the
+accepted board; after the final HA-config guard it was rebuilt and reflashed once so the board runs
+the audited image.
 
 Commands run for this audit:
 
@@ -40,7 +41,7 @@ npm run fw:build       # Docker; image 1,407,280 bytes (0x157930), 33 % of 2.0 M
 | F3 | Medium | `ask`/`wait_for_answer` held an HTTP worker for ≤25 s; `/api/events/wait` polled on a worker. | **fixed** | Async handler + short-lived task for all three blocking paths; one response per request; completion on every path. |
 | F4 | Low | Screen store was a single file, no read-back or second slot. | **fixed** | Two slots (`/spiffs/screen.0/.1`), inactive-slot write, byte-for-byte read-back, NVS pointer commit, legacy migration; `tests/test_store.c`. |
 | F5 | Low | Bearer compare was `strcmp`. | **fixed** | Constant-time `cyd_ct_equal` (volatile fold), host-tested in `tests/test_httpd_helpers.c`. |
-| F6 | Low | `GET /` was a public health alias and `/*` returned an unauthenticated `404`. | **superseded** | `/` is now a static landing page, discovery is `/‑.well-known/mcp.json`, the catch-all is gated (unauth `401`). [D14](decisions/D14-intentional-public-routes.md). |
+| F6 | Low | `GET /` was a public health alias and `/*` returned an unauthenticated `404`. | **superseded** | `/` is now a static landing page, discovery is `/.well-known/mcp.json`, the catch-all is gated (unauth `401`). [D14](decisions/D14-intentional-public-routes.md). |
 | F7 | Low | `set_brightness` applied but did not persist. | **fixed** | Persisted in NVS on both the REST and MCP paths; restored after display init. |
 | F8 | Low | No simulator or automated visual gate. | **fixed** | `sim/` renders the firmware's own UI with LVGL 9.6; `sim:check` diffs 4 fixtures; CI job added. References regenerated for the hidden title bar. |
 | F9 | Info | Dead static `patch_value()`; missing `<stdlib.h>`. | **fixed** | Helper removed in the store branch; `<stdlib.h>` was added in the prior consolidation; host build no longer needs `-Wno-unused-function`. |
