@@ -131,23 +131,6 @@ bool cyd_model_find_row(const char *id, cyd_row_t *out) {
     return found;
 }
 
-static bool patch_value(cyd_row_t *row, const char *value) {
-    if (row->type == CYD_ROW_STEPPER) {
-        double number = 0;
-        char *end = NULL;
-        number = strtod(value, &end);
-        if (end == value || *end != '\0') {
-            return false;
-        }
-        row->value_m = (int32_t)(number * 1000.0 + (number < 0 ? -0.5 : 0.5));
-        if (row->value_m < row->min_m) row->value_m = row->min_m;
-        if (row->value_m > row->max_m) row->value_m = row->max_m;
-        return true;
-    }
-    copy_str(row->value, sizeof(row->value), value);
-    return true;
-}
-
 bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err, size_t err_cap) {
     bool ok = false;
     lock();
