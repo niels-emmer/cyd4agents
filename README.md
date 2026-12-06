@@ -578,8 +578,9 @@ exercised with HA configured on the reference unit. See
 - **M0–M2** — toolchain, host tests, CI, simulator, `/health` + WiFi provisioning, screen model,
   LVGL renderer, two-slot persistence: **delivered**.
 - **M3–M4** — MCP layer with 18 self-describing tools, event ring, alerts, async `ask`: **delivered**.
-- **M5** — Home Assistant: client, poller and write-only runtime config delivered; **unconfigured on
-  the accepted unit**, so the real-light check is not yet run here.
+- **M5** — Home Assistant: client, per-entity poller, write-only runtime config, any-entity reads and
+  the all-scenes listing delivered and **exercised with HA configured** on the reference unit (a real
+  sensor read and a reversible `light.desk_light` toggle).
 - **M6–M8** — brightness persistence, RGB status, reconnect/backoff, offline render, dev endpoints,
   simulator in CI, discovery, `help`, integration hardening: **delivered**.
 - **M9** — README Agent API reference (all functions + examples): **done**.

@@ -61,7 +61,7 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | 13 | EoP | Path traversal or injection through a row id, entity, service, label or an HA scene query | Screen ids validated by slug regex; labels/data never interpolate into a request. `ha_call` `domain`/`service` use `[a-z0-9_]+` and `entity_id` `[a-z0-9_.]+` before the URL/body. `ha_scenes` uses one **fixed compile-time** template body with no caller input, so there is no template-injection surface; host-tested | mitigated |
 | 14 | EoP | An attacker on the LAN uses the device as a proxy to reach HA services it should not | Same as #12: the token's HA authorization is the limit; there is no device-side privilege escalation | accepted (residual) |
 | 15 | EoP | Physical USB access reflashes the device or rewrites credentials | None — USB is root by design; no secure boot, no flash encryption | accepted (B4) |
-| 16 | DoS | HA is slow/down and the poller blocks the renderer | HA on its own task, bounded timeouts, rows render `—`, retries back off (I11) | mitigated |
+| 16 | DoS | HA is slow/down and the poller blocks the renderer | HA on its own task, bounded timeouts, rows render `-`, retries back off (I11) | mitigated |
 | 17 | Tampering | A torn SPIFFS write leaves a half-screen | Two slots + read-back + NVS pointer commit; boot falls back to the other slot (I6) | mitigated |
 
 ## Accepted risks

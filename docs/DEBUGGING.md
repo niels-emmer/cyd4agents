@@ -434,7 +434,7 @@ weak USB port; a blocked LVGL task or a long HA call trips the task watchdog.
 
 1. **No prompt and no action** — a `status` row with no event binding and a `divider` are inert by
    design.
-2. **`toggle`/`stepper` with HA down** — the service call fails, the row shows `—`, and the failure
+2. **`toggle`/`stepper` with HA down** — the service call fails, the row shows `-`, and the failure
    is a tool error / event, not a silent success.
 3. **Action `kind:"none"`** — visual affordance only.
 4. **Touch mapping** — see the touch entry; a tap that lands on the wrong row still logs at INFO.

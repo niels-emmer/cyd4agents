@@ -124,7 +124,7 @@ The prompt has a 5-minute lifetime after which it auto-cancels and the panel ret
 4. A tap on a `toggle`/`stepper`/HA `action` sends `POST /api/services/<domain>/<service>` with
    `{"entity_id": …}` and optional data, after validating the components' charsets, then emits an
    event.
-5. A failed poll marks HA `down`; bound rows render `—` with a red dot and retries back off. Recovery
+5. A failed poll marks HA `down`; bound rows render `-` with a red dot and retries back off. Recovery
    is automatic and visible in `device_status.ha`.
 6. The endpoint can be reconfigured at runtime (`ha_config_get`/`ha_config_set` or
    `GET`/`POST /api/ha/config`); the token is write-only and the poller starts if it was idle.

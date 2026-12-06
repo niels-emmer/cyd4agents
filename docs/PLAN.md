@@ -98,7 +98,7 @@ endpoint is also configurable at runtime (`ha_config_get`/`ha_config_set`, `GET`
 /api/ha/config`) without ever returning the token.
 
 **Done when:** a bound sensor updates on the panel with no agent; tapping a toggle changes a real
-light; a scene button works; HA down shows `—` and recovers; a TLS-only HA is documented as a
+light; a scene button works; HA down shows `-` and recovers; a TLS-only HA is documented as a
 blocker, not worked around.
 
 **Status: exercised on the accepted unit with a real HA (2026-12-06).**
@@ -194,7 +194,7 @@ shadows are kept small and only the modal/paper cards use one.
 | 8 | `alert` appears and dismisses; sticky needs `dismiss` | device + human |
 | 9 | Bound sensor updates with no agent | device + HA |
 | 10 | Toggle and scene change real HA state | device + HA |
-| 11 | HA down renders `—` and recovers | device + HA |
+| 11 | HA down renders `-` and recovers | device + HA |
 | 12 | Boot with no WiFi renders the cached screen | device |
 | 13 | Ring overflow is counted and ordered | host test + device |
 | 14 | `sim:check` passes in CI | host |
