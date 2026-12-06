@@ -730,12 +730,19 @@ static bool is_bad_state(const char *state) {
 }
 
 static void poll_once(void) {
-    cyd_screen_t screen;
-    cyd_model_snapshot(&screen);
+    // Heap, not stack: `cyd_screen_t` is ~3.7 KB and this runs on the 6144-byte ha_poll task. A
+    // stack snapshot fit a simple 200 path but a failed poll (e.g. a 404 for a stale bound entity)
+    // adds enough to overflow and corrupt the scheduler (F15). A failed allocation just skips this
+    // cycle; the next poll retries.
+    cyd_screen_t *screen = malloc(sizeof(*screen));
+    if (screen == NULL) {
+        return;
+    }
+    cyd_model_snapshot(screen);
     bool changed = false;
     int polled = 0;
-    for (int i = 0; i < screen.row_count && polled < 8; i++) {
-        const cyd_row_t *row = &screen.rows[i];
+    for (int i = 0; i < screen->row_count && polled < 8; i++) {
+        const cyd_row_t *row = &screen->rows[i];
         if (row->type == CYD_ROW_DIVIDER || row->type == CYD_ROW_ACTION || row->entity[0] == '\0') {
             continue;
         }
@@ -763,6 +770,7 @@ static void poll_once(void) {
             }
         }
     }
+    free(screen);
     if (changed) {
         cyd_ui_sync(false);
     }

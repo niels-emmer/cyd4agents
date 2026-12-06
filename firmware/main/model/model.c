@@ -112,6 +112,15 @@ uint32_t cyd_model_struct_gen(void) {
     return gen;
 }
 
+// The current theme only. A compiled screen (welcome/ready) keeps the human's chosen preset without
+// copying the whole ~2 KB cyd_screen_t onto the caller's stack (main task is 6144 bytes).
+cyd_theme_t cyd_model_theme(void) {
+    lock();
+    const cyd_theme_t theme = s_screen.theme;
+    unlock();
+    return theme;
+}
+
 void cyd_model_set(const cyd_screen_t *screen) {
     lock();
     // rev is monotonic across screen_set and compiled screens: the incoming struct's rev is 0 and

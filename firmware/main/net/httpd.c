@@ -90,6 +90,11 @@ static char *read_body(httpd_req_t *req, size_t *out_len) {
 
 // Runs an API tool and sends its JSON result. `args` may be NULL (empty object).
 static esp_err_t run_tool(httpd_req_t *req, const char *tool, const char *args, size_t len) {
+    // Heap guard before the response allocation: a heavy tool is refused with a structured 503 here
+    // rather than after the 16 KB transport buffer is already held (see status.h).
+    if (cyd_tool_is_heavy(tool) && !cyd_heap_guard_admit(tool)) {
+        return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
+    }
     char *out = malloc(RESP_MAX);
     if (out == NULL) {
         return send_error(req, "500 Internal Server Error", "out of memory");
@@ -126,9 +131,17 @@ typedef struct {
 } async_tool_t;
 
 #define ASYNC_TOOL_STACK 6144
+// The PPM capture calls lv_refr_now() to render a whole frame. LVGL's normal task uses 10 KB for
+// exactly this; running it on the 6144-byte HTTP worker overflowed once a 5-row/stepper screen was
+// captured (F15). The capture therefore gets its own, larger task, and the worker returns at once.
+#define ASYNC_PPM_STACK 14336
 
 // Runs one API tool and sends exactly one response. Shared by the sync path and both async tasks.
 static void respond_tool(httpd_req_t *req, const char *tool, const char *args, size_t len) {
+    if (cyd_tool_is_heavy(tool) && !cyd_heap_guard_admit(tool)) {
+        send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
+        return;
+    }
     char *out = malloc(RESP_MAX);
     char err[160] = "";
     if (out == NULL) {
@@ -283,6 +296,12 @@ static esp_err_t mcp_post(httpd_req_t *req) {
     char *body = read_body(req, &len);
     if (body == NULL) {
         return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    }
+    // Gate a heavy tools/call before allocating the 16 KB response buffer, so the guard measures the
+    // heap the request starts with instead of double-counting the transport buffer (status.h).
+    if (cyd_body_calls_heavy_tool(body) && !cyd_heap_guard_admit("mcp")) {
+        free(body);
+        return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
     }
     char *out = malloc(RESP_MAX);
     if (out == NULL) {
@@ -524,6 +543,7 @@ static esp_err_t ha_config_post(httpd_req_t *req) {
 // --- development capture -----------------------------------------------------------------------
 
 static httpd_req_t *s_capture_req;
+static volatile bool s_ppm_busy;
 
 static void ppm_chunk(const uint8_t *data, size_t len) {
     if (s_capture_req != NULL) {
@@ -531,22 +551,59 @@ static void ppm_chunk(const uint8_t *data, size_t len) {
     }
 }
 
-static esp_err_t screen_ppm(httpd_req_t *req) {
-    // The PPM capture streams flushed bands and needs a working buffer; refuse it under the heap
-    // guard rather than fail mid-stream after sending a 200 and a header.
-    if (!cyd_heap_guard_admit("screen_ppm")) {
-        return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
-    }
+typedef struct {
+    httpd_req_t *req;
+} ppm_job_t;
+
+// Runs the whole-frame LVGL render and the PPM stream on a dedicated stack. See ASYNC_PPM_STACK.
+static void ppm_task(void *arg) {
+    ppm_job_t *job = (ppm_job_t *)arg;
+    httpd_req_t *req = job->req;
+    free(job);
     httpd_resp_set_status(req, "200 OK");
     httpd_resp_set_type(req, "image/x-portable-pixmap");
     char header[32];
     snprintf(header, sizeof(header), "P6\n%d %d\n255\n", BOARD_LCD_H_RES, BOARD_LCD_V_RES);
     httpd_resp_send_chunk(req, header, (ssize_t)strlen(header));
     s_capture_req = req;
-    const esp_err_t result = cyd_capture_stream(ppm_chunk);
+    cyd_capture_stream(ppm_chunk);
     s_capture_req = NULL;
     httpd_resp_send_chunk(req, NULL, 0);
-    return result == ESP_OK ? ESP_OK : ESP_FAIL;
+    s_ppm_busy = false;
+    httpd_req_async_handler_complete(req);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t screen_ppm(httpd_req_t *req) {
+    // The PPM capture renders a whole frame and needs a working buffer; refuse it under the heap
+    // guard rather than fail mid-stream after sending a 200 and a header.
+    if (!cyd_heap_guard_admit("screen_ppm")) {
+        return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
+    }
+    // One capture at a time: s_capture_req is a single slot, and a second concurrent stream would
+    // interleave frames. The dev endpoint returns a clear 503 instead.
+    if (s_ppm_busy) {
+        return send_error(req, "503 Service Unavailable", "capture already in progress");
+    }
+    httpd_req_t *copy = NULL;
+    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "async handler unavailable");
+    }
+    ppm_job_t *job = malloc(sizeof(*job));
+    if (job == NULL) {
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        return ESP_OK;
+    }
+    job->req = copy;
+    s_ppm_busy = true;
+    if (xTaskCreate(ppm_task, "http_ppm", ASYNC_PPM_STACK, job, tskIDLE_PRIORITY + 5, NULL) != pdPASS) {
+        s_ppm_busy = false;
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        free(job);
+    }
+    return ESP_OK;
 }
 
 // --- system ------------------------------------------------------------------------------------

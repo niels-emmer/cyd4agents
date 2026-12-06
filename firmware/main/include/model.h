@@ -103,8 +103,9 @@ void cyd_model_init(void);
 
 // Copies the current screen under the model lock.
 void cyd_model_snapshot(cyd_screen_t *out);
-
 uint32_t cyd_model_rev(void);
+// The current theme only (cheaper than a full snapshot for a compiled screen).
+cyd_theme_t cyd_model_theme(void);
 // Incremented only when the row structure changes (screen_set), so the UI can skip a rebuild.
 uint32_t cyd_model_struct_gen(void);
 

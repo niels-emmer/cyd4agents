@@ -623,23 +623,31 @@ static cyd_api_result_t brightness_call(const char *args, size_t len, char *out,
 // Tools that allocate a response/screen copy or issue an HA HTTP request. Kept in one place so the
 // MCP surface (via mcp.c) and the REST mirror (via httpd.c) gate identically; a new heavy tool must
 // be added here or it will bypass the heap guard.
-static bool tool_is_heavy(const char *tool) {
+bool cyd_tool_is_heavy(const char *tool) {
     return strcmp(tool, "screen_set") == 0 || strcmp(tool, "row_update") == 0 ||
            strcmp(tool, "ha_states") == 0 || strcmp(tool, "ha_call") == 0 ||
            strcmp(tool, "ha_scenes") == 0 || strcmp(tool, "ha_config_set") == 0;
 }
 
+// The JSON-RPC body is NUL-terminated by the transport. The tool name appears as a quoted string
+// whichever whitespace the client used, so a quoted-name scan finds a heavy tools/call without a
+// second full parse. A false positive only runs the guard, which is harmless.
+bool cyd_body_calls_heavy_tool(const char *body) {
+    static const char *const names[] = {"screen_set", "row_update", "ha_states",
+                                        "ha_call",    "ha_scenes",   "ha_config_set"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char pattern[24];
+        snprintf(pattern, sizeof(pattern), "\"%s\"", names[i]);
+        if (strstr(body, pattern) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, char *out, size_t cap,
                               char *err, size_t err_cap) {
     if (err != NULL && err_cap > 0) err[0] = '\0';
-    // Heavy tools rebuild the screen or make a Home Assistant request, all of which need a bounded
-    // allocation. Refuse them under the heap guard with its structured reason rather than gamble on
-    // an allocation and panic (status.h). Reads (/health, /api/device, screen_get, events_get,
-    // ha_config_get, help) are never gated: a status read must work even when the heap is tight.
-    if (tool_is_heavy(tool) && !cyd_heap_guard_admit(tool)) {
-        set_err(err, err_cap, "%s", cyd_heap_guard_error());
-        return CYD_API_UNAVAILABLE;
-    }
     if (strcmp(tool, "screen_get") == 0) return screen_get(out, cap, err, err_cap);
     if (strcmp(tool, "screen_set") == 0) return screen_set(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "row_update") == 0) return row_update(args, len, out, cap, err, err_cap);
