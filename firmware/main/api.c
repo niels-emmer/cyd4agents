@@ -412,7 +412,12 @@ static cyd_api_result_t scenes_call(char *out, size_t cap, char *err, size_t err
         set_err(err, err_cap, "home assistant is not configured");
         return CYD_API_UNAVAILABLE;
     }
-    cyd_ha_scenes_json(out, cap);
+    // Every scene HA knows about, read through a fixed server-side template. A failure is a clean
+    // 503, not an empty list, so "no scenes" is never confused with "HA unreachable".
+    if (cyd_ha_scenes_json(out, cap) < 0) {
+        set_err(err, err_cap, "home assistant unreachable or returned an invalid response");
+        return CYD_API_UNAVAILABLE;
+    }
     return CYD_API_OK;
 }
 

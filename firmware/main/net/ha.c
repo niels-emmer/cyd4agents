@@ -21,6 +21,12 @@ static const char *TAG = "ha";
 #define HA_KEY_TOKEN "ha_token"
 #define HA_TIMEOUT_MS 4000
 #define HA_BODY_MAX 2048
+// Scene listing: HA renders one line per scene through a fixed template. 48 matches the panel's
+// ceiling for a list a human could scan, and the body cap comfortably holds 48 realistic lines
+// (entity id + friendly name + separator); a longer name or a capped capture drops the line, never
+// the buffer.
+#define HA_SCENE_MAX 48
+#define HA_SCENE_BODY_MAX 4096
 
 static char s_base_url[97];
 static char s_token[257];
@@ -637,21 +643,86 @@ int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t
     return written;
 }
 
-int cyd_ha_scenes_json(char *out, size_t cap) {
-    cyd_screen_t screen;
-    cyd_model_snapshot(&screen);
+// The template is a compile-time constant: no request field, screen value or agent input is ever
+// interpolated into it, so there is no template-injection surface. JSON's "\n" escape decodes to a
+// real newline, so HA emits one "entity_id|friendly_name" line per scene.
+static const char HA_SCENE_TEMPLATE_BODY[] =
+    "{\"template\":\"{% for s in states.scene %}{{ s.entity_id }}|{{ s.name }}\\n{% endfor %}\"}";
+
+int cyd_ha_parse_scene_lines(const char *text, size_t len, char *out, size_t cap) {
+    if (out == NULL || cap < 3) return -1;
+    if (text == NULL) len = 0;
     int written = 0;
     size_t used = (size_t)snprintf(out, cap, "[");
-    for (int i = 0; i < screen.row_count && used + 64 < cap; i++) {
-        const cyd_row_t *row = &screen.rows[i];
-        if (row->type != CYD_ROW_ACTION || row->action.kind != CYD_ACTION_HA_SCENE) continue;
-        if (row->action.entity[0] == '\0') continue;
-        used += (size_t)snprintf(out + used, cap - used, "%s{\"entity\":\"%s\",\"name\":\"%s\"}",
-                                 written > 0 ? "," : "", row->action.entity, row->label);
+    size_t pos = 0;
+    while (pos < len && written < HA_SCENE_MAX) {
+        const char *line = text + pos;
+        size_t line_len = 0;
+        while (pos < len && text[pos] != '\n') {
+            pos++;
+            line_len++;
+        }
+        // Only a newline-terminated line is complete. A truncated final line is a capped capture,
+        // not a scene, and is dropped rather than guessed at.
+        if (pos >= len || text[pos] != '\n') break;
+        pos++;
+        size_t n = line_len;
+        if (n > 0 && line[n - 1] == '\r') n--;
+        if (n == 0) continue;
+
+        size_t sep = 0;
+        while (sep < n && line[sep] != '|') sep++;
+        if (sep == n) continue;  // no separator: malformed line
+
+        char entity[64];
+        if (sep == 0 || sep >= sizeof(entity)) continue;
+        memcpy(entity, line, sep);
+        entity[sep] = '\0';
+        if (!cyd_ha_valid_entity(entity)) continue;
+
+        // Everything after the first '|' is the friendly name, which may itself contain '|'.
+        size_t name_len = n - sep - 1;
+        char name[96];
+        if (name_len >= sizeof(name)) name_len = sizeof(name) - 1;
+        memcpy(name, line + sep + 1, name_len);
+        name[name_len] = '\0';
+        char escaped_name[192];
+        json_escape(escaped_name, sizeof(escaped_name), name);
+
+        char entry[288];
+        const int entry_len = snprintf(entry, sizeof(entry), "%s{\"entity\":\"%s\",\"name\":\"%s\"}",
+                                       written > 0 ? "," : "", entity, escaped_name);
+        // A single entry that cannot fit is skipped, never truncated into invalid JSON; the caller
+        // still gets a valid array of the scenes that did fit.
+        if (entry_len < 0 || (size_t)entry_len >= sizeof(entry)) continue;
+        // Leave room for the closing ']' and NUL.
+        if (used + (size_t)entry_len + 2 > cap) break;
+        memcpy(out + used, entry, (size_t)entry_len);
+        used += (size_t)entry_len;
         written++;
     }
-    snprintf(out + used, cap - used, "]");
+    out[used++] = ']';
+    out[used] = '\0';
     return written;
+}
+
+int cyd_ha_scenes_json(char *out, size_t cap) {
+    if (out == NULL || cap < 3) return -1;
+    out[0] = '\0';
+    if (!s_configured) return -1;
+    // Static (not stack): every HA request is serialised by s_lock and the caller blocks until the
+    // worker has filled it, so one shared buffer is safe and keeps 4 KB off the HTTP worker stack.
+    static char body[HA_SCENE_BODY_MAX];
+    int status = 0;
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    const esp_err_t result = request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, body,
+                                     sizeof(body), &status);
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    // A timeout, refused connection, allocation failure or non-2xx is a clean structured error so
+    // the caller can answer 503. Only a 2xx body may be interpreted, and an empty one means "HA has
+    // no scenes"; a malformed body yields the valid scenes it could parse (possibly none).
+    if (result != ESP_OK || status < 200 || status >= 300) return -1;
+    return cyd_ha_parse_scene_lines(body, strlen(body), out, cap);
 }
 
 static bool is_bad_state(const char *state) {
