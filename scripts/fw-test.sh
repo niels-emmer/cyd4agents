@@ -32,6 +32,11 @@ for test in test_json test_args test_model test_events; do
   "$OUT/$test" || status=1
 done
 
+# F5 constant-time compare + F7 brightness clamp / MCP envelope helpers (needs args.c + json.c).
+$CC $CFLAGS tests/test_httpd_helpers.c firmware/main/args.c firmware/main/json.c -o "$OUT/test_httpd_helpers"
+echo "--- test_httpd_helpers ---"
+"$OUT/test_httpd_helpers" || status=1
+
 if [ "$status" -ne 0 ]; then
   echo "HOST TESTS FAILED" >&2
 fi

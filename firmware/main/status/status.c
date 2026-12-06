@@ -1,11 +1,18 @@
 #include "status.h"
 
 #include "board.h"
+#include "display/display.h"
 #include "driver/ledc.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "nvs.h"
 
 static const char *TAG = "status";
+
+// Same namespace as the other device config (wifi.c/provision.c) so one NVS partition holds all
+// settings. The key is tiny; NVS keys are limited to 15 chars.
+#define NVS_NAMESPACE "cyd"
+#define KEY_BRIGHTNESS "bright"
 
 typedef struct {
     uint32_t red;
@@ -21,6 +28,35 @@ static void write_rgb(rgb_t colour) {
         ledc_set_duty(LEDC_LOW_SPEED_MODE, channels[i], (uint32_t)(255 - values[i]));
         ledc_update_duty(LEDC_LOW_SPEED_MODE, channels[i]);
     }
+}
+
+// Persist the backlight percent so a reboot keeps the chosen brightness (F7). Best-effort: an NVS
+// failure is logged and swallowed, never fatal to a brightness change.
+void cyd_status_brightness_save(uint8_t percent) {
+    const uint8_t value = cyd_status_clamp_percent(percent);
+    nvs_handle_t handle;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) {
+        ESP_LOGW(TAG, "could not open NVS to save brightness");
+        return;
+    }
+    if (nvs_set_u8(handle, KEY_BRIGHTNESS, value) == ESP_OK) {
+        nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
+uint8_t cyd_status_brightness_load(void) {
+    nvs_handle_t handle;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
+        return 100;
+    }
+    uint8_t value = 100;
+    const esp_err_t result = nvs_get_u8(handle, KEY_BRIGHTNESS, &value);
+    nvs_close(handle);
+    if (result != ESP_OK) {
+        return 100;
+    }
+    return cyd_status_clamp_percent(value);
 }
 
 void cyd_status_init(void) {
@@ -46,7 +82,11 @@ void cyd_status_init(void) {
         };
         ESP_ERROR_CHECK(ledc_channel_config(&channel));
     }
-    ESP_LOGI(TAG, "status led ready");
+    // F7: the display sets the backlight to 100 % on init; restore the persisted value over it. No
+    // stored key means 100 %, which is the same default the display already applied.
+    const uint8_t brightness = cyd_status_brightness_load();
+    cyd_display_backlight(brightness);
+    ESP_LOGI(TAG, "status led ready (backlight %u%%)", (unsigned)brightness);
 }
 
 void cyd_status_set(cyd_status_t status) {
