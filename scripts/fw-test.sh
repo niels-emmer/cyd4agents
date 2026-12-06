@@ -26,7 +26,7 @@ $CC $CFLAGS tests/test_events.c firmware/main/events/events.c \
 $CC $CFLAGS tests/test_store.c -o "$OUT/test_store"
 $CC $CFLAGS tests/test_mcp.c firmware/main/net/mcp.c firmware/main/args.c firmware/main/json.c \
   -o "$OUT/test_mcp"
-$CC $CFLAGS tests/test_ha.c firmware/main/net/ha.c \
+$CC $CFLAGS -DCYD_HA_HOST_TEST tests/test_ha.c firmware/main/net/ha.c \
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/json.c \
   tests/stubs/stubs.c -pthread -o "$OUT/test_ha"
 $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_json.c \

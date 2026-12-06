@@ -5,6 +5,15 @@
 #include "ha.h"
 #include "test.h"
 
+// Programmable esp_http_client double (tests/stubs/stubs.c). Records what ha.c built and returns a
+// canned perform result, status code and response body.
+extern void stub_http_reset(void);
+extern void stub_http_set_response(const char *body, int status, esp_err_t perform_result);
+extern void stub_http_fail_init(void);
+extern const char *stub_http_url(void);
+extern const char *stub_http_auth(void);
+extern const char *stub_http_post(void);
+
 static void check_request_charset(void) {
     // domain/service: [a-z0-9_]+
     CHECK(cyd_ha_valid_name("light"));
@@ -54,6 +63,34 @@ static void check_parse(void) {
     CHECK_EQ_INT(attrs.brightness, 128);
     CHECK(!attrs.has_current_temperature);
     CHECK(!attrs.has_temperature);
+
+    // An off light reports our numeric attributes as JSON null (brightness/color_mode/...). That
+    // must be treated as absent, not as a parse failure (F14 follow-up found on the real light).
+    static const char *LIGHT_OFF =
+        "{\"entity_id\":\"light.desk_light\",\"state\":\"off\",\"attributes\":{"
+        "\"brightness\":null,\"color_mode\":null,\"hs_color\":null,\"rgb_color\":null,"
+        "\"friendly_name\":\"Desk light\"}}";
+    char off_state[48] = "";
+    cyd_ha_attrs_t off_attrs;
+    CHECK(cyd_ha_parse_state(LIGHT_OFF, strlen(LIGHT_OFF), off_state, sizeof(off_state),
+                             &off_attrs));
+    CHECK_STR(off_state, "off");
+    CHECK(!off_attrs.has_brightness);
+    CHECK(off_attrs.has_friendly_name);
+    CHECK_STR(off_attrs.friendly_name, "Desk light");
+
+    // Null numerics and a null unit are skipped too; the state still parses.
+    static const char *NULL_FIELDS =
+        "{\"state\":\"idle\",\"attributes\":{\"current_temperature\":null,"
+        "\"temperature\":null,\"unit_of_measurement\":null}}";
+    char null_state[48] = "";
+    cyd_ha_attrs_t null_attrs;
+    CHECK(cyd_ha_parse_state(NULL_FIELDS, strlen(NULL_FIELDS), null_state, sizeof(null_state),
+                             &null_attrs));
+    CHECK_STR(null_state, "idle");
+    CHECK(!null_attrs.has_current_temperature);
+    CHECK(!null_attrs.has_temperature);
+    CHECK(!null_attrs.has_unit);
 
     // A climate entity: the numeric attributes parse too.
     static const char *CLIMATE =
@@ -191,10 +228,94 @@ static void check_config(void) {
     CHECK(!result.has_token);
 }
 
+// Drives the real request path (URL/header building, response handling, every failure branch) over
+// the programmable HTTP double. Regression guard for the F14 stack crash: no input may crash, and
+// every bad outcome must be a structured error.
+static void check_http(void) {
+    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+
+    // Success: URL and Authorization are built from base+path+token, and the body parses.
+    stub_http_reset();
+    stub_http_set_response(
+        "{\"entity_id\":\"sensor.niels_phone_battery_level\",\"state\":\"74\","
+        "\"attributes\":{\"friendly_name\":\"Phone\",\"unit_of_measurement\":\"%\","
+        "\"brightness\":128,\"temperature\":21.5}}",
+        200, ESP_OK);
+    char state[48] = "";
+    cyd_ha_attrs_t attrs;
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.niels_phone_battery_level", state, sizeof(state),
+                                       &attrs),
+                 ESP_OK);
+    CHECK_STR(state, "74");
+    CHECK(attrs.has_friendly_name);
+    CHECK_STR(attrs.friendly_name, "Phone");
+    CHECK_STR(attrs.unit, "%");
+    CHECK_EQ_INT(attrs.brightness, 128);
+    CHECK_STR(stub_http_url(),
+              "http://192.168.101.252:8123/api/states/sensor.niels_phone_battery_level");
+    CHECK_STR(stub_http_auth(), "Bearer tok");
+
+    char json[512];
+    CHECK_EQ_INT(
+        cyd_ha_states_json("sensor.niels_phone_battery_level", NULL, json, sizeof(json)), 1);
+    CHECK_CONTAINS(json, "\"state\":\"74\"");
+
+    // A 2xx off-light body with null attributes over the full path is a value, not a 503.
+    stub_http_reset();
+    stub_http_set_response(
+        "{\"state\":\"off\",\"attributes\":{\"brightness\":null,\"friendly_name\":\"Desk light\"}}",
+        200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_get_state_full("light.desk_light", state, sizeof(state), &attrs), ESP_OK);
+    CHECK_STR(state, "off");
+    CHECK(!attrs.has_brightness);
+    CHECK_STR(attrs.friendly_name, "Desk light");
+
+    // Connection refused, timeout and allocation failure return the error; they do not crash.
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL), ESP_FAIL);
+    stub_http_set_response("", 0, ESP_ERR_TIMEOUT);
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL), ESP_ERR_TIMEOUT);
+    stub_http_fail_init();
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL), ESP_ERR_NO_MEM);
+
+    // Non-2xx, empty body, malformed JSON and a missing state are all a structured invalid response.
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"on\"}", 500, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL),
+                 ESP_ERR_INVALID_RESPONSE);
+    stub_http_set_response("", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL),
+                 ESP_ERR_INVALID_RESPONSE);
+    stub_http_set_response("not json", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL),
+                 ESP_ERR_INVALID_RESPONSE);
+    stub_http_set_response("{\"attributes\":{}}", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_get_state_full("sensor.x", state, sizeof(state), NULL),
+                 ESP_ERR_INVALID_RESPONSE);
+
+    // A failed direct read is reported as -1 so api.c can answer 503 instead of an empty array.
+    stub_http_reset();
+    stub_http_set_response("", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_states_json("sensor.x", NULL, json, sizeof(json)), -1);
+
+    // ha_call builds the service URL and a body carrying entity_id; failure is a return code.
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_call("light", "toggle", "light.desk_light", NULL), ESP_OK);
+    CHECK_STR(stub_http_url(), "http://192.168.101.252:8123/api/services/light/toggle");
+    CHECK_CONTAINS(stub_http_post(), "\"entity_id\":\"light.desk_light\"");
+    CHECK_STR(stub_http_auth(), "Bearer tok");
+    stub_http_set_response("", 0, ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_call("light", "toggle", "light.desk_light", NULL), ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_call("Light", "toggle", "light.x", NULL), ESP_ERR_INVALID_ARG);
+}
+
 int main(void) {
     check_request_charset();
     check_parse();
     check_format();
     check_config();
+    check_http();
     TEST_SUMMARY();
 }

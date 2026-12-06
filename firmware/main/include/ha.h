@@ -82,8 +82,14 @@ int cyd_ha_format_state_entry(const char *entity, const char *state,
 int cyd_ha_scenes_json(char *out, size_t cap);
 
 // Writes [{"entity":..,"state":..,"attrs":{..}}] for an arbitrary entity (direct read) or for the
-// bound rows matching `domain`; both NULL means every bound entity.
+// bound rows matching `domain`; both NULL means every bound entity. Returns the number of entries,
+// or -1 when a directly requested entity could not be read (so the caller can return 503).
 int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t cap);
+
+#if defined(CYD_HA_HOST_TEST)
+// Host-test hook: install a valid HA configuration without NVS. Not built into the firmware.
+void cyd_ha_test_set(const char *url, const char *token);
+#endif
 
 // 5 s staggered poll of every entity-bound row; updates the model and reports changes.
 void cyd_ha_poll_start(void);

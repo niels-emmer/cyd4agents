@@ -99,12 +99,18 @@ endpoint is also configurable at runtime (`ha_config_get`/`ha_config_set`, `GET`
 light; a scene button works; HA down shows `—` and recovers; a TLS-only HA is documented as a
 blocker, not worked around.
 
-**Status: client + config delivered; HA unconfigured on the accepted unit (G11).**
+**Status: exercised on the accepted unit with a real HA (2026-12-06).**
 `esp_http_client`, `ha_states`/`ha_call`/`ha_scenes`, the 5 s ≤8-entity poller, toggle/stepper service
 calls and the write-only config surface are implemented. `domain`/`service`/`entity_id` are
 charset-validated (F1); `ha_states` returns a fixed attribute subset and can read any entity directly
-(F10). No `CYDHA` line or `ha_config_set` call has been made on the accepted unit, so testing a real
-light change has not been run here.
+(F10). Once HA was configured on the accepted unit, the first real `/api/ha/states` call crashed the
+device: the HTTP client ran on the 6144-byte HTTP worker with a ~3.8 KB `cyd_screen_t` reserved on
+the same stack, overflowed, and corrupted the scheduler (F14, `LoadProhibited`). Fixed by moving all
+HA I/O to a dedicated 8 KB `ha_http` task, capturing the response body via `HTTP_EVENT_ON_DATA`
+(`esp_http_client_perform()` discards it), treating `null` HA attributes as absent, and returning a
+structured `503` for every failure. Verified on hardware: `ha_states` returns the sensor value,
+`ha_call` toggles `light.desk_light` off→on→off, `ha_scenes` responds, and the device does not
+reboot.
 
 ## M6 — hardware polish, persistence, docs
 
@@ -186,6 +192,14 @@ presets.** Constraints: 320×240, no PSRAM, partial draw buffers only, ~79 KB he
 | 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
 | 17 | Brightness survives a reboot | device + human |
 
+Run with HA configured on the accepted unit (2026-12-06): **9** (`ha_states` returned
+`sensor.niels_phone_battery_level` = `66`/`67`), **10** (`ha_call` toggled `light.desk_light`
+off→on→off and the light was restored), **16** (`ha_config_get` reported `configured:true,
+hasToken:true`, no token) pass. **11**: the failure path (refused, timeout, non-2xx, empty/malformed
+body, `null` attributes) is covered by host tests and returns a structured `503` with no reboot; the
+panel `—`/recovery rendering was not re-checked visually. The first hardware call also surfaced and
+fixed **F14** (a stack overflow), recorded in [`AUDIT.md`](AUDIT.md).
+
 ## Known gaps and their resolution
 
 Recorded so the delivered milestones are not overclaimed. Each row is now either **met**, an
@@ -203,7 +217,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G8 | No simulator / visual gate | **met** — `sim/` + `sim:check` in CI (F8) |
 | G9 | Event ring is RAM-only | **deferred** — documented (D05) |
 | G10 | HA `attrs` unused / no any-entity read | **met** — fixed attribute subset + direct entity read (F10) |
-| G11 | HA unconfigured on the accepted unit | **open** — needs a real URL/token; M5 hardware check not run here |
+| G11 | HA unconfigured on the accepted unit | **met** — configured and exercised on the accepted unit; the F14 crash found on the first call is fixed and re-verified |
 
 ## Risks
 
@@ -215,9 +229,10 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer`, `events/wait`; one pending prompt; 25 s cap. |
 | **A 16 KB response cannot be allocated** | The buffer is one checked allocation; failure is `500`/`-32603`, never a truncated listing; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,407,280 bytes, 33 % free). |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,406,656 bytes / 0x1576c0, 33 % free). |
 | **HA payload size** | Per-entity `/api/states/<entity>` only; fixed 2 KB buffer; never the full dump. |
-| **Watchdog reset during long work** | HA on its own task with bounded timeouts; never block the LVGL task; stagger the first poll after WiFi. |
+| **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
+| **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |
 | **Resistive touch accuracy drifts per board** | NVS calibration; log `down raw=… -> (x,y)`; never copy another board's ranges. |
 | **An agent leaves a prompt unanswered** | Modal auto-cancels at 5 min; `device_status.pendingPrompt` is visible; LED escalation at 30 s. |
 | **Secret leaks into a screen or log** | Parser has no credential field; HA token is write-only on the config API; CI secret scan; tokens read from NVS at use time (I9). |
@@ -231,8 +246,8 @@ later); icons (text-only rows in v1 — revisit on a PSRAM board); a dev CLI.
 
 ## Open items
 
-1. **HA base URL + HA long-lived token** — provision over serial or `ha_config_set`, then run the M5
-   acceptance checks. Never commit either. This is the only open hardware-dependent item.
+1. **HA base URL + HA long-lived token** — configured on the accepted unit and the M5 checks were
+   run (F14). Keep both out of the repository; they live only in NVS and the 0600 config files.
 2. **Always-on subscriber?** If urgent alerts/`user_call` should wake an agent out of turn, name the
    host it runs on. Otherwise interaction stays in-turn, which is fully functional via `ask`.
 3. **Contract questions** — the `rev` ownership, replaced-`ask` shape, `events/wait` timeout, alert

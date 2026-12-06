@@ -347,7 +347,14 @@ static cyd_api_result_t ha_states_call(const char *args, size_t len, char *out, 
         set_err(err, err_cap, "invalid domain");
         return CYD_API_BAD_REQUEST;
     }
-    cyd_ha_states_json(entity[0] != '\0' ? entity : NULL, domain[0] != '\0' ? domain : NULL, out, cap);
+    const int count = cyd_ha_states_json(entity[0] != '\0' ? entity : NULL,
+                                         domain[0] != '\0' ? domain : NULL, out, cap);
+    if (count < 0) {
+        // A direct read failed (unreachable, timeout, non-2xx or unparsable body): a clean 503
+        // rather than a misleading empty array.
+        set_err(err, err_cap, "home assistant unreachable or returned an invalid response");
+        return CYD_API_UNAVAILABLE;
+    }
     return CYD_API_OK;
 }
 
@@ -392,8 +399,9 @@ static cyd_api_result_t ha_call_call(const char *args, size_t len, char *out, si
         return CYD_API_BAD_REQUEST;
     }
     if (ha_result != ESP_OK) {
+        // Connectivity/HTTP failure (refused, timeout, non-2xx, no memory): 503, not 500.
         set_err(err, err_cap, "home assistant call failed");
-        return CYD_API_INTERNAL;
+        return CYD_API_UNAVAILABLE;
     }
     snprintf(out, cap, "{\"ok\":true}");
     return CYD_API_OK;

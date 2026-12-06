@@ -230,8 +230,7 @@ Check in this order; each has a distinct signature.
    `false`; the row shows `-`. Re-provision `CYDHA <url> <ha-token>`, or call `ha_config_set` with the
    new token (the response never echoes it).
 4. **`device_status.ha` is `false` and `ha_states` returns `503 "home assistant is not configured"`**
-   — no `CYDHA` line or `ha_config_set` call has been made (this is the state of the accepted unit).
-   Provision it.
+   — no `CYDHA` line or `ha_config_set` call has been made. Provision it.
 5. **Reaching HA but every entity is `unavailable`** — an HA-side problem, not the device: check the
    entity id and that the integration is loaded.
 6. **`ha_call` returns `400` / `isError` for a valid-looking entity** — `domain`/`service` must match
@@ -239,6 +238,22 @@ Check in this order; each has a distinct signature.
 
 A failed poll marks HA down and backs off; recovery is automatic. The row must never block the LVGL
 task while HA is slow (I11).
+
+## The board reboots or panics on the first HA call
+
+*Cause (F14):* before 2026-12-06 the HA HTTP client ran on the 6144-byte `esp_http_server` worker.
+`cyd_ha_states_json` kept a ~3.8 KB `cyd_screen_t` on that stack and `esp_http_client` added its own,
+so the stack overflowed into heap and corrupted a FreeRTOS ready-list owner pointer. The next context
+switch then raised `LoadProhibited` in `prvSelectHighestPriorityTaskSMP` with a corrupted backtrace —
+it looks like a crash deep in FreeRTOS, not in HA code. `EXCVADDR` was a small garbage pointer such as
+`0x00b83fc4`, and the device rebooted.
+
+*Fix, and what to check if it recurs:* all HA I/O runs on the dedicated 8 KB `ha_http` task
+(`firmware/main/net/ha.c`); never call `esp_http_client_*` from an HTTP handler or the LVGL task. The
+response body is captured through `HTTP_EVENT_ON_DATA` — `esp_http_client_perform()` reads and
+discards the body, so `esp_http_client_read_response()` after `perform` always returns 0. Treat `null`
+HA attributes (e.g. `brightness` on an off light) as absent. Any HA failure must return a structured
+`503` with `device_status.ha` false; a panic here is a device bug, not an HA problem.
 
 ## Bound rows show `-` and a red tone
 

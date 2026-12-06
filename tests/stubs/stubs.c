@@ -6,7 +6,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "esp_timer.h"
@@ -142,44 +144,117 @@ void vTaskDelay(TickType_t ticks) {
 }
 
 // --- HTTP client ------------------------------------------------------------------------------
-// No test drives HA I/O; ha.c still links against these symbols.
+// A programmable double: tests record what ha.c built (URL, Authorization header, POST body) and
+// choose the perform result, status code and response body. This lets test_ha.c exercise the URL/
+// header construction and every error path without a network.
+
+typedef struct {
+    int unused;
+} stub_http_client_t;
+
+static stub_http_client_t g_http_client;
+static char g_http_url[256];
+static char g_http_auth[512];
+static char g_http_post[1024];
+static char g_http_body[4096];
+static int g_http_status = 200;
+static esp_err_t g_http_perform = ESP_OK;
+static int g_http_init_fails;
+static http_event_handle_cb g_http_handler;
+static void *g_http_user;
+
+void stub_http_reset(void) {
+    g_http_url[0] = '\0';
+    g_http_auth[0] = '\0';
+    g_http_post[0] = '\0';
+    g_http_body[0] = '\0';
+    g_http_status = 200;
+    g_http_perform = ESP_OK;
+    g_http_init_fails = 0;
+}
+
+void stub_http_set_response(const char *body, int status, esp_err_t perform_result) {
+    snprintf(g_http_body, sizeof(g_http_body), "%s", body != NULL ? body : "");
+    g_http_status = status;
+    g_http_perform = perform_result;
+}
+
+void stub_http_fail_init(void) {
+    g_http_init_fails = 1;
+}
+
+const char *stub_http_url(void) { return g_http_url; }
+const char *stub_http_auth(void) { return g_http_auth; }
+const char *stub_http_post(void) { return g_http_post; }
 
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config) {
-    (void)config;
-    return NULL;
+    if (g_http_init_fails) {
+        return NULL;
+    }
+    g_http_url[0] = '\0';
+    if (config != NULL && config->url != NULL) {
+        snprintf(g_http_url, sizeof(g_http_url), "%s", config->url);
+    }
+    g_http_handler = config != NULL ? config->event_handler : NULL;
+    g_http_user = config != NULL ? config->user_data : NULL;
+    return (esp_http_client_handle_t)&g_http_client;
 }
 
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char *key,
                                      const char *value) {
     (void)client;
-    (void)key;
-    (void)value;
+    if (key != NULL && value != NULL && strcmp(key, "Authorization") == 0) {
+        snprintf(g_http_auth, sizeof(g_http_auth), "%s", value);
+    }
     return ESP_OK;
 }
 
 esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t client, const char *data,
                                          int len) {
     (void)client;
-    (void)data;
-    (void)len;
+    if (data != NULL && len > 0) {
+        size_t n = (size_t)len;
+        if (n >= sizeof(g_http_post)) {
+            n = sizeof(g_http_post) - 1;
+        }
+        memcpy(g_http_post, data, n);
+        g_http_post[n] = '\0';
+    }
     return ESP_OK;
 }
 
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
     (void)client;
-    return ESP_FAIL;
+    // Mirror IDF: the body is delivered to the application event handler, not retained.
+    if (g_http_perform == ESP_OK && g_http_handler != NULL) {
+        esp_http_client_event_t evt = {
+            .event_id = HTTP_EVENT_ON_DATA,
+            .data = g_http_body,
+            .data_len = (int)strlen(g_http_body),
+            .user_data = g_http_user,
+        };
+        g_http_handler(&evt);
+    }
+    return g_http_perform;
 }
 
 int esp_http_client_get_status_code(esp_http_client_handle_t client) {
     (void)client;
-    return 0;
+    return g_http_status;
 }
 
 int esp_http_client_read_response(esp_http_client_handle_t client, char *buffer, int len) {
     (void)client;
-    (void)buffer;
-    (void)len;
-    return 0;
+    if (buffer == NULL || len <= 0) {
+        return 0;
+    }
+    size_t n = strlen(g_http_body);
+    if (n > (size_t)(len - 1)) {
+        n = (size_t)(len - 1);
+    }
+    memcpy(buffer, g_http_body, n);
+    buffer[n] = '\0';
+    return (int)n;
 }
 
 void esp_http_client_cleanup(esp_http_client_handle_t client) {

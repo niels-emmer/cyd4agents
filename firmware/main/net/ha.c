@@ -1,6 +1,7 @@
 #include "ha.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_http_client.h"
@@ -131,21 +132,52 @@ const char *cyd_ha_token_problem(const char *token) {
     return NULL;
 }
 
-static esp_err_t request(const char *method, const char *path, const char *body, char *out,
-                         size_t out_cap, int *status_out) {
-    if (!s_configured) {
-        return ESP_ERR_INVALID_STATE;
+// Collects the response body. esp_http_client_perform() reads and discards the body itself (it is
+// documented to be handled by an application event handler), so esp_http_client_read_response()
+// after perform always returns 0. We therefore capture HTTP_EVENT_ON_DATA here, bounded by `cap`.
+typedef struct {
+    char *out;
+    size_t cap;
+    size_t used;
+    bool overflow;
+} ha_capture_t;
+
+static esp_err_t ha_http_event(esp_http_client_event_t *evt) {
+    ha_capture_t *capture = (ha_capture_t *)evt->user_data;
+    if (evt->event_id == HTTP_EVENT_ON_DATA && capture != NULL && capture->out != NULL &&
+        evt->data != NULL && evt->data_len > 0) {
+        const size_t len = (size_t)evt->data_len;
+        if (capture->used + len < capture->cap) {
+            memcpy(capture->out + capture->used, evt->data, len);
+            capture->used += len;
+            capture->out[capture->used] = '\0';
+        } else {
+            capture->overflow = true;
+        }
     }
+    return ESP_OK;
+}
+
+// Performs one HTTP request on the calling task. This is deliberately a distinct function so the
+// host tests can drive it synchronously; on the device it only ever runs on the dedicated HA worker
+// task below. The esp_http_client stack (connect + parse + lwip) does NOT fit the 6144-byte
+// esp_http_server worker next to the API/JSON frames, so it must not run there.
+static esp_err_t do_http(const char *method, const char *path, const char *body, char *out,
+                         size_t out_cap, int *status_out) {
     if (out != NULL && out_cap > 0) out[0] = '\0';
-    char url[200];
+    // base (<=96) + path (<=128) + NUL fits in 256; auth: "Bearer " (7) + token (<=256) in 320.
+    char url[256];
     snprintf(url, sizeof(url), "%s%s", s_base_url, path);
-    char auth[300];
+    char auth[320];
     snprintf(auth, sizeof(auth), "Bearer %s", s_token);
 
+    ha_capture_t capture = {.out = out, .cap = out_cap, .used = 0, .overflow = false};
     esp_http_client_config_t config = {
         .url = url,
         .timeout_ms = HA_TIMEOUT_MS,
         .method = strcmp(method, "POST") == 0 ? HTTP_METHOD_POST : HTTP_METHOD_GET,
+        .event_handler = out != NULL ? ha_http_event : NULL,
+        .user_data = &capture,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client == NULL) {
@@ -159,18 +191,17 @@ static esp_err_t request(const char *method, const char *path, const char *body,
 
     const esp_err_t result = esp_http_client_perform(client);
     const int status = esp_http_client_get_status_code(client);
-    if (result == ESP_OK && status >= 200 && status < 300 && out != NULL && out_cap > 1) {
-        const int length = esp_http_client_read_response(client, out, (int)out_cap - 1);
-        if (length > 0) {
-            out[length] = '\0';
-        }
+    const bool ok = result == ESP_OK && status >= 200 && status < 300;
+    // Only a 2xx body is a usable result; discard whatever an error response captured.
+    if (out != NULL && out_cap > 0 && !ok) {
+        out[0] = '\0';
+    }
+    if (ok && capture.overflow) {
+        ESP_LOGW(TAG, "%s %s response exceeded %u bytes; truncated", method, path,
+                 (unsigned)out_cap);
     }
     esp_http_client_cleanup(client);
-    if (result == ESP_OK) {
-        s_up = status >= 200 && status < 300;
-    } else {
-        s_up = false;
-    }
+    s_up = ok;
     if (status_out != NULL) *status_out = status;
     if (result != ESP_OK) {
         ESP_LOGW(TAG, "%s %s failed: %s", method, path, esp_err_to_name(result));
@@ -179,6 +210,108 @@ static esp_err_t request(const char *method, const char *path, const char *body,
     }
     return result;
 }
+
+#if defined(CYD_HA_HOST_TEST)
+// Host build: no scheduler and no worker task, so run the request inline. The programmable
+// esp_http_client stub in tests/stubs records the URL/headers and returns canned responses.
+static esp_err_t request(const char *method, const char *path, const char *body, char *out,
+                         size_t out_cap, int *status_out) {
+    if (!s_configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return do_http(method, path, body, out, out_cap, status_out);
+}
+
+// Test-only: install a valid configuration without touching NVS (which the host stub rejects).
+void cyd_ha_test_set(const char *url, const char *token) {
+    snprintf(s_base_url, sizeof(s_base_url), "%s", url != NULL ? url : "");
+    snprintf(s_token, sizeof(s_token), "%s", token != NULL ? token : "");
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    s_configured = s_base_url[0] != '\0' && s_token[0] != '\0';
+}
+#else
+// --- dedicated HA worker task --------------------------------------------------------------------
+//
+// Every HA HTTP request runs here, on an 8 KB stack, so callers (the 6144-byte esp_http_server
+// worker, the poller, or any future task) never have to carry the esp_http_client stack. Callers
+// already serialise requests with s_lock, so a single static job slot is enough: the caller fills
+// it, wakes the worker, and blocks until the worker posts the result. The job's string pointers
+// point at caller frames that stay valid for the duration of that blocking handoff.
+//
+// The network call is bounded by HA_TIMEOUT_MS (connect + read); connection refused and an
+// unreachable host return promptly, and DNS of a literal IP does not block. A hostname that does
+// not resolve is still bounded by the lwip resolver.
+#define HA_WORKER_STACK 8192
+#define HA_WORKER_PRIO (tskIDLE_PRIORITY + 4)
+
+typedef struct {
+    const char *method;
+    char path[128];
+    const char *body;
+    char *out;
+    size_t out_cap;
+    int status;
+    esp_err_t result;
+} ha_job_t;
+
+static ha_job_t s_job;
+static SemaphoreHandle_t s_start;  // caller -> worker
+static SemaphoreHandle_t s_done;   // worker -> caller
+static bool s_worker;
+
+static void ha_worker_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        if (xSemaphoreTake(s_start, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        s_job.result =
+            do_http(s_job.method, s_job.path, s_job.body, s_job.out, s_job.out_cap, &s_job.status);
+        xSemaphoreGive(s_done);
+    }
+}
+
+static bool ensure_worker(void) {
+    if (s_worker) {
+        return true;
+    }
+    if (s_start == NULL) s_start = xSemaphoreCreateBinary();
+    if (s_done == NULL) s_done = xSemaphoreCreateBinary();
+    if (s_start == NULL || s_done == NULL) {
+        return false;
+    }
+    s_worker = xTaskCreate(ha_worker_task, "ha_http", HA_WORKER_STACK, NULL, HA_WORKER_PRIO, NULL) ==
+               pdPASS;
+    return s_worker;
+}
+
+static esp_err_t request(const char *method, const char *path, const char *body, char *out,
+                         size_t out_cap, int *status_out) {
+    if (!s_configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!ensure_worker()) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_job.method = method;
+    snprintf(s_job.path, sizeof(s_job.path), "%s", path);
+    s_job.body = body;
+    s_job.out = out;
+    s_job.out_cap = out_cap;
+    s_job.status = 0;
+    s_job.result = ESP_FAIL;
+    xSemaphoreGive(s_start);
+    // Blocking here is safe: the worker's esp_http_client call is bounded by HA_TIMEOUT_MS, and
+    // s_lock already serialises callers, so no second job can overwrite s_job mid-flight.
+    if (xSemaphoreTake(s_done, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (status_out != NULL) *status_out = s_job.status;
+    return s_job.result;
+}
+#endif
 
 esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entity_id,
                       const char *data_json) {
@@ -220,6 +353,33 @@ esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entit
     return result;
 }
 
+// HA types its attributes loosely: a numeric attribute is frequently JSON null when it does not
+// apply (for example `brightness` on a light that is off), and a unit may be null too. A null must
+// be treated as "absent" and skipped, not as a parse failure that would fail the whole read.
+static bool json_is_null(cyd_json_t *cursor) {
+    return cyd_json_peek(cursor) == 'n';
+}
+
+static bool parse_optional_string(cyd_json_t *cursor, char *out, size_t cap, bool *present) {
+    if (json_is_null(cursor)) {
+        *present = false;
+        return cyd_json_skip(cursor);
+    }
+    if (!cyd_json_string(cursor, out, cap)) return false;
+    *present = true;
+    return true;
+}
+
+static bool parse_optional_number(cyd_json_t *cursor, double *out, bool *present) {
+    if (json_is_null(cursor)) {
+        *present = false;
+        return cyd_json_skip(cursor);
+    }
+    if (!cyd_json_number(cursor, out)) return false;
+    *present = true;
+    return true;
+}
+
 static bool parse_attributes(cyd_json_t *cursor, cyd_ha_attrs_t *attrs) {
     memset(attrs, 0, sizeof(*attrs));
     if (!cyd_json_eat(cursor, '{')) return false;
@@ -228,24 +388,31 @@ static bool parse_attributes(cyd_json_t *cursor, cyd_ha_attrs_t *attrs) {
         char name[32];
         if (!cyd_json_member(cursor, name, sizeof(name))) return false;
         if (strcmp(name, "friendly_name") == 0) {
-            if (!cyd_json_string(cursor, attrs->friendly_name, sizeof(attrs->friendly_name))) {
+            if (!parse_optional_string(cursor, attrs->friendly_name, sizeof(attrs->friendly_name),
+                                       &attrs->has_friendly_name)) {
                 return false;
             }
-            attrs->has_friendly_name = true;
         } else if (strcmp(name, "unit_of_measurement") == 0) {
-            if (!cyd_json_string(cursor, attrs->unit, sizeof(attrs->unit))) return false;
-            attrs->has_unit = true;
+            if (!parse_optional_string(cursor, attrs->unit, sizeof(attrs->unit), &attrs->has_unit)) {
+                return false;
+            }
         } else if (strcmp(name, "current_temperature") == 0) {
-            if (!cyd_json_number(cursor, &attrs->current_temperature)) return false;
-            attrs->has_current_temperature = true;
+            if (!parse_optional_number(cursor, &attrs->current_temperature,
+                                       &attrs->has_current_temperature)) {
+                return false;
+            }
         } else if (strcmp(name, "temperature") == 0) {
-            if (!cyd_json_number(cursor, &attrs->temperature)) return false;
-            attrs->has_temperature = true;
+            if (!parse_optional_number(cursor, &attrs->temperature, &attrs->has_temperature)) {
+                return false;
+            }
         } else if (strcmp(name, "brightness") == 0) {
             double value = 0;
-            if (!cyd_json_number(cursor, &value)) return false;
-            attrs->brightness = (long)value;
-            attrs->has_brightness = true;
+            bool present = false;
+            if (!parse_optional_number(cursor, &value, &present)) return false;
+            if (present) {
+                attrs->brightness = (long)value;
+                attrs->has_brightness = true;
+            }
         } else if (!cyd_json_skip(cursor)) {
             return false;
         }
@@ -283,6 +450,7 @@ bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_
 esp_err_t cyd_ha_get_state_full(const char *entity_id, char *state, size_t state_cap,
                                 cyd_ha_attrs_t *attributes) {
     if (!s_configured) return ESP_ERR_INVALID_STATE;
+    if (state == NULL || state_cap == 0) return ESP_ERR_INVALID_ARG;
     if (!cyd_ha_valid_entity(entity_id)) return ESP_ERR_INVALID_ARG;
     char path[128];
     snprintf(path, sizeof(path), "/api/states/%s", entity_id);
@@ -415,13 +583,15 @@ int cyd_ha_format_state_entry(const char *entity, const char *state,
     return n;
 }
 
-static void append_state_entry(const char *entity, char *out, size_t cap, size_t *used,
+// Returns true when a state was read (even if the formatted entry did not fit): the direct-entity
+// caller uses this to tell "HA read failed" apart from "no rows matched".
+static bool append_state_entry(const char *entity, char *out, size_t cap, size_t *used,
                                int *written) {
     char state[48];
     cyd_ha_attrs_t attrs;
-    if (cyd_ha_get_state_full(entity, state, sizeof(state), &attrs) != ESP_OK) return;
+    if (cyd_ha_get_state_full(entity, state, sizeof(state), &attrs) != ESP_OK) return false;
     if (*written > 0) {
-        if (*used + 1 >= cap) return;
+        if (*used + 1 >= cap) return true;
         out[(*used)++] = ',';
         out[*used] = '\0';
     }
@@ -429,10 +599,11 @@ static void append_state_entry(const char *entity, char *out, size_t cap, size_t
     if (n < 0) {
         if (*written > 0) (*used)--;
         out[*used] = '\0';
-        return;
+        return true;
     }
     *used += (size_t)n;
     (*written)++;
+    return true;
 }
 
 int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t cap) {
@@ -440,17 +611,26 @@ int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t
     int written = 0;
     size_t used = (size_t)snprintf(out, cap, "[");
     if (entity != NULL && entity[0] != '\0') {
-        // Explicit entity: direct read, whether or not a row binds it.
-        append_state_entry(entity, out, cap, &used, &written);
+        // Explicit entity: direct read, whether or not a row binds it. A failed read is reported
+        // (-1) so the caller returns a structured 503 instead of a misleading empty array.
+        if (!append_state_entry(entity, out, cap, &used, &written)) {
+            out[0] = '\0';
+            return -1;
+        }
     } else {
-        // No dump (I11): enumerate only the entities the current screen binds.
-        cyd_screen_t screen;
-        cyd_model_snapshot(&screen);
-        for (int i = 0; i < screen.row_count && used + 2 < cap; i++) {
-            const char *id = screen.rows[i].entity;
-            if (id[0] == '\0') continue;
-            if (!row_entity_matches(id, domain)) continue;
-            append_state_entry(id, out, cap, &used, &written);
+        // No dump (I11): enumerate only the entities the current screen binds. The snapshot is
+        // ~3.7 KB (sizeof(cyd_screen_t)); keeping it on the heap stops it from being reserved on
+        // the 6144-byte HTTP worker stack.
+        cyd_screen_t *screen = malloc(sizeof(*screen));
+        if (screen != NULL) {
+            cyd_model_snapshot(screen);
+            for (int i = 0; i < screen->row_count && used + 2 < cap; i++) {
+                const char *id = screen->rows[i].entity;
+                if (id[0] == '\0') continue;
+                if (!row_entity_matches(id, domain)) continue;
+                append_state_entry(id, out, cap, &used, &written);
+            }
+            free(screen);
         }
     }
     snprintf(out + used, cap - used, "]");
