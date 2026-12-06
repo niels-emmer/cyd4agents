@@ -1,0 +1,296 @@
+/**
+ * Device-free renderer for cyd4agents.
+ *
+ * Runs the firmware's *own* row renderer (`ui/ui.c`) against a host build of LVGL, fed by the same
+ * screen model (`model/model.c` + `model/model_json.c`) and interaction state (`events/events.c`) the
+ * device uses. It writes the framebuffer as raw RGB565 — the bytes a panel flush carries — which the
+ * Node helper converts to PNG. One converter produces both the reference and the current image, so a
+ * difference is a real difference and not two encoders disagreeing.
+ *
+ * It is not a hardware emulator: the fonts, colour depth and LVGL version match, the panel does not.
+ * What it buys is a visual gate that runs in CI with no board, no ESP-IDF and no Docker.
+ *
+ * Fixture format (JSON object):
+ *
+ *   {
+ *     "status": { "wifi": true, "ip": "192.168.1.50", "ha": false, "heap": 79 },
+ *     "screen": { "title": "Home", "rows": [ ... ] },        // a real screen_set document
+ *     "alert":  { "title": "...", "body": "...", "tone": "err", "sticky": true },
+ *     "prompt": { "agent": "Claude", "question": "...", "urgent": true,
+ *                 "options": [ { "id": "yes", "label": "Yes", "tone": "ok" } ] }
+ *   }
+ *
+ * Every key except "screen" is optional. Unknown keys are skipped.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "board.h"
+#include "events.h"
+#include "json.h"
+#include "lvgl.h"
+#include "model.h"
+#include "ui.h"
+
+#define FIXTURE_CAP 16384
+
+static uint8_t s_frame[BOARD_LCD_H_RES * BOARD_LCD_V_RES * 2];
+
+static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *px_map) {
+    const int32_t width = lv_area_get_width(area);
+    const int32_t height = lv_area_get_height(area);
+    for (int32_t row = 0; row < height; row++) {
+        uint8_t *dst = s_frame + (((size_t)(area->y1 + row) * BOARD_LCD_H_RES + (size_t)area->x1) * 2);
+        memcpy(dst, px_map + (size_t)row * (size_t)width * 2, (size_t)width * 2);
+    }
+    lv_display_flush_ready(display);
+}
+
+typedef struct {
+    // status strip (defaults are a plausible live board)
+    bool wifi;
+    char ip[16];
+    bool ha;
+    int heap_kb;
+
+    // screen sub-document span, pointing into the fixture buffer
+    const char *screen;
+    size_t screen_len;
+
+    bool have_alert;
+    char alert_title[CYD_ALERT_TITLE_LEN];
+    char alert_body[CYD_ALERT_BODY_LEN];
+    cyd_tone_t alert_tone;
+    bool alert_sticky;
+    long alert_ms;
+
+    bool have_prompt;
+    char prompt_agent[CYD_AGENT_LEN];
+    char prompt_question[CYD_PROMPT_QUESTION_LEN];
+    bool prompt_urgent;
+    int option_count;
+    cyd_prompt_option_t options[CYD_PROMPT_OPTIONS];
+} fixture_t;
+
+static void fixture_defaults(fixture_t *fx) {
+    memset(fx, 0, sizeof(*fx));
+    fx->wifi = true;
+    snprintf(fx->ip, sizeof(fx->ip), "192.168.1.50");
+    fx->heap_kb = 79;
+    fx->alert_tone = CYD_TONE_WARN;
+    fx->alert_ms = 6000;
+}
+
+static bool read_text(const char *path, cyd_json_t *json) {
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "cannot open %s\n", path);
+        return false;
+    }
+    static char document[FIXTURE_CAP];
+    const size_t len = fread(document, 1, sizeof(document), file);
+    fclose(file);
+    cyd_json_init(json, document, len);
+    return true;
+}
+
+static bool parse_status(cyd_json_t *json, fixture_t *fx) {
+    if (!cyd_json_eat(json, '{')) return false;
+    while (cyd_json_peek(json) != '}') {
+        char name[24];
+        if (!cyd_json_member(json, name, sizeof(name))) return false;
+        if (strcmp(name, "wifi") == 0) {
+            cyd_json_bool(json, &fx->wifi);
+        } else if (strcmp(name, "ha") == 0) {
+            cyd_json_bool(json, &fx->ha);
+        } else if (strcmp(name, "ip") == 0) {
+            cyd_json_string(json, fx->ip, sizeof(fx->ip));
+        } else if (strcmp(name, "heap") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->heap_kb = (int)value;
+        } else if (!cyd_json_skip(json)) {
+            return false;
+        }
+        if (!cyd_json_eat(json, ',')) break;
+    }
+    return cyd_json_eat(json, '}');
+}
+
+static bool parse_alert(cyd_json_t *json, fixture_t *fx) {
+    if (!cyd_json_eat(json, '{')) return false;
+    fx->have_alert = true;
+    while (cyd_json_peek(json) != '}') {
+        char name[24];
+        if (!cyd_json_member(json, name, sizeof(name))) return false;
+        if (strcmp(name, "title") == 0) {
+            cyd_json_string(json, fx->alert_title, sizeof(fx->alert_title));
+        } else if (strcmp(name, "body") == 0) {
+            cyd_json_string(json, fx->alert_body, sizeof(fx->alert_body));
+        } else if (strcmp(name, "tone") == 0) {
+            char text[16] = "";
+            cyd_json_string(json, text, sizeof(text));
+            fx->alert_tone = cyd_tone_parse(text);
+        } else if (strcmp(name, "sticky") == 0) {
+            cyd_json_bool(json, &fx->alert_sticky);
+        } else if (strcmp(name, "timeoutMs") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->alert_ms = value;
+        } else if (!cyd_json_skip(json)) {
+            return false;
+        }
+        if (!cyd_json_eat(json, ',')) break;
+    }
+    return cyd_json_eat(json, '}');
+}
+
+static bool parse_options(cyd_json_t *json, fixture_t *fx) {
+    if (!cyd_json_eat(json, '[')) return false;
+    while (cyd_json_peek(json) != ']' && fx->option_count < CYD_PROMPT_OPTIONS) {
+        if (!cyd_json_eat(json, '{')) return false;
+        cyd_prompt_option_t *option = &fx->options[fx->option_count];
+        memset(option, 0, sizeof(*option));
+        while (cyd_json_peek(json) != '}') {
+            char name[24];
+            if (!cyd_json_member(json, name, sizeof(name))) return false;
+            if (strcmp(name, "id") == 0) {
+                cyd_json_string(json, option->id, sizeof(option->id));
+            } else if (strcmp(name, "label") == 0) {
+                cyd_json_string(json, option->label, sizeof(option->label));
+            } else if (strcmp(name, "tone") == 0) {
+                char text[16] = "";
+                cyd_json_string(json, text, sizeof(text));
+                option->tone = cyd_tone_parse(text);
+            } else if (!cyd_json_skip(json)) {
+                return false;
+            }
+            if (!cyd_json_eat(json, ',')) break;
+        }
+        if (!cyd_json_eat(json, '}')) return false;
+        fx->option_count++;
+        if (!cyd_json_eat(json, ',')) break;
+    }
+    return cyd_json_eat(json, ']');
+}
+
+static bool parse_prompt(cyd_json_t *json, fixture_t *fx) {
+    if (!cyd_json_eat(json, '{')) return false;
+    fx->have_prompt = true;
+    while (cyd_json_peek(json) != '}') {
+        char name[24];
+        if (!cyd_json_member(json, name, sizeof(name))) return false;
+        if (strcmp(name, "agent") == 0) {
+            cyd_json_string(json, fx->prompt_agent, sizeof(fx->prompt_agent));
+        } else if (strcmp(name, "question") == 0) {
+            cyd_json_string(json, fx->prompt_question, sizeof(fx->prompt_question));
+        } else if (strcmp(name, "urgent") == 0) {
+            cyd_json_bool(json, &fx->prompt_urgent);
+        } else if (strcmp(name, "options") == 0) {
+            if (!parse_options(json, fx)) return false;
+        } else if (!cyd_json_skip(json)) {
+            return false;
+        }
+        if (!cyd_json_eat(json, ',')) break;
+    }
+    return cyd_json_eat(json, '}');
+}
+
+static bool parse_fixture(cyd_json_t *json, fixture_t *fx) {
+    if (!cyd_json_eat(json, '{')) return false;
+    while (cyd_json_peek(json) != '}') {
+        char name[24];
+        if (!cyd_json_member(json, name, sizeof(name))) return false;
+        if (strcmp(name, "status") == 0) {
+            if (!parse_status(json, fx)) return false;
+        } else if (strcmp(name, "screen") == 0) {
+            if (!cyd_json_raw(json, &fx->screen, &fx->screen_len)) return false;
+        } else if (strcmp(name, "alert") == 0) {
+            if (!parse_alert(json, fx)) return false;
+        } else if (strcmp(name, "prompt") == 0) {
+            if (!parse_prompt(json, fx)) return false;
+        } else if (!cyd_json_skip(json)) {
+            return false;
+        }
+        if (!cyd_json_eat(json, ',')) break;
+    }
+    return cyd_json_eat(json, '}');
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s <fixture.json> <out.rgb565>\n", argv[0]);
+        return 2;
+    }
+
+    cyd_json_t json;
+    if (!read_text(argv[1], &json)) return 1;
+
+    fixture_t fx;
+    fixture_defaults(&fx);
+    if (!parse_fixture(&json, &fx)) {
+        fprintf(stderr, "fixture is not a valid JSON object\n");
+        return 1;
+    }
+    if (fx.screen == NULL) {
+        fprintf(stderr, "fixture has no \"screen\" object\n");
+        return 1;
+    }
+
+    // Build the state the UI reads, through the same modules the device uses.
+    cyd_model_init();
+    cyd_events_init();
+
+    char err[96] = {0};
+    const esp_err_t set = cyd_model_set_json(fx.screen, fx.screen_len, err, sizeof(err));
+    if (set != ESP_OK) {
+        fprintf(stderr, "screen rejected by the device decoder: %s\n", err);
+        return 1;
+    }
+    if (fx.have_alert) {
+        cyd_alerts_add(NULL, fx.alert_title, fx.alert_body, fx.alert_tone, fx.alert_sticky,
+                       (uint32_t)fx.alert_ms);
+    }
+    if (fx.have_prompt) {
+        cyd_prompt_t created;
+        char perr[64] = {0};
+        if (!cyd_prompt_ask(fx.prompt_agent, fx.prompt_question, fx.options, fx.option_count,
+                            fx.prompt_urgent, &created, perr, sizeof(perr))) {
+            fprintf(stderr, "prompt rejected: %s\n", perr);
+            return 1;
+        }
+    }
+
+    // Host display: one full frame, no panel, no partial bands.
+    lv_init();
+    lv_display_t *display = lv_display_create(BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    static uint8_t draw_buf[BOARD_LCD_H_RES * BOARD_LCD_V_RES * 2];
+    lv_display_set_buffers(display, draw_buf, NULL, sizeof(draw_buf), LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    // The UI builds off the model, then the strip is painted from the reported status.
+    cyd_ui_init();
+    cyd_ui_status_t status = {.wifi = fx.wifi, .ha = fx.ha, .heap_kb = fx.heap_kb};
+    snprintf(status.ip, sizeof(status.ip), "%s", fx.ip);
+    cyd_ui_set_status(&status);
+    cyd_ui_sync(false);
+
+    // Run the deferred work (async deletes) and force one complete refresh.
+    lv_timer_handler();
+    lv_refr_now(display);
+
+    FILE *out = fopen(argv[2], "wb");
+    if (out == NULL) {
+        fprintf(stderr, "cannot write %s\n", argv[2]);
+        return 1;
+    }
+    fwrite(s_frame, 1, sizeof(s_frame), out);
+    fclose(out);
+
+    cyd_screen_t view;
+    cyd_model_snapshot(&view);
+    printf("rendered %s: %dx%d, %d rows -> %s\n", argv[1], BOARD_LCD_H_RES, BOARD_LCD_V_RES,
+           view.row_count, argv[2]);
+    return 0;
+}

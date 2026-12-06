@@ -1,0 +1,101 @@
+// Guards the simulator fixtures against the one thing that would silently hollow out the visual
+// gate: a fixture whose embedded screen document the real parser rejects. The simulator and the test
+// share `sim/fixtures/*.json`; if someone edits a fixture into an invalid screen, this fails under
+// `npm run fw:test` before the renderer can be blamed.
+//
+// It reads files, so it is run from the repository root (scripts/fw-test.sh does `cd` there).
+#include <stdio.h>
+#include <string.h>
+
+#include "json.h"
+#include "model.h"
+#include "test.h"
+
+static const char *const FIXTURES[] = {
+    "sim/fixtures/default.json",
+    "sim/fixtures/dense.json",
+    "sim/fixtures/alert.json",
+    "sim/fixtures/modal.json",
+};
+
+static bool find_screen(const char *document, size_t len, const char **start, size_t *span_len) {
+    cyd_json_t json;
+    cyd_json_init(&json, document, len);
+    if (!cyd_json_eat(&json, '{')) {
+        return false;
+    }
+    while (cyd_json_peek(&json) != '}') {
+        char name[32];
+        if (!cyd_json_member(&json, name, sizeof(name))) {
+            return false;
+        }
+        if (strcmp(name, "screen") == 0) {
+            return cyd_json_raw(&json, start, span_len);
+        }
+        if (!cyd_json_skip(&json)) {
+            return false;
+        }
+        if (!cyd_json_eat(&json, ',')) {
+            break;
+        }
+    }
+    return false;
+}
+
+int main(void) {
+    static char document[16384];
+    bool saw_status = false;
+    bool saw_action = false;
+    bool saw_toggle = false;
+    bool saw_stepper = false;
+    bool saw_divider = false;
+
+    const int count = (int)(sizeof(FIXTURES) / sizeof(FIXTURES[0]));
+    for (int i = 0; i < count; i++) {
+        FILE *file = fopen(FIXTURES[i], "rb");
+        CHECK(file != NULL);
+        if (file == NULL) {
+            continue;
+        }
+        const size_t len = fread(document, 1, sizeof(document), file);
+        fclose(file);
+
+        const char *screen = NULL;
+        size_t screen_len = 0;
+        CHECK(find_screen(document, len, &screen, &screen_len));
+        if (screen == NULL) {
+            fprintf(stderr, "  %s has no \"screen\" object\n", FIXTURES[i]);
+            continue;
+        }
+
+        cyd_screen_t parsed;
+        char err[96] = {0};
+        const esp_err_t result = cyd_model_parse_json(screen, screen_len, &parsed, err, sizeof(err));
+        CHECK(result == ESP_OK);
+        if (result != ESP_OK) {
+            fprintf(stderr, "  %s: %s\n", FIXTURES[i], err);
+            continue;
+        }
+
+        CHECK(parsed.row_count >= 1 && parsed.row_count <= CYD_MAX_ROWS);
+        for (int row = 0; row < parsed.row_count; row++) {
+            switch (parsed.rows[row].type) {
+                case CYD_ROW_STATUS: saw_status = true; break;
+                case CYD_ROW_ACTION: saw_action = true; break;
+                case CYD_ROW_TOGGLE: saw_toggle = true; break;
+                case CYD_ROW_STEPPER: saw_stepper = true; break;
+                case CYD_ROW_DIVIDER: saw_divider = true; break;
+            }
+        }
+    }
+
+    // The fixture set exists to exercise every row type; if a rewrite drops one, the gate's coverage
+    // quietly shrank. Fail loudly instead.
+    CHECK(saw_status);
+    CHECK(saw_action);
+    CHECK(saw_toggle);
+    CHECK(saw_stepper);
+    CHECK(saw_divider);
+
+    TEST_SUMMARY();
+}
