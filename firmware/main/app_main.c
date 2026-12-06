@@ -3,6 +3,7 @@
 
 #include "app.h"
 #include "board.h"
+#include "capture.h"
 #include "display/display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -86,6 +87,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(cyd_display_init());
     ESP_ERROR_CHECK(cyd_touch_init());
     cyd_touch_attach(cyd_display_get());
+    cyd_capture_init(cyd_display_get());
     cyd_status_init();
 
     cyd_token_init();

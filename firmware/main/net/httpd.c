@@ -7,6 +7,7 @@
 #include "api.h"
 #include "args.h"
 #include "board.h"
+#include "capture.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -365,6 +366,29 @@ static esp_err_t scenes_get(httpd_req_t *req) {
     return run_tool(req, "ha_scenes", NULL, 0);
 }
 
+// --- development capture -----------------------------------------------------------------------
+
+static httpd_req_t *s_capture_req;
+
+static void ppm_chunk(const uint8_t *data, size_t len) {
+    if (s_capture_req != NULL) {
+        httpd_resp_send_chunk(s_capture_req, (const char *)data, len);
+    }
+}
+
+static esp_err_t screen_ppm(httpd_req_t *req) {
+    httpd_resp_set_status(req, "200 OK");
+    httpd_resp_set_type(req, "image/x-portable-pixmap");
+    char header[32];
+    snprintf(header, sizeof(header), "P6\n%d %d\n255\n", BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    httpd_resp_send_chunk(req, header, (ssize_t)strlen(header));
+    s_capture_req = req;
+    const esp_err_t result = cyd_capture_stream(ppm_chunk);
+    s_capture_req = NULL;
+    httpd_resp_send_chunk(req, NULL, 0);
+    return result == ESP_OK ? ESP_OK : ESP_FAIL;
+}
+
 // --- system ------------------------------------------------------------------------------------
 
 static esp_err_t device_get(httpd_req_t *req) {
@@ -410,6 +434,7 @@ GATED(ha_call_post)
 GATED(scenes_get)
 GATED(device_get)
 GATED(brightness_post)
+GATED(screen_ppm)
 
 static const httpd_uri_t routes[] = {
     {.uri = "/health", .method = HTTP_GET, .handler = health_get},
@@ -433,6 +458,7 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/scenes", .method = HTTP_GET, .handler = scenes_get_gated},
     {.uri = "/api/device", .method = HTTP_GET, .handler = device_get_gated},
     {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
+    {.uri = "/debug/screen.ppm", .method = HTTP_GET, .handler = screen_ppm_gated},
     {.uri = "/*", .method = HTTP_ANY, .handler = not_found},
 };
 

@@ -16,8 +16,13 @@ npm run fw:flash                 # first /dev/cu.usbserial-*
 sh scripts/fw-flash.sh /dev/cu.usbserial-2014310
 ```
 
-Board: ESP32-WROOM-32, 4 MB flash, no PSRAM, ILI9341 320x240 on SPI2, XPT2046 touch on SPI3, RGB LED
-on GPIO 4/16/17. Partition layout: 2.0 MB factory app + ~1.94 MB SPIFFS (`partitions.csv`). No OTA.
+Board: ESP32-WROOM-32, 4 MB flash, no PSRAM, ILI9341-class 320x240 panel on SPI2, XPT2046 touch on
+SPI3, RGB LED on GPIO 4/16/17. Partition layout: 2.0 MB factory app + ~1.94 MB SPIFFS
+(`partitions.csv`). No OTA.
+
+**Panel init matters.** The IDF ILI9341 default VCOM/gamma table leaves this panel visibly washed
+out (dark theme renders as grey). `display.c` overrides it with the CYD/Adafruit power, VCOM and
+gamma sequence; do not remove it. Full write-up: [`docs/DISPLAY-HARDWARE.md`](../docs/DISPLAY-HARDWARE.md).
 
 ## Provisioning (serial, 115200)
 
@@ -63,3 +68,5 @@ and `divider`. See `docs/MCP-API.md` for the full schema.
 - Heap after WiFi + HTTP + LVGL is ~65-80 KB free on this unit; every response/body buffer is
   bounded and the model allocates nothing after init.
 - The API token lives only in NVS. Never put WiFi/HA tokens in a screen document or the repo.
+- `GET /debug/screen.ppm` (bearer token) streams a full 320x240 PPM of the LVGL framebuffer using a
+  flush hook; no full framebuffer is allocated. Development aid for seeing exactly what is rendered.

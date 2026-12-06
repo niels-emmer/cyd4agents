@@ -7,6 +7,7 @@ idf_component_register(
     "display/display.c"
     "touch/touch.c"
     "ui/ui.c"
+    "ui/capture.c"
     "model/model.c"
     "model/model_json.c"
     "events/events.c"
