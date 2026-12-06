@@ -18,6 +18,7 @@
 #include "model.h"
 #include "net/wifi.h"
 #include "screen_store.h"
+#include "status/status.h"
 #include "ui.h"
 
 static const char *TAG = "api";
@@ -324,6 +325,7 @@ static cyd_api_result_t presence_call(const char *args, size_t len, char *out, s
     }
     char detail[41] = "";
     args_string(args, len, "detail", detail, sizeof(detail));
+    cyd_status_note_agent_call();
     cyd_presence_set(agent, state, detail);
     snprintf(out, cap, "{\"ok\":true}");
     return CYD_API_OK;
@@ -351,10 +353,12 @@ static cyd_api_result_t ha_states_call(const char *args, size_t len, char *out, 
                                          domain[0] != '\0' ? domain : NULL, out, cap);
     if (count < 0) {
         // A direct read failed (unreachable, timeout, non-2xx or unparsable body): a clean 503
-        // rather than a misleading empty array.
+        // rather than a misleading empty array, and a red LED until a read succeeds again.
+        cyd_status_note_error();
         set_err(err, err_cap, "home assistant unreachable or returned an invalid response");
         return CYD_API_UNAVAILABLE;
     }
+    cyd_status_clear_error();
     return CYD_API_OK;
 }
 
@@ -400,9 +404,11 @@ static cyd_api_result_t ha_call_call(const char *args, size_t len, char *out, si
     }
     if (ha_result != ESP_OK) {
         // Connectivity/HTTP failure (refused, timeout, non-2xx, no memory): 503, not 500.
+        cyd_status_note_error();
         set_err(err, err_cap, "home assistant call failed");
         return CYD_API_UNAVAILABLE;
     }
+    cyd_status_clear_error();
     snprintf(out, cap, "{\"ok\":true}");
     return CYD_API_OK;
 }
@@ -415,9 +421,11 @@ static cyd_api_result_t scenes_call(char *out, size_t cap, char *err, size_t err
     // Every scene HA knows about, read through a fixed server-side template. A failure is a clean
     // 503, not an empty list, so "no scenes" is never confused with "HA unreachable".
     if (cyd_ha_scenes_json(out, cap) < 0) {
+        cyd_status_note_error();
         set_err(err, err_cap, "home assistant unreachable or returned an invalid response");
         return CYD_API_UNAVAILABLE;
     }
+    cyd_status_clear_error();
     return CYD_API_OK;
 }
 
@@ -484,14 +492,16 @@ static cyd_api_result_t ha_config_set_call(const char *args, size_t len, char *o
 // token can operate without reading the repository. Kept as static strings; the guide deliberately
 // contains no double quotes so it needs no escaping beyond newlines.
 static const char HELP_SCREEN[] =
-    "Screen: screen_get returns {rev,title,rows[]}. screen_set replaces it: "
-    "screen_set {screen:{title,rows:[...]}}. row_update patches one row in place: "
+    "Screen: screen_get returns {rev,title,theme,rows[]}. screen_set replaces it: "
+    "screen_set {screen:{title?,theme?,rows:[...]}}. theme is the visual preset: slate (default), "
+    "paper or contrast. row_update patches one row in place: "
     "row_update {id,value|on|tone|label}. The device owns rev; a returned document can be edited and "
     "posted back.";
 
 static const char HELP_ROWS[] =
     "Rows: at most 8. title<=32, label<=24, value<=24, unit<=9, entity<=63; id is a lowercase slug "
-    "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. Types: status "
+    "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. theme is slate|paper|contrast. Types: "
+    "status "
     "{id,label,value,unit?,tone?,entity?,attr?}; action {id,label,action}; toggle "
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
     "divider {}. Tones: ok|warn|err|muted. Screen document<=3072 bytes, request body<=4096.";
@@ -504,7 +514,8 @@ static const char HELP_ACTIONS[] =
 static const char HELP_TOOLS[] =
     "Tools (18): screen_get, screen_set, row_update, alert, dismiss, ask, wait_for_answer, "
     "cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, ha_config_get, "
-    "ha_config_set, device_status, set_brightness, help. Use ask for a human decision (it blocks "
+    "ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home Assistant scenes. "
+    "Use ask for a human decision (it blocks "
     "<=25 s and returns the tap in the same call); use events_get with afterSeq as a cursor "
     "(0=oldest); use presence to show what you are doing.";
 
@@ -521,8 +532,9 @@ static const char HELP_AUTH[] =
 
 static const char HELP_ALL[] =
     "cyd4agents usage guide\\n"
-    "Screen: screen_get returns {rev,title,rows[]}. screen_set replaces it: "
-    "screen_set {screen:{title,rows:[...]}}. row_update patches one row in place: "
+    "Screen: screen_get returns {rev,title,theme,rows[]}. screen_set replaces it: "
+    "screen_set {screen:{title?,theme?,rows:[...]}}. theme is slate (default), paper or contrast. "
+    "row_update patches one row in place: "
     "row_update {id,value|on|tone|label}. The device owns rev.\\n"
     "Rows: at most 8. title<=32, label<=24, value<=24, unit<=9, entity<=63; id is a lowercase slug "
     "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. Types: status "
@@ -535,7 +547,8 @@ static const char HELP_ALL[] =
     "calls<=25000 ms, event ring 16 entries (overflow counts dropped).\\n"
     "Tools (18): screen_get, screen_set, row_update, alert, dismiss, ask, wait_for_answer, "
     "cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, ha_config_get, "
-    "ha_config_set, device_status, set_brightness, help.\\n"
+    "ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home Assistant "
+    "scenes.\\n"
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
     "is 405. Claude Code: claude mcp add --transport http cyd4agents http://<ip>/mcp --header "
     "'Authorization: Bearer <token>'. Stdio-only: npx mcp-remote http://<ip>/mcp --header "
@@ -607,9 +620,26 @@ static cyd_api_result_t brightness_call(const char *args, size_t len, char *out,
     return CYD_API_OK;
 }
 
+// Tools that allocate a response/screen copy or issue an HA HTTP request. Kept in one place so the
+// MCP surface (via mcp.c) and the REST mirror (via httpd.c) gate identically; a new heavy tool must
+// be added here or it will bypass the heap guard.
+static bool tool_is_heavy(const char *tool) {
+    return strcmp(tool, "screen_set") == 0 || strcmp(tool, "row_update") == 0 ||
+           strcmp(tool, "ha_states") == 0 || strcmp(tool, "ha_call") == 0 ||
+           strcmp(tool, "ha_scenes") == 0 || strcmp(tool, "ha_config_set") == 0;
+}
+
 cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, char *out, size_t cap,
                               char *err, size_t err_cap) {
     if (err != NULL && err_cap > 0) err[0] = '\0';
+    // Heavy tools rebuild the screen or make a Home Assistant request, all of which need a bounded
+    // allocation. Refuse them under the heap guard with its structured reason rather than gamble on
+    // an allocation and panic (status.h). Reads (/health, /api/device, screen_get, events_get,
+    // ha_config_get, help) are never gated: a status read must work even when the heap is tight.
+    if (tool_is_heavy(tool) && !cyd_heap_guard_admit(tool)) {
+        set_err(err, err_cap, "%s", cyd_heap_guard_error());
+        return CYD_API_UNAVAILABLE;
+    }
     if (strcmp(tool, "screen_get") == 0) return screen_get(out, cap, err, err_cap);
     if (strcmp(tool, "screen_set") == 0) return screen_set(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "row_update") == 0) return row_update(args, len, out, cap, err, err_cap);

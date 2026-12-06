@@ -9,6 +9,7 @@
 #include "board.h"
 #include "esp_log.h"
 #include "json.h"
+#include "status/status.h"
 
 static const char *TAG = "mcp";
 
@@ -126,8 +127,9 @@ static const char TOOLS_JSON[] =
     "\"entity_id\":{\"type\":\"string\",\"maxLength\":63,\"pattern\":\"^[a-z0-9_.]+$\"},"
     "\"data\":{\"type\":\"object\",\"description\":\"Service data merged into the request body.\"}}}},"
     "{\"name\":\"ha_scenes\","
-    "\"description\":\"List the scene actions present in the current screen (no HA call): [{entity,"
-    "name}]. Use screen_get for full row detail.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},"
+    "\"description\":\"List all Home Assistant scenes the panel can offer, read on demand through one "
+    "fixed server-side template (no caller input): [{entity,name}]. Returns 503 when HA is not "
+    "configured or unreachable;\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},"
     "\"additionalProperties\":false}},{\"name\":\"ha_config_get\","
     "\"description\":\"Read the Home Assistant endpoint configuration: {url,configured,"
     "hasToken}. The long-lived token is write-only and is never returned. Works (200) even when HA is unconfigured."
@@ -261,6 +263,9 @@ int cyd_mcp_handle(const char *body, size_t len, char *out, size_t cap) {
     }
     if (strcmp(method, "tools/call") == 0) {
         if (notification) return 202;
+        // An authenticated MCP tools/call is the visible sign of an agent driving the device: flash
+        // the blue LED for a moment (status.h). This is a hook, not a polling thread.
+        cyd_status_note_agent_call();
         if (!have_params) {
             return error_response(id, -32602, "params are required", out, cap);
         }

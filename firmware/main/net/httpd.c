@@ -532,6 +532,11 @@ static void ppm_chunk(const uint8_t *data, size_t len) {
 }
 
 static esp_err_t screen_ppm(httpd_req_t *req) {
+    // The PPM capture streams flushed bands and needs a working buffer; refuse it under the heap
+    // guard rather than fail mid-stream after sending a 200 and a header.
+    if (!cyd_heap_guard_admit("screen_ppm")) {
+        return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
+    }
     httpd_resp_set_status(req, "200 OK");
     httpd_resp_set_type(req, "image/x-portable-pixmap");
     char header[32];

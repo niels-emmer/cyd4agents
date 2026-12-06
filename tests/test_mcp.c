@@ -8,6 +8,7 @@
 
 #include "api.h"
 #include "mcp.h"
+#include "status/status.h"
 
 // The dispatcher only calls this for tools/call; tools/list never touches it.
 cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, char *out, size_t cap,
@@ -20,6 +21,9 @@ cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, ch
     snprintf(out, cap, "{\"ok\":true}");
     return CYD_API_OK;
 }
+
+// mcp.c flashes the LED on an authenticated tools/call; that hook is a no-op on the host.
+void cyd_status_note_agent_call(void) {}
 
 static int count_occurrences(const char *haystack, const char *needle) {
     int count = 0;
