@@ -28,6 +28,8 @@ static volatile bool s_up;
 static SemaphoreHandle_t s_lock;
 
 static bool load_config(void) {
+    s_base_url[0] = '\0';
+    s_token[0] = '\0';
     nvs_handle_t handle;
     if (nvs_open(HA_NS, NVS_READONLY, &handle) != ESP_OK) {
         return false;
@@ -40,6 +42,26 @@ static bool load_config(void) {
                             s_token[0] != '\0';
     nvs_close(handle);
     return have_url && have_token;
+}
+
+// Writes only the keys the caller supplied, to the same namespace/key pair provision.c uses.
+static bool save_config(const char *url, const char *token) {
+    nvs_handle_t handle;
+    if (nvs_open(HA_NS, NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    bool ok = true;
+    if (url != NULL && nvs_set_str(handle, HA_KEY_URL, url) != ESP_OK) {
+        ok = false;
+    }
+    if (ok && token != NULL && nvs_set_str(handle, HA_KEY_TOKEN, token) != ESP_OK) {
+        ok = false;
+    }
+    if (ok && nvs_commit(handle) != ESP_OK) {
+        ok = false;
+    }
+    nvs_close(handle);
+    return ok;
 }
 
 void cyd_ha_start(void) {
@@ -60,6 +82,48 @@ bool cyd_ha_configured(void) {
 
 bool cyd_ha_connected(void) {
     return s_up;
+}
+
+bool cyd_ha_valid_name(const char *text) {
+    if (text == NULL || text[0] == '\0') return false;
+    for (const char *p = text; *p != '\0'; p++) {
+        const char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') continue;
+        return false;
+    }
+    return true;
+}
+
+bool cyd_ha_valid_entity(const char *text) {
+    if (text == NULL || text[0] == '\0') return false;
+    for (const char *p = text; *p != '\0'; p++) {
+        const char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.') continue;
+        return false;
+    }
+    return true;
+}
+
+const char *cyd_ha_url_problem(const char *url) {
+    if (url == NULL || url[0] == '\0') return "url is required";
+    if (strlen(url) >= sizeof(s_base_url)) return "url is too long";
+    if (strncmp(url, "https://", 8) == 0) {
+        return "https is not supported; use the LAN plain-HTTP endpoint";
+    }
+    if (strncmp(url, "http://", 7) != 0) return "url must start with http://";
+    if (url[7] == '\0') return "url must include a host";
+    for (const char *p = url; *p != '\0'; p++) {
+        if ((unsigned char)*p <= 0x20) {
+            return "url must not contain spaces or control characters";
+        }
+    }
+    return NULL;
+}
+
+const char *cyd_ha_token_problem(const char *token) {
+    if (token == NULL || token[0] == '\0') return "token is required";
+    if (strlen(token) >= sizeof(s_token)) return "token is too long";
+    return NULL;
 }
 
 static esp_err_t request(const char *method, const char *path, const char *body, char *out,
@@ -116,6 +180,12 @@ esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entit
     if (!s_configured) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (!cyd_ha_valid_name(domain) || !cyd_ha_valid_name(service)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (entity_id != NULL && entity_id[0] != '\0' && !cyd_ha_valid_entity(entity_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     char path[96];
     snprintf(path, sizeof(path), "/api/services/%s/%s", domain, service);
     char body[512];
@@ -145,24 +215,70 @@ esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entit
     return result;
 }
 
-static bool parse_state(const char *json, char *state, size_t cap) {
+static bool parse_attributes(cyd_json_t *cursor, cyd_ha_attrs_t *attrs) {
+    memset(attrs, 0, sizeof(*attrs));
+    if (!cyd_json_eat(cursor, '{')) return false;
+    if (cyd_json_eat(cursor, '}')) return true;
+    do {
+        char name[32];
+        if (!cyd_json_member(cursor, name, sizeof(name))) return false;
+        if (strcmp(name, "friendly_name") == 0) {
+            if (!cyd_json_string(cursor, attrs->friendly_name, sizeof(attrs->friendly_name))) {
+                return false;
+            }
+            attrs->has_friendly_name = true;
+        } else if (strcmp(name, "unit_of_measurement") == 0) {
+            if (!cyd_json_string(cursor, attrs->unit, sizeof(attrs->unit))) return false;
+            attrs->has_unit = true;
+        } else if (strcmp(name, "current_temperature") == 0) {
+            if (!cyd_json_number(cursor, &attrs->current_temperature)) return false;
+            attrs->has_current_temperature = true;
+        } else if (strcmp(name, "temperature") == 0) {
+            if (!cyd_json_number(cursor, &attrs->temperature)) return false;
+            attrs->has_temperature = true;
+        } else if (strcmp(name, "brightness") == 0) {
+            double value = 0;
+            if (!cyd_json_number(cursor, &value)) return false;
+            attrs->brightness = (long)value;
+            attrs->has_brightness = true;
+        } else if (!cyd_json_skip(cursor)) {
+            return false;
+        }
+    } while (cyd_json_eat(cursor, ','));
+    return true;
+}
+
+bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_cap,
+                        cyd_ha_attrs_t *attributes) {
+    if (attributes != NULL) memset(attributes, 0, sizeof(*attributes));
     cyd_json_t cursor;
-    cyd_json_init(&cursor, json, strlen(json));
+    cyd_json_init(&cursor, json, len);
     if (!cyd_json_eat(&cursor, '{')) return false;
     if (cyd_json_eat(&cursor, '}')) return false;
+    bool have_state = false;
     do {
         char name[32];
         if (!cyd_json_member(&cursor, name, sizeof(name))) return false;
         if (strcmp(name, "state") == 0) {
-            return cyd_json_string(&cursor, state, cap);
+            if (!cyd_json_string(&cursor, state, state_cap)) return false;
+            have_state = true;
+        } else if (strcmp(name, "attributes") == 0) {
+            if (attributes != NULL) {
+                if (!parse_attributes(&cursor, attributes)) return false;
+            } else if (!cyd_json_skip(&cursor)) {
+                return false;
+            }
+        } else if (!cyd_json_skip(&cursor)) {
+            return false;
         }
-        if (!cyd_json_skip(&cursor)) return false;
     } while (cyd_json_eat(&cursor, ','));
-    return false;
+    return have_state;
 }
 
-esp_err_t cyd_ha_get_state(const char *entity_id, char *state, size_t state_cap) {
+esp_err_t cyd_ha_get_state_full(const char *entity_id, char *state, size_t state_cap,
+                                cyd_ha_attrs_t *attributes) {
     if (!s_configured) return ESP_ERR_INVALID_STATE;
+    if (!cyd_ha_valid_entity(entity_id)) return ESP_ERR_INVALID_ARG;
     char path[128];
     snprintf(path, sizeof(path), "/api/states/%s", entity_id);
     // Static (not stack): this runs on the 6 KB HTTP task, and every HA request is serialised by
@@ -172,7 +288,13 @@ esp_err_t cyd_ha_get_state(const char *entity_id, char *state, size_t state_cap)
     const esp_err_t result = request("GET", path, NULL, body, sizeof(body), NULL);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
     if (result != ESP_OK) return result;
-    return parse_state(body, state, state_cap) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    return cyd_ha_parse_state(body, strlen(body), state, state_cap, attributes)
+               ? ESP_OK
+               : ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t cyd_ha_get_state(const char *entity_id, char *state, size_t state_cap) {
+    return cyd_ha_get_state_full(entity_id, state, state_cap, NULL);
 }
 
 static bool row_entity_matches(const char *entity, const char *domain) {
@@ -182,21 +304,149 @@ static bool row_entity_matches(const char *entity, const char *domain) {
     return strncmp(entity, domain, len) == 0 && entity[len] == '.';
 }
 
+// JSON string escaping for HA-supplied values (a state or friendly name may contain quotes).
+static void json_escape(char *dst, size_t cap, const char *src) {
+    size_t used = 0;
+    if (cap == 0) return;
+    for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; p++) {
+        const char *replacement = NULL;
+        char unicode[7];
+        switch (*p) {
+            case '"': replacement = "\\\""; break;
+            case '\\': replacement = "\\\\"; break;
+            case '\n': replacement = "\\n"; break;
+            case '\r': replacement = "\\r"; break;
+            case '\t': replacement = "\\t"; break;
+            default:
+                if (*p < 0x20) {
+                    snprintf(unicode, sizeof(unicode), "\\u%04x", (unsigned)*p);
+                    replacement = unicode;
+                }
+                break;
+        }
+        const size_t need = replacement != NULL ? strlen(replacement) : 1;
+        if (used + need >= cap) break;
+        if (replacement != NULL) {
+            memcpy(dst + used, replacement, need);
+        } else {
+            dst[used] = (char)*p;
+        }
+        used += need;
+    }
+    dst[used] = '\0';
+}
+
+// Fixed two-decimal formatting without float printf (the firmware avoids pulling that in).
+static void format_fixed2(char *dst, size_t cap, double value) {
+    long scaled = (long)(value * 100.0 + (value >= 0 ? 0.5 : -0.5));
+    if (scaled < 0) {
+        const long magnitude = -scaled;
+        snprintf(dst, cap, "-%ld.%02ld", magnitude / 100, magnitude % 100);
+    } else {
+        snprintf(dst, cap, "%ld.%02ld", scaled / 100, scaled % 100);
+    }
+}
+
+// Appends one complete "key":value fragment, or leaves the string unchanged if it cannot fit.
+static void append_attr(char *out, size_t cap, size_t *used, bool *first, const char *fragment) {
+    const int n = snprintf(out + *used, cap - *used, "%s%s", *first ? "" : ",", fragment);
+    if (n > 0 && (size_t)n < cap - *used) {
+        *used += (size_t)n;
+        *first = false;
+    } else {
+        out[*used] = '\0';
+    }
+}
+
+int cyd_ha_format_state_entry(const char *entity, const char *state,
+                              const cyd_ha_attrs_t *attributes, char *out, size_t cap) {
+    if (entity == NULL || state == NULL || out == NULL || cap == 0) return -1;
+    char escaped_state[96];
+    json_escape(escaped_state, sizeof(escaped_state), state);
+
+    char attrs[224];
+    size_t used = 0;
+    bool first = true;
+    attrs[0] = '\0';
+    if (attributes != NULL) {
+        if (attributes->has_friendly_name) {
+            char escaped[96];
+            char fragment[160];
+            json_escape(escaped, sizeof(escaped), attributes->friendly_name);
+            snprintf(fragment, sizeof(fragment), "\"friendly_name\":\"%s\"", escaped);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_unit) {
+            char escaped[96];
+            char fragment[160];
+            json_escape(escaped, sizeof(escaped), attributes->unit);
+            snprintf(fragment, sizeof(fragment), "\"unit_of_measurement\":\"%s\"", escaped);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_current_temperature) {
+            char number[24];
+            char fragment[64];
+            format_fixed2(number, sizeof(number), attributes->current_temperature);
+            snprintf(fragment, sizeof(fragment), "\"current_temperature\":%s", number);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_brightness) {
+            char fragment[64];
+            snprintf(fragment, sizeof(fragment), "\"brightness\":%ld", attributes->brightness);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_temperature) {
+            char number[24];
+            char fragment[64];
+            format_fixed2(number, sizeof(number), attributes->temperature);
+            snprintf(fragment, sizeof(fragment), "\"temperature\":%s", number);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+    }
+
+    const int n = snprintf(out, cap, "{\"entity\":\"%s\",\"state\":\"%s\",\"attrs\":{%s}}", entity,
+                           escaped_state, attrs);
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return n;
+}
+
+static void append_state_entry(const char *entity, char *out, size_t cap, size_t *used,
+                               int *written) {
+    char state[48];
+    cyd_ha_attrs_t attrs;
+    if (cyd_ha_get_state_full(entity, state, sizeof(state), &attrs) != ESP_OK) return;
+    if (*written > 0) {
+        if (*used + 1 >= cap) return;
+        out[(*used)++] = ',';
+        out[*used] = '\0';
+    }
+    const int n = cyd_ha_format_state_entry(entity, state, &attrs, out + *used, cap - *used);
+    if (n < 0) {
+        if (*written > 0) (*used)--;
+        out[*used] = '\0';
+        return;
+    }
+    *used += (size_t)n;
+    (*written)++;
+}
+
 int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t cap) {
-    cyd_screen_t screen;
-    cyd_model_snapshot(&screen);
+    if (out == NULL || cap < 3) return 0;
     int written = 0;
     size_t used = (size_t)snprintf(out, cap, "[");
-    for (int i = 0; i < screen.row_count && used + 64 < cap; i++) {
-        const char *id = screen.rows[i].entity;
-        if (id[0] == '\0') continue;
-        if (entity != NULL && entity[0] != '\0' && strcmp(entity, id) != 0) continue;
-        if ((entity == NULL || entity[0] == '\0') && !row_entity_matches(id, domain)) continue;
-        char state[48];
-        if (cyd_ha_get_state(id, state, sizeof(state)) != ESP_OK) continue;
-        used += (size_t)snprintf(out + used, cap - used, "%s{\"entity\":\"%s\",\"state\":\"%s\"}",
-                                 written > 0 ? "," : "", id, state);
-        written++;
+    if (entity != NULL && entity[0] != '\0') {
+        // Explicit entity: direct read, whether or not a row binds it.
+        append_state_entry(entity, out, cap, &used, &written);
+    } else {
+        // No dump (I11): enumerate only the entities the current screen binds.
+        cyd_screen_t screen;
+        cyd_model_snapshot(&screen);
+        for (int i = 0; i < screen.row_count && used + 2 < cap; i++) {
+            const char *id = screen.rows[i].entity;
+            if (id[0] == '\0') continue;
+            if (!row_entity_matches(id, domain)) continue;
+            append_state_entry(id, out, cap, &used, &written);
+        }
     }
     snprintf(out + used, cap - used, "]");
     return written;
@@ -271,7 +521,72 @@ static void poll_task(void *arg) {
     }
 }
 
+static bool s_poll_started;
+
+static void poll_start_once(void) {
+    if (!s_configured || s_poll_started) return;
+    s_poll_started = xTaskCreate(poll_task, "ha_poll", 6144, NULL, 2, NULL) != 0;
+}
+
 void cyd_ha_poll_start(void) {
-    if (!s_configured) return;
-    xTaskCreate(poll_task, "ha_poll", 6144, NULL, 2, NULL);
+    poll_start_once();
+}
+
+cyd_ha_config_t cyd_ha_config_get(void) {
+    cyd_ha_config_t config;
+    memset(&config, 0, sizeof(config));
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    snprintf(config.url, sizeof(config.url), "%s", s_base_url);
+    config.configured = s_configured;
+    config.has_token = s_token[0] != '\0';
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    return config;
+}
+
+cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token) {
+    cyd_ha_config_result_t result;
+    memset(&result, 0, sizeof(result));
+
+    if (url == NULL && token == NULL) {
+        // Nothing to change: report the effective configuration.
+        const cyd_ha_config_t current = cyd_ha_config_get();
+        result.ok = true;
+        snprintf(result.url, sizeof(result.url), "%s", current.url);
+        result.has_token = current.has_token;
+        return result;
+    }
+
+    if (url != NULL) {
+        const char *problem = cyd_ha_url_problem(url);
+        if (problem != NULL) {
+            snprintf(result.error, sizeof(result.error), "%s", problem);
+            return result;
+        }
+    }
+    if (token != NULL) {
+        const char *problem = cyd_ha_token_problem(token);
+        if (problem != NULL) {
+            snprintf(result.error, sizeof(result.error), "%s", problem);
+            return result;
+        }
+    }
+
+    if (!save_config(url, token)) {
+        snprintf(result.error, sizeof(result.error),
+                 "could not store home assistant configuration");
+        return result;
+    }
+
+    if (s_lock == NULL) s_lock = xSemaphoreCreateMutex();
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_configured = load_config();
+    s_up = false;
+    snprintf(result.url, sizeof(result.url), "%s", s_base_url);
+    result.has_token = s_token[0] != '\0';
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+
+    result.ok = true;
+    // A device that was unconfigured at boot starts polling now that it has credentials.
+    poll_start_once();
+    return result;
 }
