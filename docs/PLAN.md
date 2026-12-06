@@ -29,8 +29,8 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,407,280 bytes** (`0x157930`), 33 % of
-the 2.0 MB app partition free.
+`check:docs` and the CI jobs exist. Latest measured image: **1,452,176 bytes** (`0x162890`), ~31 % of
+the 2.0 MB app partition free (v3 build).
 
 ## M1 — on-device server bring-up
 
@@ -244,7 +244,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer`, `events/wait`; one pending prompt; 25 s cap. |
 | **A 16 KB response cannot be allocated** | The buffer is one checked allocation; failure is `500`/`-32603`, never a truncated listing; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,406,656 bytes / 0x1576c0, 33 % free). |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,452,176 bytes / 0x162890, ~31 % free). |
 | **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |

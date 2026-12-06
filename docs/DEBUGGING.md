@@ -273,6 +273,25 @@ Check in this order; each has a distinct signature.
 A failed poll marks HA down and backs off; recovery is automatic. The row must never block the LVGL
 task while HA is slow (I11).
 
+## Boot reboots in a loop right after `ui: renderer ready`
+
+*Cause:* the compiled welcome/ready screen copied the current theme by snapshotting a whole
+`cyd_screen_t` **in addition to** the screen it was building, so two ~2 KB structs sat on the
+6144-byte **main** task at boot and overflowed it (F15). The log shows `ui: renderer ready`, then no
+`restored`/`welcome` completion and a fresh boot.
+
+*Fix:* read only the theme with `cyd_model_theme()` instead of a second snapshot. Any new code that
+needs one field of the model should add a small accessor, not copy the whole struct onto a small task.
+
+## `/debug/screen.ppm` reboots on a multi-row or stepper screen
+
+*Cause:* `cyd_capture_stream` calls `lv_refr_now()` to render a whole frame. It ran on the 6144-byte
+`esp_http_server` worker, and a 5-row/stepper screen needed the same depth the 10 KB LVGL task uses,
+so the worker stack overflowed and corrupted the scheduler (F15) — the captured PPM is truncated.
+
+*Fix:* the PPM capture runs on its own 14 KB task (`http_ppm`), and the worker returns immediately;
+a concurrent capture is a clean `503`. Do not move `lv_refr_now()` back onto the HTTP worker.
+
 ## The board reboots or panics on the first HA call
 
 *Cause (F14):* before 2026-12-06 the HA HTTP client ran on the 6144-byte `esp_http_server` worker.
