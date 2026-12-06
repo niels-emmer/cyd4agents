@@ -223,8 +223,11 @@ void nvs_close(nvs_handle_t handle) {
 }
 
 // --- UI ---------------------------------------------------------------------------------------
-// ha.c calls cyd_ui_sync() after a poll changes the model; the poller is not driven in tests.
+// ha.c calls cyd_ui_sync() after a poll changes the model; the poller is not driven in host tests.
+// The simulator links the real ui/ui.c instead, so it defines CYD_SIM_HAS_UI to omit this double.
 
+#ifndef CYD_SIM_HAS_UI
 void cyd_ui_sync(bool already_locked) {
     (void)already_locked;
 }
+#endif

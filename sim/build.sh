@@ -28,7 +28,7 @@ fi
 mkdir -p "$BUILD/obj" "$BUILD/lvgl-obj"
 
 CFLAGS="-std=c11 -O1 -g -Wall -Wno-unused-parameter -Wno-unused-function \
-  -Wno-deprecated-declarations \
+  -Wno-deprecated-declarations -DCYD_SIM_HAS_UI \
   -I $SIM -I $SIM/shims -I tests/stubs \
   -I firmware/main -I firmware/main/include \
   -I $LVGL \
