@@ -78,8 +78,18 @@ bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_
 int cyd_ha_format_state_entry(const char *entity, const char *state,
                               const cyd_ha_attrs_t *attributes, char *out, size_t cap);
 
-// Writes {"entity":..,"state":..} entries for scenes, up to `max`.
+// Lists every scene HA knows about, not only the scenes bound to the current screen. Uses one
+// fixed, server-side template through POST /api/template (no caller input reaches it), so there is
+// no injection surface. Writes [{"entity":..,"name":..}] and returns the number of scenes (capped at
+// 48). Returns -1 on a transport failure, a non-2xx status or a too-small `out`; an empty 200 body
+// is a valid empty list (0). Never crashes on malformed output.
 int cyd_ha_scenes_json(char *out, size_t cap);
+
+// Pure: parses the POST /api/template result, one "entity_id|friendly_name" per line. Lines that are
+// empty, lack a '|', carry an invalid entity id or were cut off by a capped capture are skipped.
+// Writes the same JSON array as cyd_ha_scenes_json; returns the count (<= 48) or -1 if `out` cannot
+// hold even "[]". Host-tested directly in tests/test_ha.c.
+int cyd_ha_parse_scene_lines(const char *text, size_t len, char *out, size_t cap);
 
 // Writes [{"entity":..,"state":..,"attrs":{..}}] for an arbitrary entity (direct read) or for the
 // bound rows matching `domain`; both NULL means every bound entity. Returns the number of entries,

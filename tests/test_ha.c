@@ -311,11 +311,96 @@ static void check_http(void) {
     CHECK_EQ_INT(cyd_ha_call("Light", "toggle", "light.x", NULL), ESP_ERR_INVALID_ARG);
 }
 
+// M5 scene gap: ha_scenes lists every HA scene (not only screen-bound ones) through one fixed
+// POST /api/template request, and the line parser survives anything HA (or a capped capture) sends.
+static void check_scenes(void) {
+    char json[4096];
+
+    // Full path over the HTTP double: the request is the fixed template, and HA's lines map to the
+    // documented [{entity,name}] contract.
+    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    stub_http_reset();
+    stub_http_set_response("scene.good_night|Good night\nscene.movie|Movie time\n", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), 2);
+    CHECK_STR(stub_http_url(), "http://192.168.101.252:8123/api/template");
+    CHECK_STR(stub_http_auth(), "Bearer tok");
+    CHECK_CONTAINS(stub_http_post(), "\"template\"");
+    CHECK_CONTAINS(stub_http_post(), "{% for s in states.scene %}");
+    CHECK_CONTAINS(stub_http_post(), "{{ s.entity_id }}|{{ s.name }}");
+    CHECK_CONTAINS(stub_http_post(), "{{ s.name }}\\n{% endfor %}");
+    CHECK_CONTAINS(json, "{\"entity\":\"scene.good_night\",\"name\":\"Good night\"}");
+    CHECK_CONTAINS(json, "{\"entity\":\"scene.movie\",\"name\":\"Movie time\"}");
+
+    // An empty 200 body is a real "no scenes" answer, not an error.
+    stub_http_reset();
+    stub_http_set_response("", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), 0);
+    CHECK_STR(json, "[]");
+
+    // Non-2xx, timeout and a refused connection are structured errors (-1), not a false empty list.
+    stub_http_reset();
+    stub_http_set_response("scene.x|X\n", 500, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
+    stub_http_set_response("", 0, ESP_ERR_TIMEOUT);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
+    stub_http_set_response("", 0, ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
+
+    // The pure parser skips malformed lines, keeps pipes inside the name, tolerates CRLF, and drops
+    // a truncated final line (a capped capture).
+    static const char *MIXED =
+        "not a scene\n"
+        "scene.read|Reading\n"
+        "scene.pipes|A|B|C\n"
+        "Scene.Bad|Uppercase\n"
+        "scene.crlf|Windows\r\n"
+        "scene.tail|no newline";
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines(MIXED, strlen(MIXED), json, sizeof(json)), 3);
+    CHECK_CONTAINS(json, "\"entity\":\"scene.read\",\"name\":\"Reading\"");
+    CHECK_CONTAINS(json, "\"entity\":\"scene.pipes\",\"name\":\"A|B|C\"");
+    CHECK_CONTAINS(json, "\"entity\":\"scene.crlf\",\"name\":\"Windows\"");
+    CHECK_NOT_CONTAINS(json, "scene.tail");
+    CHECK_NOT_CONTAINS(json, "Scene.Bad");
+
+    // A quote in a friendly name is escaped into valid JSON.
+    static const char *QUOTED = "scene.q|Say \"hi\"\n";
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines(QUOTED, strlen(QUOTED), json, sizeof(json)), 1);
+    CHECK_CONTAINS(json, "\"name\":\"Say \\\"hi\\\"\"");
+
+    // Empty input and blank lines are an empty array.
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines("", 0, json, sizeof(json)), 0);
+    CHECK_STR(json, "[]");
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines("\n\n", 2, json, sizeof(json)), 0);
+    CHECK_STR(json, "[]");
+
+    // The scene count is capped at 48 even when HA returns more.
+    char many[2048];
+    size_t many_len = 0;
+    for (int i = 0; i < 60; i++) {
+        many_len += (size_t)snprintf(many + many_len, sizeof(many) - many_len,
+                                     "scene.s%02d|Scene %02d\n", i, i);
+    }
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines(many, many_len, json, sizeof(json)), 48);
+    CHECK_CONTAINS(json, "scene.s47");
+    CHECK_NOT_CONTAINS(json, "scene.s48");
+
+    // A buffer too small for even "[]" is refused; one that holds only "[]" is a valid empty list.
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines("", 0, json, 2), -1);
+    CHECK_EQ_INT(cyd_ha_parse_scene_lines("scene.a|A\n", strlen("scene.a|A\n"), json, 3), 0);
+    CHECK_STR(json, "[]");
+
+    // Unconfigured HA has no request to make.
+    cyd_ha_test_set("", "");
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
+    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+}
+
 int main(void) {
     check_request_charset();
     check_parse();
     check_format();
     check_config();
     check_http();
+    check_scenes();
     TEST_SUMMARY();
 }
