@@ -20,6 +20,8 @@ $CC $CFLAGS tests/test_json.c firmware/main/json.c -o "$OUT/test_json"
 $CC $CFLAGS tests/test_args.c firmware/main/json.c firmware/main/args.c -o "$OUT/test_args"
 $CC $CFLAGS tests/test_model.c firmware/main/json.c firmware/main/model/model_json.c \
   firmware/main/model/model.c tests/stubs/stubs.c -pthread -o "$OUT/test_model"
+$CC $CFLAGS tests/test_theme.c firmware/main/json.c firmware/main/model/model_json.c \
+  firmware/main/model/model.c tests/stubs/stubs.c -pthread -o "$OUT/test_theme"
 $CC $CFLAGS tests/test_events.c firmware/main/events/events.c \
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/json.c \
   tests/stubs/stubs.c -pthread -o "$OUT/test_events"
@@ -33,7 +35,7 @@ $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_j
   firmware/main/model/model.c tests/stubs/stubs.c -pthread -o "$OUT/test_sim_fixtures"
 
 status=0
-for test in test_json test_args test_model test_events test_store test_mcp test_ha test_sim_fixtures; do
+for test in test_json test_args test_model test_theme test_events test_store test_mcp test_ha test_sim_fixtures; do
   echo "--- $test ---"
   "$OUT/$test" || status=1
 done

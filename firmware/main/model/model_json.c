@@ -331,6 +331,16 @@ esp_err_t cyd_model_parse_json(const char *json, size_t len, cyd_screen_t *out, 
             if (!read_string(&cursor, out->title, sizeof(out->title), err, err_cap, "title")) {
                 return ESP_ERR_INVALID_ARG;
             }
+        } else if (strcmp(name, "theme") == 0) {
+            char theme[12];
+            if (!read_string(&cursor, theme, sizeof(theme), err, err_cap, "theme")) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            out->theme = cyd_theme_parse(theme);
+            if (out->theme == CYD_THEME_SLATE && strcmp(theme, "slate") != 0) {
+                set_error(err, err_cap, "unknown theme \"%s\"", theme);
+                return ESP_ERR_INVALID_ARG;
+            }
         } else if (strcmp(name, "rows") == 0) {
             if (!cyd_json_eat(&cursor, '[')) {
                 set_error(err, err_cap, "rows must be an array");
@@ -486,6 +496,8 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
     snprintf(text, sizeof(text), "{\"rev\":%lu,\"title\":", (unsigned long)screen->rev);
     w_raw(&w, text);
     w_string(&w, screen->title);
+    w_raw(&w, ",\"theme\":");
+    w_string(&w, cyd_theme_name(screen->theme));
     w_raw(&w, ",\"rows\":[");
     for (int i = 0; i < screen->row_count; i++) {
         const cyd_row_t *row = &screen->rows[i];

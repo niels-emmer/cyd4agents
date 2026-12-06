@@ -1,0 +1,4 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": false, "heap": 79 },
+  "screen": { "title": "cyd4agents", "theme": "slate", "rows": [] }
+}

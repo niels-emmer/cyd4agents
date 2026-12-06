@@ -71,6 +71,27 @@ cyd_tone_t cyd_tone_parse(const char *text) {
     return CYD_TONE_DEFAULT;
 }
 
+const char *cyd_theme_name(cyd_theme_t theme) {
+    switch (theme) {
+        case CYD_THEME_PAPER:
+            return "paper";
+        case CYD_THEME_CONTRAST:
+            return "contrast";
+        case CYD_THEME_SLATE:
+        default:
+            return "slate";
+    }
+}
+
+cyd_theme_t cyd_theme_parse(const char *text) {
+    if (text == NULL) {
+        return CYD_THEME_SLATE;
+    }
+    if (strcmp(text, "paper") == 0) return CYD_THEME_PAPER;
+    if (strcmp(text, "contrast") == 0) return CYD_THEME_CONTRAST;
+    return CYD_THEME_SLATE;
+}
+
 void cyd_model_snapshot(cyd_screen_t *out) {
     lock();
     *out = s_screen;
