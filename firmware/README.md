@@ -59,7 +59,8 @@ and `divider`. See `docs/MCP-API.md` for the full schema.
   screen with the device IP; the tap is recorded in the event ring.
 - An agent-pushed screen is cached in SPIFFS and restored at boot before the network starts.
 - Alerts render as a banner; `ask` renders a modal with one row per option (up to 4).
-- The status strip shows WiFi/IP, agent presence, alert count and heap.
+- The status strip shows WiFi/IP, agent presence, alert count and heap. The screen title is not
+  drawn by default; the title bar is opt-in (`CYD_UI_TITLE_BAR=1` in `include/ui.h`).
 
 ## Notes
 

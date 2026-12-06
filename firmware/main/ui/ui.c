@@ -23,7 +23,8 @@ static const char *TAG = "ui";
 
 #define TITLE_H 30
 #define STRIP_H 18
-#define ROWS_TOP (TITLE_H + 4)
+#define ROWS_TOP_GAP 4
+#define ROWS_TOP (CYD_UI_TITLE_BAR ? TITLE_H + ROWS_TOP_GAP : ROWS_TOP_GAP)
 #define ROWS_H (BOARD_LCD_V_RES - ROWS_TOP - STRIP_H - 2)
 
 static cyd_ui_action_cb_t s_action_cb;
@@ -32,7 +33,6 @@ static cyd_screen_t s_view;
 static uint32_t s_struct_gen;
 
 static lv_obj_t *s_screen;
-static lv_obj_t *s_title;
 static lv_obj_t *s_strip_left;
 static lv_obj_t *s_strip_presence;
 static lv_obj_t *s_banner;
@@ -292,17 +292,20 @@ static void build_screen(void) {
     lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_title = make_label(s_screen, s_view.title[0] != '\0' ? s_view.title : "cyd4agents",
-                         &lv_font_montserrat_20, COL_TEXT);
-    lv_obj_set_pos(s_title, 10, 5);
+    if (CYD_UI_TITLE_BAR) {
+        lv_obj_t *title = make_label(s_screen,
+                                     s_view.title[0] != '\0' ? s_view.title : "cyd4agents",
+                                     &lv_font_montserrat_20, COL_TEXT);
+        lv_obj_set_pos(title, 10, 5);
 
-    lv_obj_t *rule = lv_obj_create(s_screen);
-    lv_obj_remove_style_all(rule);
-    lv_obj_set_pos(rule, 0, TITLE_H);
-    lv_obj_set_size(rule, BOARD_LCD_H_RES, 2);
-    lv_obj_set_style_bg_color(rule, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(rule, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *rule = lv_obj_create(s_screen);
+        lv_obj_remove_style_all(rule);
+        lv_obj_set_pos(rule, 0, TITLE_H);
+        lv_obj_set_size(rule, BOARD_LCD_H_RES, 2);
+        lv_obj_set_style_bg_color(rule, lv_color_hex(COL_ACCENT), 0);
+        lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(rule, LV_OBJ_FLAG_CLICKABLE);
+    }
 
     const int count = s_view.row_count;
     int normal = 0;

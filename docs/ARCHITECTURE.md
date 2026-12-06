@@ -65,7 +65,7 @@ the last screen before the network even starts.
 | `main/include/board.h` | Pin definitions, panel geometry, buffer bounds. One place for every hardware constant. |
 | `main/display/` | HSPI bus, ILI9341 init with the CYD/Adafruit power/VCOM/gamma table, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB, **10 KB LVGL task stack**. |
 | `main/touch/` | XPT2046 on the separate VSPI bus, compile-time raw ranges (per-board; never copy another board's), debounce, panel-relative coordinates, no X mirror. |
-| `main/ui/` | `ui.c` screen lifecycle and the five row renderers, `ask` modal, alert banner, status strip, and status-line updates; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
+| `main/ui/` | `ui.c` screen lifecycle and the five row renderers, `ask` modal, alert banner, status strip, an opt-in title bar (off by default), and status-line updates; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
 | `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
 | `main/net/` | `wifi.c` NVS credentials and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes and `/debug/*`; `mcp.c` JSON-RPC dispatch and the 15 tools; `ha.c` `esp_http_client`, per-entity poller, service calls; `provision.c` serial NVS lines and the device token. |
