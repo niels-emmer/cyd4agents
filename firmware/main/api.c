@@ -339,6 +339,14 @@ static cyd_api_result_t ha_states_call(const char *args, size_t len, char *out, 
     char domain[24] = "";
     args_string(args, len, "entity", entity, sizeof(entity));
     args_string(args, len, "domain", domain, sizeof(domain));
+    if (entity[0] != '\0' && !cyd_ha_valid_entity(entity)) {
+        set_err(err, err_cap, "invalid entity");
+        return CYD_API_BAD_REQUEST;
+    }
+    if (domain[0] != '\0' && !cyd_ha_valid_name(domain)) {
+        set_err(err, err_cap, "invalid domain");
+        return CYD_API_BAD_REQUEST;
+    }
     cyd_ha_states_json(entity[0] != '\0' ? entity : NULL, domain[0] != '\0' ? domain : NULL, out, cap);
     return CYD_API_OK;
 }
@@ -356,8 +364,20 @@ static cyd_api_result_t ha_call_call(const char *args, size_t len, char *out, si
         set_err(err, err_cap, "domain and service are required");
         return CYD_API_BAD_REQUEST;
     }
+    if (!cyd_ha_valid_name(domain)) {
+        set_err(err, err_cap, "invalid domain");
+        return CYD_API_BAD_REQUEST;
+    }
+    if (!cyd_ha_valid_name(service)) {
+        set_err(err, err_cap, "invalid service");
+        return CYD_API_BAD_REQUEST;
+    }
     char entity[CYD_ENTITY_LEN] = "";
     args_string(args, len, "entity_id", entity, sizeof(entity));
+    if (entity[0] != '\0' && !cyd_ha_valid_entity(entity)) {
+        set_err(err, err_cap, "invalid entity_id");
+        return CYD_API_BAD_REQUEST;
+    }
     const char *data = NULL;
     size_t data_len = 0;
     char data_copy[256] = "";
@@ -365,8 +385,13 @@ static cyd_api_result_t ha_call_call(const char *args, size_t len, char *out, si
         memcpy(data_copy, data, data_len);
         data_copy[data_len] = '\0';
     }
-    if (cyd_ha_call(domain, service, entity[0] != '\0' ? entity : NULL,
-                    data_copy[0] != '\0' ? data_copy : NULL) != ESP_OK) {
+    const esp_err_t ha_result = cyd_ha_call(domain, service, entity[0] != '\0' ? entity : NULL,
+                                            data_copy[0] != '\0' ? data_copy : NULL);
+    if (ha_result == ESP_ERR_INVALID_ARG) {
+        set_err(err, err_cap, "invalid home assistant argument");
+        return CYD_API_BAD_REQUEST;
+    }
+    if (ha_result != ESP_OK) {
         set_err(err, err_cap, "home assistant call failed");
         return CYD_API_INTERNAL;
     }

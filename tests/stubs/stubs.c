@@ -14,6 +14,10 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "esp_http_client.h"
+#include "nvs.h"
+#include "ui.h"
+
 // --- clock ------------------------------------------------------------------------------------
 
 static int64_t g_now_us;
@@ -135,4 +139,80 @@ BaseType_t xTaskCreate(void (*task)(void *), const char *name, uint32_t stack_de
 
 void vTaskDelay(TickType_t ticks) {
     (void)ticks;
+}
+
+// --- HTTP client ------------------------------------------------------------------------------
+// No test drives HA I/O; ha.c still links against these symbols.
+
+esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config) {
+    (void)config;
+    return NULL;
+}
+
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char *key,
+                                     const char *value) {
+    (void)client;
+    (void)key;
+    (void)value;
+    return ESP_OK;
+}
+
+esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t client, const char *data,
+                                         int len) {
+    (void)client;
+    (void)data;
+    (void)len;
+    return ESP_OK;
+}
+
+esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
+    (void)client;
+    return ESP_FAIL;
+}
+
+int esp_http_client_get_status_code(esp_http_client_handle_t client) {
+    (void)client;
+    return 0;
+}
+
+int esp_http_client_read_response(esp_http_client_handle_t client, char *buffer, int len) {
+    (void)client;
+    (void)buffer;
+    (void)len;
+    return 0;
+}
+
+void esp_http_client_cleanup(esp_http_client_handle_t client) {
+    (void)client;
+}
+
+// --- NVS --------------------------------------------------------------------------------------
+// No stored configuration: s_configured stays false in the host build.
+
+esp_err_t nvs_open(const char *name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle) {
+    (void)name;
+    (void)open_mode;
+    if (out_handle != NULL) {
+        *out_handle = 0;
+    }
+    return ESP_FAIL;
+}
+
+esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length) {
+    (void)handle;
+    (void)key;
+    (void)out_value;
+    (void)length;
+    return ESP_FAIL;
+}
+
+void nvs_close(nvs_handle_t handle) {
+    (void)handle;
+}
+
+// --- UI ---------------------------------------------------------------------------------------
+// ha.c calls cyd_ui_sync() after a poll changes the model; the poller is not driven in tests.
+
+void cyd_ui_sync(bool already_locked) {
+    (void)already_locked;
 }
