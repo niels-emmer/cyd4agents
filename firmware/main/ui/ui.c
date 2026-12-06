@@ -237,8 +237,8 @@ static void build_row(lv_obj_t *parent, int index, int y, int h) {
 
     if (row->type == CYD_ROW_STATUS) {
         lv_obj_t *value = make_label(panel, "", value_font, COL_TEXT);
-        lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
         lv_obj_set_width(value, 150);
+        lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_align(value, LV_ALIGN_RIGHT_MID, -10, 0);
         s_row_value[index] = value;
@@ -305,14 +305,28 @@ static void build_screen(void) {
     lv_obj_clear_flag(rule, LV_OBJ_FLAG_CLICKABLE);
 
     const int count = s_view.row_count;
+    int normal = 0;
+    int dividers = 0;
+    for (int i = 0; i < count; i++) {
+        if (s_view.rows[i].type == CYD_ROW_DIVIDER) {
+            dividers++;
+        } else {
+            normal++;
+        }
+    }
+    const int divider_h = 8;
     int row_h = 44;
-    if (count > 0) {
-        row_h = (ROWS_H - (count - 1) * 4) / count;
+    if (normal > 0) {
+        const int available = ROWS_H - (count - 1) * 4 - dividers * divider_h;
+        row_h = available / normal;
         if (row_h > 44) row_h = 44;
         if (row_h < 18) row_h = 18;
     }
+    int y = ROWS_TOP;
     for (int i = 0; i < count; i++) {
-        build_row(s_screen, i, ROWS_TOP + i * (row_h + 4), row_h);
+        const int h = s_view.rows[i].type == CYD_ROW_DIVIDER ? divider_h : row_h;
+        build_row(s_screen, i, y, h);
+        y += h + 4;
     }
     if (count == 0) {
         lv_obj_t *empty = make_label(s_screen, "No screen set", &lv_font_montserrat_14, COL_MUTED);

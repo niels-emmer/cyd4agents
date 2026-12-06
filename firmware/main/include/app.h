@@ -15,5 +15,8 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl);
 // True while the welcome screen (as opposed to a ready or agent-pushed screen) is showing.
 bool cyd_app_showing_welcome(void);
 
+// Development/test hook: run a row action from the LVGL task, as a tap would.
+bool cyd_app_click_deferred(const char *row_id);
+
 // An agent replaced the screen: stop updating the compiled ready screen's fields.
 void cyd_app_mark_agent_screen(void);

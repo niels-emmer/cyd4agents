@@ -69,4 +69,5 @@ and `divider`. See `docs/MCP-API.md` for the full schema.
   bounded and the model allocates nothing after init.
 - The API token lives only in NVS. Never put WiFi/HA tokens in a screen document or the repo.
 - `GET /debug/screen.ppm` (bearer token) streams a full 320x240 PPM of the LVGL framebuffer using a
-  flush hook; no full framebuffer is allocated. Development aid for seeing exactly what is rendered.
+  flush hook; no full framebuffer is allocated. `POST /debug/click {"id":"ok"}` replays a row action
+  from the LVGL task. Both are development aids for seeing/triggering exactly what the UI does.

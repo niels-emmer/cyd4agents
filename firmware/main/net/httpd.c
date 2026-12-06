@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "api.h"
+#include "app.h"
 #include "args.h"
 #include "board.h"
 #include "capture.h"
@@ -395,6 +396,20 @@ static esp_err_t device_get(httpd_req_t *req) {
     return run_tool(req, "device_status", NULL, 0);
 }
 
+// Development/test hook: behave as if the human tapped a row (executed on the LVGL task).
+static esp_err_t debug_click(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    char id[CYD_ID_LEN];
+    const bool have_id = args_string(body, len, "id", id, sizeof(id));
+    free(body);
+    if (!have_id || !cyd_app_click_deferred(id)) {
+        return send_error(req, "400 Bad Request", "id is required");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
 static esp_err_t brightness_post(httpd_req_t *req) {
     size_t len = 0;
     char *body = read_body(req, &len);
@@ -435,6 +450,7 @@ GATED(scenes_get)
 GATED(device_get)
 GATED(brightness_post)
 GATED(screen_ppm)
+GATED(debug_click)
 
 static const httpd_uri_t routes[] = {
     {.uri = "/health", .method = HTTP_GET, .handler = health_get},
@@ -459,6 +475,7 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/device", .method = HTTP_GET, .handler = device_get_gated},
     {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
     {.uri = "/debug/screen.ppm", .method = HTTP_GET, .handler = screen_ppm_gated},
+    {.uri = "/debug/click", .method = HTTP_POST, .handler = debug_click_gated},
     {.uri = "/*", .method = HTTP_ANY, .handler = not_found},
 };
 

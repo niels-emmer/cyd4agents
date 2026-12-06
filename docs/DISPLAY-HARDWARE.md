@@ -64,3 +64,23 @@ GET /debug/screen.ppm      (bearer token required)
 The result is a standard PPM (`P6`, 320×240). This is a development aid, not a product feature; it
 was what proved the renderer was correct and isolated the fault to panel init. Convert with any
 image tool, for example `python3 -c "from PIL import Image; Image.open('/tmp/cyd.ppm').save('/tmp/cyd.png')"`.
+
+## Tap rebooted the board (LVGL task stack)
+
+Tapping **OK** logged the tap event and then reset the board before the ready screen appeared; the
+panel flashed back to the welcome screen because the device had rebooted.
+
+Cause: UI tap handlers run on the LVGL task, and the handler builds a `cyd_screen_t` (~2 KB on the
+stack) before swapping screens. With the port's 6 KB task stack, that local plus LVGL's event/render
+call depth overflowed. The task stack is now **10 KB** (`port_config.task_stack` in `display.c`).
+
+Diagnosis signature: the event ring contains the tap (`event seq=… row=ok kind=tap`) but no
+`model: screen set` line follows, and the next log line is a fresh boot. `POST /debug/click
+{"id":"<row>"}` replays a row action from the LVGL task without a human tap, which is how this was
+reproduced and fixed without guesswork.
+
+## Revision semantics
+
+`rev` is a **state** revision, not a write counter. `row_update`/pollers that write the same value do
+not bump it; only a real change (or `screen_set`) does. The heartbeat updating WiFi/heap text every
+two seconds must not churn the revision clients use as a cache cursor.

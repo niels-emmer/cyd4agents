@@ -6,8 +6,10 @@
 #include "board.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_lvgl_port.h"
 #include "events.h"
 #include "ha.h"
+#include "lvgl.h"
 #include "net/wifi.h"
 #include "ui.h"
 
@@ -57,7 +59,7 @@ void cyd_app_show_welcome(bool already_locked) {
     cyd_screen_t screen;
     memset(&screen, 0, sizeof(screen));
     copy_str(screen.title, sizeof(screen.title), "cyd4agents");
-    add_status(&screen, "welcome", "Welcome", "Agent display ready", NULL, CYD_TONE_OK);
+    add_status(&screen, "welcome", "Welcome", "Ready to serve", NULL, CYD_TONE_OK);
     add_status(&screen, "hint", "Tap OK to continue", "", NULL, CYD_TONE_MUTED);
     add_divider(&screen);
     add_event_action(&screen, "ok", "OK", "welcome_ok");
@@ -181,6 +183,33 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
 
 bool cyd_app_showing_welcome(void) {
     return s_showing_welcome;
+}
+
+static char s_deferred_id[CYD_ID_LEN];
+
+static void deferred_click_cb(void *arg) {
+    (void)arg;
+    cyd_screen_t screen;
+    cyd_model_snapshot(&screen);
+    for (int i = 0; i < screen.row_count; i++) {
+        if (strcmp(screen.rows[i].id, s_deferred_id) == 0) {
+            cyd_app_action(&screen.rows[i], CYD_PART_WHOLE, true);
+            return;
+        }
+    }
+}
+
+bool cyd_app_click_deferred(const char *row_id) {
+    if (row_id == NULL || strlen(row_id) >= sizeof(s_deferred_id)) {
+        return false;
+    }
+    snprintf(s_deferred_id, sizeof(s_deferred_id), "%s", row_id);
+    if (!lvgl_port_lock(1000)) {
+        return false;
+    }
+    lv_async_call(deferred_click_cb, NULL);
+    lvgl_port_unlock();
+    return true;
 }
 
 void cyd_app_mark_agent_screen(void) {

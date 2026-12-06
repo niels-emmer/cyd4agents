@@ -152,7 +152,9 @@ esp_err_t cyd_display_init(void) {
 
     lvgl_port_cfg_t port_config = ESP_LVGL_PORT_INIT_CONFIG();
     port_config.task_priority = 4;
-    port_config.task_stack = 6144;
+    // Tap handlers build a screen (a ~2 KB cyd_screen_t plus LVGL call depth) on this task.
+    // 6 KB overflowed and reset the board; 10 KB leaves room for the largest local in the path.
+    port_config.task_stack = 10240;
     port_config.task_affinity = 0;
     port_config.timer_period_ms = 5;
     ESP_RETURN_ON_ERROR(lvgl_port_init(&port_config), TAG, "lvgl port init failed");

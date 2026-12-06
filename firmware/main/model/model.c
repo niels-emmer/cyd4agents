@@ -152,20 +152,44 @@ bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err
         if (strcmp(row->id, id) != 0) {
             continue;
         }
-        if (patch->has_value && !patch_value(row, patch->value)) {
-            snprintf(err, err_cap, "value must be a number for a stepper row");
-            break;
+        bool changed = false;
+        if (patch->has_value) {
+            if (row->type == CYD_ROW_STEPPER) {
+                double number = 0;
+                char *end = NULL;
+                number = strtod(patch->value, &end);
+                if (end == patch->value || *end != '\0') {
+                    snprintf(err, err_cap, "value must be a number for a stepper row");
+                    break;
+                }
+                int32_t milli = (int32_t)(number * 1000.0 + (number < 0 ? -0.5 : 0.5));
+                if (milli < row->min_m) milli = row->min_m;
+                if (milli > row->max_m) milli = row->max_m;
+                if (milli != row->value_m) {
+                    row->value_m = milli;
+                    changed = true;
+                }
+            } else if (strcmp(row->value, patch->value) != 0) {
+                copy_str(row->value, sizeof(row->value), patch->value);
+                changed = true;
+            }
         }
-        if (patch->has_on) {
+        if (patch->has_on && row->on != patch->on) {
             row->on = patch->on;
+            changed = true;
         }
-        if (patch->has_tone) {
+        if (patch->has_tone && row->tone != patch->tone) {
             row->tone = patch->tone;
+            changed = true;
         }
-        if (patch->has_label) {
+        if (patch->has_label && strcmp(row->label, patch->label) != 0) {
             copy_str(row->label, sizeof(row->label), patch->label);
+            changed = true;
         }
-        s_screen.rev++;
+        // rev is a state revision, not a write counter: polling the same value must not churn it.
+        if (changed) {
+            s_screen.rev++;
+        }
         ok = true;
         break;
     }
