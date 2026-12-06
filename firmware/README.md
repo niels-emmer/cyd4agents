@@ -1,0 +1,65 @@
+# cyd4agents firmware
+
+The CYD (ESP32-2432S028R) is the whole product: it renders a declarative screen, serves agents over
+MCP + REST, answers questions with a tap, and talks to Home Assistant on the LAN. Nothing runs on a
+host at runtime.
+
+## Build and flash
+
+The toolchain is pinned to `espressif/idf:release-v6.2` and runs in Docker; the build happens in a
+named volume (Docker on macOS truncates parallel writes on bind mounts). Flashing runs natively
+because Docker cannot see `/dev/cu.*`.
+
+```sh
+npm run fw:build                 # firmware/build/cyd4agents.bin
+npm run fw:flash                 # first /dev/cu.usbserial-*
+sh scripts/fw-flash.sh /dev/cu.usbserial-2014310
+```
+
+Board: ESP32-WROOM-32, 4 MB flash, no PSRAM, ILI9341 320x240 on SPI2, XPT2046 touch on SPI3, RGB LED
+on GPIO 4/16/17. Partition layout: 2.0 MB factory app + ~1.94 MB SPIFFS (`partitions.csv`). No OTA.
+
+## Provisioning (serial, 115200)
+
+The console and provisioning share UART0. Send a line, then reset:
+
+```
+CYDWIFI <ssid> <password>
+CYDHA <base-url> <long-lived-token>
+CYDTOKEN <device-api-token>
+```
+
+`CYDHA` must be plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` should return 401). On first
+boot the firmware generates the device API token and prints it once on the console; set your own with
+`CYDTOKEN` if you prefer.
+
+Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
+
+## Surfaces
+
+- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, 15 tools: `screen_get`,
+  `screen_set`, `row_update`, `alert`, `dismiss`, `ask`, `wait_for_answer`, `cancel_prompt`,
+  `events_get`, `presence`, `ha_states`, `ha_call`, `ha_scenes`, `device_status`, `set_brightness`.
+- REST mirror — `/api/screen`, `/api/screen/row/{id}`, `/api/events`, `/api/events/wait`,
+  `/api/alert`, `/api/ask`, `/api/presence`, `/api/ha/*`, `/api/scenes`, `/api/device`,
+  `/api/brightness`. Everything except `/health` needs `Authorization: Bearer <token>`.
+- `GET /health` — public liveness: `{fw, ip, heap, wifi, uptime}`.
+
+A screen document is `{title, rows[]}` with up to 8 rows of `status`, `action`, `toggle`, `stepper`
+and `divider`. See `docs/MCP-API.md` for the full schema.
+
+## What the panel shows
+
+- **Welcome** (compiled default): a welcome message and an **OK** button. Tapping OK shows the ready
+  screen with the device IP; the tap is recorded in the event ring.
+- An agent-pushed screen is cached in SPIFFS and restored at boot before the network starts.
+- Alerts render as a banner; `ask` renders a modal with one row per option (up to 4).
+- The status strip shows WiFi/IP, agent presence, alert count and heap.
+
+## Notes
+
+- The display's horizontal mirror is corrected in the flush callback because MADCTL is inert on this
+  panel; touch needs no mirror (calibration min/max are the authority).
+- Heap after WiFi + HTTP + LVGL is ~65-80 KB free on this unit; every response/body buffer is
+  bounded and the model allocates nothing after init.
+- The API token lives only in NVS. Never put WiFi/HA tokens in a screen document or the repo.

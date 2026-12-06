@@ -1,0 +1,49 @@
+idf_component_register(
+  SRCS
+    "app_main.c"
+    "app.c"
+    "api.c"
+    "args.c"
+    "display/display.c"
+    "touch/touch.c"
+    "ui/ui.c"
+    "model/model.c"
+    "model/model_json.c"
+    "events/events.c"
+    "net/wifi.c"
+    "net/ha.c"
+    "net/httpd.c"
+    "net/mcp.c"
+    "net/provision.c"
+    "store/screen_store.c"
+    "status/status.c"
+    "json.c"
+  INCLUDE_DIRS
+    "."
+    "include"
+    "display"
+    "touch"
+    "ui"
+    "model"
+    "net"
+    "status"
+    "store"
+  REQUIRES
+    driver
+    esp_lcd
+    esp_driver_spi
+    esp_driver_ledc
+    esp_driver_gpio
+    esp_driver_uart
+    esp_timer
+    esp_http_client
+    esp_http_server
+    esp_wifi
+    esp_event
+    esp_netif
+    nvs_flash
+    vfs
+    spiffs
+)
+
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Wno-unused-parameter)

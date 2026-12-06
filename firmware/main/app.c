@@ -1,0 +1,188 @@
+#include "app.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "board.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "events.h"
+#include "ha.h"
+#include "net/wifi.h"
+#include "ui.h"
+
+static const char *TAG = "app";
+
+static bool s_showing_welcome;
+
+static void copy_str(char *dst, size_t cap, const char *src) {
+    if (cap == 0) return;
+    strncpy(dst, src, cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+static void add_status(cyd_screen_t *screen, const char *id, const char *label, const char *value,
+                       const char *unit, cyd_tone_t tone) {
+    if (screen->row_count >= CYD_MAX_ROWS) return;
+    cyd_row_t *row = &screen->rows[screen->row_count++];
+    memset(row, 0, sizeof(*row));
+    row->type = CYD_ROW_STATUS;
+    copy_str(row->id, sizeof(row->id), id);
+    copy_str(row->label, sizeof(row->label), label);
+    copy_str(row->value, sizeof(row->value), value);
+    if (unit != NULL) copy_str(row->unit, sizeof(row->unit), unit);
+    row->tone = tone;
+}
+
+static void add_divider(cyd_screen_t *screen) {
+    if (screen->row_count >= CYD_MAX_ROWS) return;
+    cyd_row_t *row = &screen->rows[screen->row_count++];
+    memset(row, 0, sizeof(*row));
+    row->type = CYD_ROW_DIVIDER;
+}
+
+static void add_event_action(cyd_screen_t *screen, const char *id, const char *label,
+                             const char *event) {
+    if (screen->row_count >= CYD_MAX_ROWS) return;
+    cyd_row_t *row = &screen->rows[screen->row_count++];
+    memset(row, 0, sizeof(*row));
+    row->type = CYD_ROW_ACTION;
+    copy_str(row->id, sizeof(row->id), id);
+    copy_str(row->label, sizeof(row->label), label);
+    row->action.kind = CYD_ACTION_EVENT;
+    copy_str(row->action.event, sizeof(row->action.event), event);
+}
+
+void cyd_app_show_welcome(bool already_locked) {
+    cyd_screen_t screen;
+    memset(&screen, 0, sizeof(screen));
+    copy_str(screen.title, sizeof(screen.title), "cyd4agents");
+    add_status(&screen, "welcome", "Welcome", "Agent display ready", NULL, CYD_TONE_OK);
+    add_status(&screen, "hint", "Tap OK to continue", "", NULL, CYD_TONE_MUTED);
+    add_divider(&screen);
+    add_event_action(&screen, "ok", "OK", "welcome_ok");
+    cyd_model_set(&screen);
+    s_showing_welcome = true;
+    cyd_ui_sync(already_locked);
+}
+
+static void format_heap(char *out, size_t cap) {
+    snprintf(out, cap, "%uK", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024));
+}
+
+void cyd_app_show_ready(bool already_locked) {
+    cyd_screen_t screen;
+    memset(&screen, 0, sizeof(screen));
+    copy_str(screen.title, sizeof(screen.title), "cyd4agents");
+
+    const char *ip = cyd_wifi_ip_string();
+    add_status(&screen, "wifi", "Network", ip != NULL ? ip : "offline", NULL,
+               ip != NULL ? CYD_TONE_OK : CYD_TONE_ERR);
+    add_status(&screen, "api", "Agent API", "MCP on port 80", NULL, CYD_TONE_OK);
+    char heap[16];
+    format_heap(heap, sizeof(heap));
+    add_status(&screen, "heap", "Memory", heap, NULL, CYD_TONE_MUTED);
+    add_divider(&screen);
+    add_status(&screen, "hint", "Ready for agents", "", NULL, CYD_TONE_MUTED);
+    add_event_action(&screen, "welcome", "Show welcome", "show_welcome");
+    cyd_model_set(&screen);
+    s_showing_welcome = false;
+    cyd_ui_sync(already_locked);
+    ESP_LOGI(TAG, "ready screen: ip=%s", ip != NULL ? ip : "offline");
+}
+
+static void emit_event(const cyd_row_t *row, const char *data) {
+    cyd_events_add(row->id, "tap", data != NULL ? data : "");
+}
+
+static void step_row(const cyd_row_t *row, int direction) {
+    int32_t value = row->value_m + direction * row->step_m;
+    if (value < row->min_m) value = row->min_m;
+    if (value > row->max_m) value = row->max_m;
+    if (value == row->value_m) {
+        return;
+    }
+    char text[24];
+    snprintf(text, sizeof(text), "%ld.%03ld", (long)(value / 1000), (long)(value % 1000));
+    cyd_model_set_row_value(row->id, text, row->tone);
+
+    char data[24];
+    snprintf(data, sizeof(data), "%ld.%03ld", (long)(value / 1000), (long)(value % 1000));
+    cyd_events_add(row->id, "step", data);
+
+    if (row->entity[0] != '\0' && cyd_ha_configured()) {
+        char body[64];
+        char domain[20] = "homeassistant";
+        const char *dot = strchr(row->entity, '.');
+        if (dot != NULL && (size_t)(dot - row->entity) < sizeof(domain)) {
+            memcpy(domain, row->entity, (size_t)(dot - row->entity));
+            domain[dot - row->entity] = '\0';
+        }
+        snprintf(body, sizeof(body), "{\"%s\":%s}", row->field, data);
+        cyd_ha_call(domain, row->service, row->entity, body);
+    }
+}
+
+void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
+    if (row == NULL) return;
+
+    switch (row->type) {
+        case CYD_ROW_ACTION:
+            emit_event(row, row->action.kind == CYD_ACTION_EVENT ? row->action.event : "");
+            if (row->action.kind == CYD_ACTION_EVENT) {
+                if (strcmp(row->action.event, "welcome_ok") == 0) {
+                    cyd_app_show_ready(from_lvgl);
+                    return;
+                }
+                if (strcmp(row->action.event, "show_welcome") == 0) {
+                    cyd_app_show_welcome(from_lvgl);
+                    return;
+                }
+            } else if (row->action.kind == CYD_ACTION_HA || row->action.kind == CYD_ACTION_HA_SCENE) {
+                const char *domain = row->action.domain;
+                const char *service = row->action.service;
+                if (row->action.kind == CYD_ACTION_HA_SCENE) {
+                    domain = "scene";
+                    service = "turn_on";
+                }
+                cyd_ha_call(domain, service, row->action.entity, NULL);
+            }
+            break;
+
+        case CYD_ROW_TOGGLE: {
+            const bool on = !row->on;
+            cyd_model_set_row_on(row->id, on);
+            cyd_events_add(row->id, "toggle", on ? "on" : "off");
+            if (row->entity[0] != '\0' && cyd_ha_configured()) {
+                const char *service = row->service[0] != '\0' ? row->service : "toggle";
+                cyd_ha_call("homeassistant", service, row->entity, NULL);
+            }
+            break;
+        }
+
+        case CYD_ROW_STEPPER:
+            if (part == CYD_PART_MINUS) {
+                step_row(row, -1);
+            } else if (part == CYD_PART_PLUS) {
+                step_row(row, +1);
+            }
+            break;
+
+        case CYD_ROW_STATUS:
+            emit_event(row, "");
+            break;
+
+        case CYD_ROW_DIVIDER:
+        default:
+            break;
+    }
+    cyd_ui_sync(from_lvgl);
+}
+
+bool cyd_app_showing_welcome(void) {
+    return s_showing_welcome;
+}
+
+void cyd_app_mark_agent_screen(void) {
+    s_showing_welcome = false;
+}

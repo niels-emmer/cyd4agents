@@ -1,0 +1,7 @@
+node_modules/
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+.DS_Store
+*.log

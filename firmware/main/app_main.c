@@ -1,0 +1,124 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "app.h"
+#include "board.h"
+#include "display/display.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "events.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "ha.h"
+#include "httpd.h"
+#include "model.h"
+#include "provision.h"
+#include "net/wifi.h"
+#include "nvs_flash.h"
+#include "screen_store.h"
+#include "status/status.h"
+#include "touch/touch.h"
+#include "ui.h"
+
+static const char *TAG = "cyd";
+
+// Events (prompt/alert/presence changes) redraw the panel; from_lvgl says the callback is already
+// inside the LVGL lock.
+static void events_notify(bool from_lvgl) {
+    cyd_ui_sync(from_lvgl);
+}
+
+static void refresh_status(void) {
+    cyd_ui_status_t status = {0};
+    status.wifi = cyd_wifi_connected();
+    const char *ip = cyd_wifi_ip_string();
+    if (ip != NULL) {
+        snprintf(status.ip, sizeof(status.ip), "%s", ip);
+    }
+    status.ha = cyd_ha_connected();
+    status.heap_kb = (int)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024);
+    cyd_ui_set_status(&status);
+}
+
+// One periodic fact: the panel is alive, on the network, and how much DRAM is left. The boot log
+// prints the same line so a serial capture is enough to diagnose a device that never joins WiFi.
+static void heartbeat_task(void *arg) {
+    (void)arg;
+    uint32_t ticks = 0;
+    for (;;) {
+        refresh_status();
+        if (!cyd_app_showing_welcome()) {
+            const char *ip = cyd_wifi_ip_string();
+            if (ip != NULL) {
+                cyd_model_set_row_value("wifi", ip, CYD_TONE_OK);
+            } else {
+                cyd_model_set_row_value("wifi", "offline", CYD_TONE_ERR);
+            }
+            char heap[16];
+            snprintf(heap, sizeof(heap), "%uK",
+                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024));
+            cyd_model_set_row_value("heap", heap, CYD_TONE_MUTED);
+        }
+        cyd_ui_sync(false);
+        if (ticks++ % 3 == 0) {
+            ESP_LOGI(TAG, "alive uptime=%lus heap=%u free_block=%u wifi=%s ha=%s rev=%lu",
+                     (unsigned long)(esp_timer_get_time() / 1000000),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                     cyd_wifi_ip_string() != NULL ? cyd_wifi_ip_string() : "down",
+                     cyd_ha_connected() ? "up" : "down", (unsigned long)cyd_model_rev());
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+void app_main(void) {
+    ESP_LOGI(TAG, "cyd4agents %s boot", CYD_FW_VERSION);
+
+    esp_err_t nvs = nvs_flash_init();
+    if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs);
+
+    ESP_ERROR_CHECK(cyd_display_init());
+    ESP_ERROR_CHECK(cyd_touch_init());
+    cyd_touch_attach(cyd_display_get());
+    cyd_status_init();
+
+    cyd_token_init();
+    cyd_model_init();
+    cyd_events_init();
+    cyd_events_start();
+    cyd_ha_start();
+    cyd_screen_store_init();
+
+    cyd_ui_init();
+    cyd_ui_set_action_cb(cyd_app_action);
+    cyd_events_set_notify(events_notify);
+    refresh_status();
+    cyd_provision_start();
+
+    // Offline first: restore the cached screen before the network exists, otherwise show the
+    // compiled welcome screen. A fresh board is never a black rectangle.
+    static char cached[4096];
+    size_t cached_len = 0;
+    char err[128] = "";
+    if (cyd_screen_store_load(cached, sizeof(cached), &cached_len) == ESP_OK &&
+        cyd_model_set_json(cached, cached_len, err, sizeof(err)) == ESP_OK) {
+        ESP_LOGI(TAG, "restored cached screen rev=%lu", (unsigned long)cyd_model_rev());
+        cyd_ui_sync(false);
+    } else {
+        cyd_app_show_welcome(false);
+    }
+    cyd_status_set(CYD_STATUS_IDLE);
+
+    // WiFi is optional: with no stored credentials the panel still works as a local display.
+    cyd_wifi_start();
+    cyd_httpd_start();
+    cyd_ha_poll_start();
+
+    xTaskCreate(heartbeat_task, "heartbeat", 4096, NULL, 1, NULL);
+}

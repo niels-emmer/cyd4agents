@@ -1,0 +1,6 @@
+# CYD: 4 MB flash, no PSRAM. No OTA partition (updates are USB only).
+# 2.0 MB application + ~1.94 MB SPIFFS for the cached screen document.
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+factory,    app,  factory, 0x10000,  0x200000,
+storage,    data, spiffs,  0x210000, 0x1F0000,
