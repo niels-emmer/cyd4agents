@@ -32,14 +32,15 @@ time, which cannot accept a screen at runtime (D01/D02).
 
 **There are no Node package dependencies today.** `package.json` has no `dependencies` or
 `devDependencies`; it only aliases the scripts with `npm run`. The scripts themselves are POSIX `sh`
-(`fw-build.sh`, `fw-flash.sh`, `fw-test.sh`, `check-secrets.sh`) plus `python3` for
-`check-docs.py`, and they call `docker`, `esptool.py`, `clang` and `git` from `PATH`.
+(`fw-build.sh`, `fw-flash.sh`, `fw-test.sh`, `sim-render.sh`, `sim-check.sh`, `check-secrets.sh`) plus
+`python3` for `check-docs.py` and `sim/*.mjs`, and they call `docker`, `esptool.py`, `clang`, `curl`
+and `git` from `PATH`.
 
 | Package | Pin | License | Use |
 |---|---|---|---|
-| — | — | — | none; the simulation and provisioning scripts that might need one are not implemented |
+| — | — | — | none. The simulator uses LVGL 9.6.0 (MIT) fetched at its git tag and Node's built-in modules (`node:fs`, `node:zlib`) to write PNGs |
 
-If a future simulator adds `pngjs`, or provisioning adds `serialport`, pin the exact version, record
+If the simulator ever needs `pngjs`, or provisioning adds `serialport`, pin the exact version, record
 the license here, and keep it in `devDependencies` — never `dependencies`. If a proposed dependency
 can be replaced by twenty lines of `node:fs` or a shell command, it is not added.
 

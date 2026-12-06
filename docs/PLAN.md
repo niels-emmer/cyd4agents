@@ -7,37 +7,44 @@ Milestone order for v1. Design lives in [`ARCHITECTURE.md`](ARCHITECTURE.md), ru
 Every milestone ends on a check an agent can run itself. A milestone is not done because the code
 compiles; it is done when its check passes on the real device where the check requires one.
 
-**Repository state (v1):** firmware + docs + host tests exist and the firmware is accepted on
-hardware (board live at `http://192.168.101.220`, `/health` returns live heap). M0–M5 are essentially
-delivered. Known gaps are called out per milestone and collected under [Known gaps](#known-gaps):
-**Home Assistant is unconfigured** on the accepted unit, there is **no simulator**, the screen store
-is **single-slot**, and blocking `ask` holds an HTTP worker rather than using the async API. Do not
-read a target as already true.
+**Repository state (v2 integration):** firmware + docs + host tests + simulator exist and the
+firmware is accepted on hardware (board live at `http://192.168.101.220`, `/health` returns live
+heap). Five finished worker branches were merged into `main`: the two-slot store (F4/F9), HA
+validation/attrs/config (F1/F10), the optional hidden title bar, the HTTP fixes (F3/F5/F6/F7), and
+the simulator (F8). The integration adds the HA-config surface, self-describing `tools/list`,
+the `help` tool, public discovery, and the async `events/wait` handler. **18 tools** are advertised.
+The one remaining hardware-dependent gap is **Home Assistant unconfigured** on the accepted unit
+(G11); everything else is either delivered or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
 Fresh ESP-IDF project with the reusable modules copied from `cyd-macropad` (display, touch, LVGL
 port, SPIFFS/NVS plumbing); `partitions.csv` (2.0 MB app / ~1.94 MB SPIFFS); Node dev scripts
 (`fw:build` in pinned `espressif/idf:release-v6.2`, `fw:flash` via host `esptool`, `fw:test`); CI:
-build, host tests, docs link check, secret check.
+build, host tests, docs link check, secret check, simulator diff.
 
 **Done when:** `npm run fw:build` emits `cyd4agents.bin`; `npm run fw:test` is green; CI is green;
-the secret scan finds nothing.
+the secret scan finds nothing; `npm run sim:check` is green.
 
-**Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `check:secrets`, `check:docs` and CI's fast jobs exist; the firmware builds and flashes. The firmware-build job is the separate Docker/network job. **No simulator**, so the visual-gate half of M0/M6 is still absent.
+**Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
+`check:docs` and the CI jobs exist. Latest measured image: **1,407,280 bytes** (`0x157930`), 33 % of
+the 2.0 MB app partition free.
 
 ## M1 — on-device server bring-up
 
 Port display/touch/UI. WiFi credentials from NVS with serial provisioning (`CYDWIFI`).
-`esp_http_server` on :80 with a public `/health` (`{fw, ip, heap, wifi, uptime}`), the
-bearer gate around everything else, and a five-second heartbeat logging `heap=`, `free_block=`.
-**No `/ws`.**
+`esp_http_server` on :80 with a public `/health` (`{fw, ip, heap, wifi, uptime}`), the bearer gate
+around everything else, and a five-second heartbeat logging `heap=`, `free_block=`. **No `/ws`.**
+Public onboarding routes: a static landing page at `/` and discovery at `/.well-known/mcp.json`
+(D14).
 
 **Done when:** the device joins WiFi and `curl http://<ip>/health` returns JSON with live heap;
 re-provisioning works; a boot with no WiFi still renders the default screen; a request without the
-token gets `401` on every non-`/health` route.
+token gets `401` on every non-public route.
 
-**Status: delivered.** `/health` returns live heap; serial provisioning stores `CYDWIFI`/`CYDHA`/`CYDTOKEN`; no-WiFi boot renders the welcome screen; every gated route returns `401` without the token. `GET /` also returns the health body (a public alias) — see Known gaps.
+**Status: delivered.** `/health` returns live heap; `/` is a real landing page; discovery names
+`/mcp`; serial provisioning stores `CYDWIFI`/`CYDHA`/`CYDTOKEN`; no-WiFi boot renders the welcome
+screen; every gated route returns `401` without the token, including unknown paths.
 
 ## M2 — screen model + renderer
 
@@ -49,7 +56,10 @@ default boot screen, and REST `/api/screen` + `/api/screen/row/{id}`.
 flicker; a reboot restores the screen; the simulator diff is within tolerance; malformed/oversized
 documents return `400` and change nothing.
 
-**Status: delivered, with a store gap.** All five row types render, `row_update` patches in place, `screen_set` bumps `rev`, and `/api/screen` + `/api/screen/row/{id}` work. **The store is single-slot**, not two-slot + NVS pointer, so a torn write can lose the cache (I6 gap). The simulator diff in the done-when line did not happen (no simulator).
+**Status: delivered.** All five row types render, `row_update` patches in place, `screen_set` bumps
+`rev`, `/api/screen` + `/api/screen/row/{id}` work, the **two-slot store** writes the inactive slot,
+reads it back and commits the NVS pointer (F4), and `sim:check` renders the fixtures against
+committed references.
 
 ## M3 — MCP layer
 
@@ -57,10 +67,12 @@ documents return `400` and change nothing.
 `GET /mcp` → `405`. Verify with a real client (`npx -y mcp-remote http://<ip>/mcp` or a scripted
 JSON-RPC test).
 
-**Done when:** an MCP client lists 15 tools and runs `screen_set` then `screen_get` over WiFi; a
-missing token is `401`; an unknown method is `-32601`.
+**Done when:** an MCP client lists the full tool set and runs `screen_set` then `screen_get` over
+WiFi; a missing token is `401`; an unknown method is `-32601`.
 
-**Status: delivered.** An MCP client lists 15 tools, `screen_set`/`screen_get` work over WiFi, an unknown method is `-32601`, and a missing token is `401`.
+**Status: delivered.** An MCP client lists **18 tools** with self-describing descriptions and input
+schemas (including the full screen document and `ask.options`), `screen_set`/`screen_get` work over
+WiFi, an unknown method is `-32601`, and a missing token is `401`.
 
 ## M4 — events, prompts, alerts (the interaction heart)
 
@@ -71,19 +83,28 @@ via `httpd_req_async_handler_begin()`; `presence`; `user_call`; LED and 30 s esc
 timeout leaves the prompt and `wait_for_answer` continues; `alert` shows and dismisses; concurrent
 requests do not deadlock; ring overflow is counted; a second `ask` replaces the first with an event.
 
-**Status: delivered, with an async gap.** Ring/`events_get`, alerts/banner, `ask`/`wait_for_answer`/`cancel_prompt`, presence, `user_call` and LED escalation work on hardware. **`ask` does not use `httpd_req_async_handler_begin()`**; it holds one HTTP worker for ≤25 s (I10 gap). Ring overflow is host-tested and `dropped` is returned by `events_get`.
+**Status: delivered.** Ring/`events_get`, alerts/banner, `ask`/`wait_for_answer`/`cancel_prompt`,
+presence, `user_call` and LED escalation work on hardware. **`ask`, `wait_for_answer` and
+`POST /api/events/wait` now run off the HTTP worker** via the async handler (F3), so a waiting call
+does not consume a worker. Ring overflow is host-tested and `dropped` is returned by `events_get`.
 
 ## M5 — Home Assistant
 
 `esp_http_client` with the token from NVS; `ha_states`/`ha_call`/`ha_scenes`; the bound-row poller
-(per-entity `/api/states/<entity>`, 5 s, ≤8 entities); `toggle`/`stepper` execute services.
+(per-entity `/api/states/<entity>`, 5 s, ≤8 entities); `toggle`/`stepper` execute services. The
+endpoint is also configurable at runtime (`ha_config_get`/`ha_config_set`, `GET`/`POST
+/api/ha/config`) without ever returning the token.
 
 **Done when:** a bound sensor updates on the panel with no agent; tapping a toggle changes a real
-light; a scene button works; HA down shows `—` and recovers; a TLS-only HA is documented as a blocker,
-not worked around.
+light; a scene button works; HA down shows `—` and recovers; a TLS-only HA is documented as a
+blocker, not worked around.
 
-**Status: client delivered; HA unconfigured on the accepted unit.** `esp_http_client`, `ha_states`/`ha_call`/`ha_scenes`, the 5 s ≤8-entity poller and toggle/stepper service calls are implemented, but **no `CYDHA` line has been stored**, so testing a real light change has not been run here. `domain`/`service` are length-bounded, not charset-validated. `ha_states` returns `state` only (no attrs).
-
+**Status: client + config delivered; HA unconfigured on the accepted unit (G11).**
+`esp_http_client`, `ha_states`/`ha_call`/`ha_scenes`, the 5 s ≤8-entity poller, toggle/stepper service
+calls and the write-only config surface are implemented. `domain`/`service`/`entity_id` are
+charset-validated (F1); `ha_states` returns a fixed attribute subset and can read any entity directly
+(F10). No `CYDHA` line or `ha_config_set` call has been made on the accepted unit, so testing a real
+light change has not been run here.
 
 ## M6 — hardware polish, persistence, docs
 
@@ -93,27 +114,56 @@ brought up to date against the built behaviour; secret check green.
 
 **Done when:** the full acceptance matrix passes on device and CI is green.
 
-**Status: partial.** Brightness, RGB status, WiFi backoff, offline render and the two `/debug` endpoints exist. **Brightness is not persisted** across reboot; **the simulator is not implemented**, so CI's visual gate is missing. Docs are reconciled to the built behaviour; the secret scan and docs check are green.
+**Status: delivered except the HA-dependent rows.** Brightness is **persisted in NVS** and restored
+at boot (F7); RGB status, WiFi backoff, offline render and the two `/debug` endpoints exist; the
+**simulator runs in CI** (`sim:check`, F8); docs are reconciled; the secret scan and docs check are
+green.
 
 ## M7 — agent ergonomics
 
-An `AGENTS.md` snippet for client repos; client config samples (Claude Desktop/Code, OpenCode,
-Cursor, `mcp-remote`); the optional dev CLI; a default-experience write-up; the security note.
+An `AGENTS.md` snippet for client repos; client config samples (Claude Code, OpenCode, Cursor,
+`mcp-remote`); the optional dev CLI; a default-experience write-up; the security note.
 
 **Done when:** an agent given only `http://<ip>/mcp` and the token can show a screen, ask a question,
 and control an HA light without reading this repository.
 
-**Status: partial.** `AGENTS.md`, `README.md`, `mcp-remote` client guidance and the MCP/REST contract exist. No dev CLI and no full client-config sample set yet.
+**Status: delivered via README + discovery + `help`.** The README carries exact client configs and the
+full Agent API reference (M9); `/.well-known/mcp.json` gives the endpoint before auth; the `help` tool
+returns the screen/row/action/limits/client/auth guide from inside the device. No dev CLI exists
+(deliberately out of scope).
 
-## Acceptance matrix (run at M6)
+## M8 — integration hardening (the five-branch merge)
+
+Merge the finished worker branches onto `main`, union their tests, and finish the glue they did not
+own: HA-config tools and routes, self-describing `tools/list`, the `help` tool, public discovery, the
+async `events/wait`, and a documentation reconciliation.
+
+**Done when:** every branch's tests run in one `fw:test`; `sim:check` passes; the build is green;
+the ten-point audit is re-run and recorded.
+
+**Status: delivered.** See [`AUDIT.md`](AUDIT.md) for the re-run and the remaining findings.
+
+## M9 — README agent API reference (all functions + examples)
+
+**Target:** a complete human-readable "Agent API" section in the README: every MCP tool with its
+arguments and result, JSON-RPC examples for the common calls (`screen_set`, `ask`, `events_get`,
+`ha_call`, `ha_config_set`, `help`), the REST mirror table, auth, discovery, and exact client configs
+for Claude Code, OpenCode, Cursor and `mcp-remote`.
+
+**Done when:** an agent or human can configure a client and call every tool from the README alone,
+and the section matches `tools/list` (18 tools).
+
+**Status: done.**
+
+## Acceptance matrix (run at M6 / re-run on hardware)
 
 | # | Check | Needs |
 |---|---|---|
 | 1 | `GET /health` returns live heap; no token needed | device |
-| 2 | Every other route returns `401` without a token | device |
-| 3 | `screen_set` of 5 rows matches the panel; reboot restores it | device + human |
+| 2 | Every other route returns `401` without a token; `/` and discovery are the only other public routes | device |
+| 3 | `screen_set` of 5 rows matches the panel; reboot restores it (two-slot store) | device + human |
 | 4 | `row_update` changes one value without flicker | device + human |
-| 5 | MCP client lists 15 tools and calls `screen_get` | device |
+| 5 | MCP client lists **18** tools and calls `screen_get` | device |
 | 6 | `ask` returns the tap in the same call | device + human |
 | 7 | `ask` timeout leaves the prompt; `wait_for_answer` answers | device + human |
 | 8 | `alert` appears and dismisses; sticky needs `dismiss` | device + human |
@@ -123,58 +173,60 @@ and control an HA light without reading this repository.
 | 12 | Boot with no WiFi renders the cached screen | device |
 | 13 | Ring overflow is counted and ordered | host test + device |
 | 14 | `sim:check` passes in CI | host |
+| 15 | `/.well-known/mcp.json` returns 18 tools; `GET /` describes the device | device |
+| 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
+| 17 | Brightness survives a reboot | device + human |
 
-## Known gaps
+## Known gaps and their resolution
 
-Recorded so the delivered milestones are not overclaimed. Each is a defect/follow-up, not a hidden
-caveat; the audit in [`AUDIT.md`](AUDIT.md) cross-references them.
+Recorded so the delivered milestones are not overclaimed. Each row is now either **met**, an
+**accepted decision**, or a **deferred** item.
 
-| # | Gap | Plan target |
+| # | Gap | Status |
 |---|---|---|
-| G1 | Screen store is **single-slot** `/spiffs/screen.json`; no read-back, no NVS slot pointer | two-slot atomic store (I6) |
-| G2 | HTTP/MCP use bounded per-request `malloc` for body/response | static fixed buffers (I3) |
-| G3 | `ask` blocks one HTTP worker; no `httpd_req_async_handler_begin()` | async handler (I10) |
-| G4 | `ha_call` `domain`/`service`/`entity_id` not charset-validated | validated before URL/body |
-| G5 | `set_brightness` is applied but not persisted | persisted in NVS |
-| G6 | `GET /` is public (health body) and unknown paths return unauth `404` | `/health` the only public route |
-| G7 | Bearer compare is `strcmp` (non-constant-time) | constant-time compare |
-| G8 | No simulator; no automated visual gate | `sim:check` in CI |
-| G9 | Event ring is RAM-only | durable history (deferred anyway) |
-| G10 | HA `attrs`/`attr` unused; `ha_states` only returns bound entities | attributes/any-entity read |
-| G11 | HA unconfigured on the accepted unit (no URL/token stored) | M5 hardware check |
+| G1 | Screen store was single-slot | **met** — two-slot write/read-back/NVS pointer (I6, F4) |
+| G2 | HTTP/MCP use per-request `malloc` | **accepted** — bounded and checked; [D13](decisions/D13-bounded-transient-allocations.md) amends I3 |
+| G3 | `ask` blocked an HTTP worker | **met** — async handler for `ask`, `wait_for_answer`, `events/wait` (I10, F3) |
+| G4 | `ha_call` args not charset-validated | **met** — `[a-z0-9_]+` / `[a-z0-9_.]+` validation + host tests (F1) |
+| G5 | Brightness not persisted | **met** — NVS save/restore on both surfaces (F7) |
+| G6 | Public `/` alias and unauthenticated `404` | **superseded** — three designed public routes; catch-all gated (D14, F6) |
+| G7 | Bearer compare used `strcmp` | **met** — constant-time compare (F5) |
+| G8 | No simulator / visual gate | **met** — `sim/` + `sim:check` in CI (F8) |
+| G9 | Event ring is RAM-only | **deferred** — documented (D05) |
+| G10 | HA `attrs` unused / no any-entity read | **met** — fixed attribute subset + direct entity read (F10) |
+| G11 | HA unconfigured on the accepted unit | **open** — needs a real URL/token; M5 hardware check not run here |
 
 ## Risks
 
 | Risk | Mitigation |
 |---|---|
-| **DRAM too tight** (no PSRAM) | Delete the host protocol (~27 KB freed); fixed static buffers; 8 rows max; measure boot `heap`/`free_block`; heap guard; fall back to 6 rows or the S3 variant. |
-| **HTTPS to HA won't fit** | Require plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` → `401`). If HA is TLS-only internally, stop and revisit (D04), do not bolt on TLS. |
+| **DRAM too tight** (no PSRAM) | Delete the host protocol (~27 KB freed); fixed static buffers plus one bounded transient response buffer (D13); 8 rows max; measure boot `heap`/`free_block`; heap guard; fall back to 6 rows or the S3 variant. |
+| **HTTPS to HA won't fit** | Require plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` → `401`). If HA is TLS-only internally, stop and revisit (D04); `ha_config_set` rejects `https://`. |
 | **MCP client rejects a plain-HTTP remote** | Document `npx -y mcp-remote http://<ip>/mcp` as the per-client bridge; it runs on the agent side, not in the product. |
-| **Blocking `ask` stalls the server** | `httpd_req_async_handler_begin`; one pending prompt; 25 s cap; `wait_for_answer` fallback. |
-| **JSON parsing bugs** | In-place cursor with strict bounds, no malloc; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; delete protocol code; `-Os`; measure the image every build. |
-| **HA payload size** | Per-entity `/api/states/<entity>` only; never the full `/api/states` dump. |
+| **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer`, `events/wait`; one pending prompt; 25 s cap. |
+| **A 16 KB response cannot be allocated** | The buffer is one checked allocation; failure is `500`/`-32603`, never a truncated listing; `free_block` is exposed and monitored. |
+| **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,407,280 bytes, 33 % free). |
+| **HA payload size** | Per-entity `/api/states/<entity>` only; fixed 2 KB buffer; never the full dump. |
 | **Watchdog reset during long work** | HA on its own task with bounded timeouts; never block the LVGL task; stagger the first poll after WiFi. |
 | **Resistive touch accuracy drifts per board** | NVS calibration; log `down raw=… -> (x,y)`; never copy another board's ranges. |
 | **An agent leaves a prompt unanswered** | Modal auto-cancels at 5 min; `device_status.pendingPrompt` is visible; LED escalation at 30 s. |
-| **Secret leaks into a screen or log** | Parser has no credential field; CI secret scan; tokens read from NVS at use time (I9). |
+| **Secret leaks into a screen or log** | Parser has no credential field; HA token is write-only on the config API; CI secret scan; tokens read from NVS at use time (I9). |
 
 ## Out of scope / deferred
 
 OTA updates; TLS server; mDNS (v1); on-device PNG screenshots; audio/speaker; free-text input;
-multi-agent sessions/screens; widget plug-ins; swipe/double-tap gestures; persistent (reboot-surviving)
-event history; an always-on subscriber implementation (the design allows one later); icons (text-only
-rows in v1 — revisit on a PSRAM board).
+multi-agent sessions/screens; widget plug-ins; swipe/double-tap gestures; persistent
+(reboot-surviving) event history; an always-on subscriber implementation (the design allows one
+later); icons (text-only rows in v1 — revisit on a PSRAM board); a dev CLI.
 
-## Open items to resolve before or at M5
+## Open items
 
-1. **HA base URL + confirm plain HTTP works** (`curl -i http://<ha-host>:8123/api/` → `401`). Without
-   this, M5 is blocked.
-2. **HA long-lived token** — provisioned over serial, never committed.
-3. **Always-on subscriber?** If urgent alerts/`user_call` should wake an agent out of turn, name the
+1. **HA base URL + HA long-lived token** — provision over serial or `ha_config_set`, then run the M5
+   acceptance checks. Never commit either. This is the only open hardware-dependent item.
+2. **Always-on subscriber?** If urgent alerts/`user_call` should wake an agent out of turn, name the
    host it runs on. Otherwise interaction stays in-turn, which is fully functional via `ask`.
-4. **Contract questions** — the `rev` ownership, replaced-`ask` shape, `events/wait` timeout, alert
-   tones and modal limits were decided during implementation; see
+3. **Contract questions** — the `rev` ownership, replaced-`ask` shape, `events/wait` timeout, alert
+   tones, modal limits and HA-config ownership were decided during implementation; see
    [`MCP-API.md`](MCP-API.md#resolved-contract-questions-as-implemented). The remaining deviations
    are listed at [`MCP-API.md`](MCP-API.md#known-implementation-deviations).
-</content>

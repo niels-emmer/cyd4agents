@@ -1,8 +1,8 @@
 # Development
 
 Toolchain, build, flash, provision, and how to test the device over the LAN. **Status: implemented
-for `fw:build`, `fw:flash`, `fw:test`, `check:secrets` and `check:docs`. `provision`, `sim` and
-`sim:check` do not exist yet.** The commands below are the ones that actually run.
+for `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets` and `check:docs`.
+`provision` does not exist yet.** The commands below are the ones that actually run.
 
 ## What runs where
 
@@ -20,7 +20,8 @@ for `fw:build`, `fw:flash`, `fw:test`, `check:secrets` and `check:docs`. `provis
 - **Node ≥ 22** for the dev scripts. The prior project ran on Node 26.7; the scripts should target the
   oldest supported LTS, not a feature of the newest.
 - **`esptool.py`** on the host (`pipx install esptool`), not inside the container.
-- **`clang`** for the host module tests; **`cmake`** only for the (not-yet-built) simulator.
+- **`clang`** and **`curl`** for the host module tests and the simulator (`sim/build.sh` fetches
+  LVGL 9.6.0 at the pinned tag); **`cmake`** only for the simulator build.
 - A CYD board on USB, and a **2.4 GHz** WiFi network.
 - For M5: Home Assistant on the LAN, reachable over **plain HTTP** on `:8123`, and a long-lived
   token.
@@ -83,6 +84,19 @@ longer than 64 chars is rejected with a warning.
 Use a DHCP reservation so that URL is stable — there is no mDNS in v1 (D08). Re-provisioning is the
 fix for a typo; there is no captive portal.
 
+Home Assistant can also be configured at runtime without opening the serial console, which is the
+normal way an agent or a script provisions it after onboarding:
+
+```sh
+curl -s -X POST http://<ip>/api/ha/config \
+  -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' \
+  -d '{"url":"http://homeassistant.local:8123","token":"<ha-token>"}'
+# {"url":"http://homeassistant.local:8123","configured":true,"hasToken":true}
+```
+
+It writes the same NVS keys as `CYDHA`; the token is never returned or logged. `GET /api/ha/config`
+(or `ha_config_get`) reports `hasToken` only.
+
 Never paste real credentials into a shell you record, a commit, or an agent prompt. The repository
 only ever contains `<ssid>`, `<ha-token>`, `<device-token>`.
 
@@ -101,15 +115,29 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - event ring (`events.c`) — order, the 16-entry wrap, `dropped` counting, `events_get` JSON and
   `afterSeq` filtering;
 - argument / provision-line lookups (`args.c`) — string/int/bool/number lookups, missing keys,
-  malformed bodies.
+  malformed bodies;
+- the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit and
+  legacy migration helpers;
+- **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
+  `[a-z0-9_]`/`[a-z0-9_.]` validation and URL/token problems;
+- **MCP dispatcher** (`mcp.c`) — `initialize`, a 18-tool `tools/list` within the 16 KB bound, the
+  self-describing screen/options schemas, `tools/call` wrapping and `-32601`;
+- **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
+- **sim fixtures** (`sim/test_fixtures.c`) — the fixture documents parse into the model.
 
 These are the modules where a bug is invisible on hardware until it corrupts state.
 
 ## Simulator
 
-**Not implemented.** There is no `sim/` tree and no `sim`/`sim:check` script. CI therefore has no
-automated visual gate; a UI change is confirmed on the panel (and with `GET /debug/screen.ppm`). The
-panel remains the visual authority. This is a stated gap, not a hidden one.
+```sh
+npm run sim          # render fixtures to PNGs
+npm run sim:check    # render and pixel-diff against sim/reference/
+```
+
+`sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. A visual
+change updates the fixtures/references deliberately; a diff is a regression, not noise. The panel
+remains the final visual authority, and `GET /debug/screen.ppm` still shows the real framebuffer.
 
 ## Test MCP over the LAN
 
@@ -141,6 +169,7 @@ the client HTTP timeout to **≥30 s** — the response is a normal POST body he
 | Job | Command | Needs |
 |---|---|---|
 | `host-tests` | `npm run fw:test` (clang) | clang only |
+| `simulator` | `npm run sim:check` | clang + curl (fetches LVGL at the pinned tag) |
 | `secrets` | `npm run check:secrets` | `git`/`grep` only |
 | `docs` | `npm run check:docs` | `python3` only |
 | `firmware-build` (separate) | `npm run fw:build` in `espressif/idf:release-v6.2` | Docker + network |
@@ -152,7 +181,8 @@ anchor is a real defect here, not a nicety. The fast jobs must not depend on the
 
 1. Put pure logic (parsing, state machines, request building) in a file that compiles without
    ESP-IDF, and add a host test in the same commit.
-2. Keep buffers static and bounded; no malloc in the model or protocol path (I3).
+2. Keep buffers bounded; no allocation in the model or JSON path. The transport may take one checked
+   per-request buffer (D13), but it must always be freed and its bound must be a documented constant.
 3. If it touches display, touch, WiFi, storage or the HTTP surface, re-read
    [`INVARIANTS.md`](INVARIANTS.md) and the relevant section of [`ARCHITECTURE.md`](ARCHITECTURE.md).
 4. Update [`MCP-API.md`](MCP-API.md) and the tests in the same change if the contract moves.

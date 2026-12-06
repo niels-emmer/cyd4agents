@@ -24,14 +24,17 @@ image.
 *Kept by (M2):* the schema in `model_json.c` rejects unknown fields (including coordinate/colour
 fields) with a `400` naming the field; `ui/ui.c` is the only code that lays out a row.
 
-**I3 — JSON parse and write are bounded and never malloc.** The request body is capped at 4 KB and
-the screen document at 3 KB; parsing is an in-place cursor over the receive buffer with strict bounds;
-responses go into one static 4 KB buffer. Malformed or oversized input is rejected whole, never
-partially applied.
+**I3 — JSON parse and write are bounded; transport buffers are bounded and transient.** The request
+body is capped at 4 KB and the screen document at 3 KB; parsing is an in-place cursor over the receive
+buffer with strict bounds; the response buffer is capped at a compile-time `RESP_MAX` (16 KB).
+Malformed or oversized input is rejected whole, never partially applied. The model/protocol path does
+not allocate; the HTTP/MCP transport takes one checked, bounded buffer per request and frees it before
+the response completes (accepted by [D13](decisions/D13-bounded-transient-allocations.md), which
+amends the original "never malloc" wording).
 *Kept by:* `model_json.c` is the only screen-document parser; host tests feed truncated, oversized,
-wrong-typed and unknown-field documents and assert rejection with no model change. **Known gap:** the
-HTTP/MCP layer takes bounded per-request heap buffers for the body/response (`httpd.c`, `mcp.c`),
-not one static buffer — see AUDIT.md.
+wrong-typed and unknown-field documents and assert rejection with no model change. `httpd.c`/`mcp.c`
+allocate `BODY_MAX` (4096) and `RESP_MAX` (16 KB) once per request, check every allocation, and fail
+with `500`/`-32603` rather than truncating. A leak or an unbounded allocation is a defect.
 
 **I4 — One pending prompt at a time.** There is exactly one `ask` slot. A new `ask` replaces the
 pending one; the replaced call resolves as replaced and emits an event. There is no queue of prompts,
@@ -49,13 +52,14 @@ is gone, the last 16 remain in order, and `dropped == 1`.
 
 ## State and storage
 
-**I6 — Screen revisions are monotonic; persistence is best-effort in v1.** `screen_set` assigns
-`rev = previous + 1`; `row_update` bumps `rev` only on a real change. **Known gap:** the store is a
-single file, `/spiffs/screen.json`, overwritten on save. It does **not** write an inactive slot, read
-it back, or commit an NVS pointer, so a power cut mid-write can lose the cache (the device then shows
-the compiled welcome screen). The target is the two-slot/read-back design.
-*Kept by:* `store/screen_store.c` is the only writer; the monotonic `rev` is host-tested; torn-write
-atomicity is **not** implemented.
+**I6 — Screen revisions are monotonic; persistence is atomic across a reboot.** `screen_set` assigns
+`rev = previous + 1`; `row_update` bumps `rev` only on a real change. The store keeps **two slots** in
+SPIFFS: a save writes the inactive slot, reads it back to verify, then commits an NVS pointer naming
+it. A power cut therefore leaves the previous slot intact and the device boots the last known-good
+screen.
+*Kept by:* `store/screen_store.c` is the only writer; the monotonic `rev` and the slot selection are
+host-tested (`tests/test_store.c`); boot falls back to the other slot, then to the compiled welcome
+screen.
 
 **I7 — The device boots and renders offline.** Before WiFi starts, the cached screen is restored and
 rendered; if no cache exists, the compiled-in default screen is shown. No agent and no network are
@@ -63,37 +67,44 @@ required for the panel to be useful, and HA rows render `-` rather than blocking
 *Kept by:* `app_main.c` mounts the store and restores the cached screen before `wifi_start()`; the
 boot log says `restored cached screen rev=N` or shows the welcome screen; a no-WiFi boot still renders.
 
-**I8 — Every route except `GET /health` passes the bearer gate.** The gate compares
-`Authorization: Bearer <device-token>` before route dispatch. `GET /mcp` is `405`, not an open
-listing. A route registered outside the gate is a security defect.
-*Kept by:* `net/httpd.c` wraps every `/api/*`, `/mcp` POST and `/debug/*` handler in the `GATED`
-macro. **Known gaps:** `GET /` also serves the health body and is public (a convenience alias), and
-unknown paths hit an unauthenticated `404` handler. Neither exposes more than `/health` plus route
-existence, but they are departures from "/health is the only public route". See AUDIT.md.
+**I8 — Exactly three public routes; every other route passes the bearer gate.** The public routes are
+`GET /health` (liveness), `GET /` (human landing page) and `GET /.well-known/mcp.json` (machine
+discovery). Everything else — every `/api/*`, `POST /mcp` and `/debug/*`, plus the catch-all — passes
+the gate, which compares `Authorization: Bearer <device-token>` before route dispatch. `GET /mcp` is
+`405`, not an open listing. An unauthenticated unknown path gets `401`, so route existence is not
+exposed; an authenticated unknown path gets `404`. A route registered outside the gate is a security
+defect.
+*Kept by:* `net/httpd.c` wraps every non-public handler in the `GATED` macro; [D14](decisions/D14-intentional-public-routes.md)
+records why these three are public. Public routes return no state or credential (the landing page is
+static; discovery names paths and the tool count only).
 
 **I9 — HA and device secrets live only in NVS.** The HA long-lived token, the device API token and
 the WiFi password are written by the serial console into NVS. They are never compiled in, never
 written to SPIFFS, never included in a screen document, event or log line, and never required in the
-repository.
+repository. The HA token can also be set at runtime through `ha_config_set`, but it is **write-only**:
+no tool, REST route or log ever returns it (`ha_config_get` reports only `hasToken`).
 *Kept by (M1):* `net/wifi.c` and `ha.c` read NVS at use time; `scripts/check-secrets.sh` in CI; the
-JSON parser has no field that could carry a credential; review of any log statement touching config.
+JSON parser has no field that could carry a credential; `ha_config_set` validates fixed-shape strings
+and `ha_config_get` has no token field; review of any log statement touching config.
 
 ## Server behaviour
 
-**I10 — Blocking asks must not permanently stall the server.** `ask` and `wait_for_answer` park on a
-semaphore; the per-call window is ≤ 25 s; the prompt itself lives ≤ 5 min.
-*Kept by:* `events.c` owns the one semaphore; `httpd.c` bounds the wait. **Known gap:** v1 does **not**
-use `httpd_req_async_handler_begin()`; it holds one HTTP worker for the wait, so a concurrent request
-is served by a *different* worker. This works with the default worker pool but is not the async
-design, and enough concurrent `ask`s can exhaust the pool. See AUDIT.md.
+**I10 — Blocking waits never stall an HTTP worker.** `ask` and `wait_for_answer` park on a semaphore;
+`/api/events/wait` parks on the event sequence. All three clone the request with
+`httpd_req_async_handler_begin()`, hand it to a short-lived task, and return the worker immediately.
+The per-call window is ≤ 25 s; the prompt itself lives ≤ 5 min.
+*Kept by:* `events.c` owns the one semaphore; `httpd.c`'s `run_tool_async()` / `events_wait_async()`
+own the clone and always call `httpd_req_async_handler_complete()`. The async task sends exactly one
+response, success or error. Concurrent `ask`s no longer consume the worker pool.
 
 **I11 — HA polling uses per-entity reads only.** Every poll is `GET /api/states/<entity_id>`, at most
 8 bound entities, staggered every 5 s. The full `/api/states` dump and template endpoints are never
-called: they do not fit the 2 KB response buffer and stall the poller.
-*Kept by:* `net/ha.c` builds `/api/states/<entity>` from the row's own `entity` (never the dump) and
-caps the response at 2 KB. **Known gap:** entities come from validated screens, but `ha_call`'s
-`domain`/`service` are not charset-validated; there is no host test of `ha.c` (it needs
-`esp_http_client`). See AUDIT.md.
+called: they do not fit the 2 KB response buffer and stall the poller. An explicit `ha_states
+{entity}` reads one entity directly; it still never fetches the dump.
+*Kept by:* `net/ha.c` builds `/api/states/<entity>` from the requested entity or a bound row (never
+the dump) and caps the response at 2 KB. `ha_call`'s `domain`/`service` are validated against
+`[a-z0-9_]+` and `entity_id` against `[a-z0-9_.]+` before they reach a URL or body; host tests cover
+the parsers and validators (`tests/test_ha.c`).
 
 **I12 — Firmware updates are USB-only.** There is no OTA partition and no network update path.
 Flashing is `esptool` on the host or the browser installer; nothing in the code may assume it can
@@ -101,11 +112,14 @@ update itself.
 *Kept by (M0):* `partitions.csv` (2.0 MB factory + SPIFFS, no `ota_*`); review of any endpoint or
 tool named "update".
 
-**I13 — `tools/list` is a static flash string.** The 15-tool listing is a `const char[]` compiled
+**I13 — `tools/list` is a static flash string.** The 18-tool listing is a `const char[]` compiled
 into the image. It is not generated per request, not stored in RAM, and not assembled from a table at
-runtime.
-*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; a device check (`tools/list`) returns 15
-tools and the same bytes each call. There is no host test for `mcp.c` (it needs the HTTP stack).
+runtime. The response buffer (`RESP_MAX`, 16 KB) must hold it whole; a listing that does not fit is a
+`-32603`, never a truncated tool list.
+*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (18) is shared with
+`/.well-known/mcp.json`. A device check (`tools/list`) returns 18 tools and the same bytes each call.
+The listing is validated as JSON in review; there is no host test for `mcp.c` (it needs the HTTP
+stack).
 
 **I14 — The device is the authoritative state owner; there is no host daemon.** The screen, prompt,
 ring, HA poller and presence all live on the device. No runtime process on another machine is part of

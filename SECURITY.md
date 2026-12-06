@@ -26,7 +26,7 @@ and — through HA — do anything that particular HA token is allowed to do.
 
 | Control | What it does |
 |---|---|
-| **Bearer token on every `/api/*`, `/mcp` POST and `/debug/*` route** | One gate in front of the HTTP surface (I8). A route registered outside it is a defect. `GET /health` (and its `GET /` alias) is public; unknown paths return an unauth `404`. |
+| **Bearer token on every route except three public ones** | One gate in front of the HTTP surface (I8). Exactly `GET /health`, `GET /` (static landing page) and `GET /.well-known/mcp.json` (discovery) are public ([D14](docs/decisions/D14-intentional-public-routes.md)); everything else, including the catch-all, is gated and the token compare is constant-time. A route registered outside it is a defect. |
 | **Plain HTTP on a trusted LAN** | Deliberate; TLS is absent because the ESP32 has no PSRAM and a server handshake does not fit (D07). Not safe on an untrusted network. |
 | **Secrets only in NVS** | WiFi password, HA long-lived token and device API token are written over the serial console, never compiled in, never in the repo, never in a screen document (I9). |
 | **Bounded parsing** | Fixed buffers, in-place JSON cursor, 4 KB request cap, 3 KB screen cap, 8 rows. Malformed or oversized input is rejected with `400`, not partially applied (I3). |
@@ -60,6 +60,10 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
   has the HA token — which they would obtain from the same sniffed traffic or from HA itself.
 - **No TLS.** Measured constraint, not laziness: a TLS handshake needs roughly 40 KB of heap the
   board does not have. Revisit only on a PSRAM (ESP32-S3) variant.
+- **Three public routes.** `/health`, `/` and `/.well-known/mcp.json` are intentionally
+  unauthenticated so a human and an agent can discover the device before they have a token. They
+  return liveness, a static page and the endpoint/protocol/tool count — no state and no credential.
+  The catch-all is gated, so an unauthenticated caller cannot enumerate routes.
 - **Long-lived HA token in NVS.** NVS is not encrypted in v1. Anyone who can read flash can read the
   token. Mitigation is HA-side: issue a token scoped to the entities the panel uses, and revoke it if
   the device is lost.
@@ -77,8 +81,10 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
   an agent prompt.
 - The repository contains **placeholders only**: `<ssid>`, `<ha-token>`, `<device-token>`.
 - CI runs `npm run check:secrets`. If it flags anything, treat it as a real finding.
-- To rotate: re-provision the line, then revoke the old HA token in Home Assistant. There is no
-  remote rotation endpoint, deliberately.
+- HA can also be configured at runtime with `ha_config_set` / `POST /api/ha/config`. The token is
+  write-only: `ha_config_get` returns only `hasToken`. To rotate, call it with the new token (or
+  re-provision the serial line), then revoke the old token in Home Assistant. There is no way to read
+  a token back out of the device over the network.
 
 ## Out of scope
 

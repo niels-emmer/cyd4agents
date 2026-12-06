@@ -9,6 +9,8 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 | # | Date | Decision |
 |---|---|---|
+| [D14](decisions/D14-intentional-public-routes.md) | 2026-12-06 | Three intentional public routes: `/health`, `/` landing and `/.well-known/mcp.json` discovery |
+| [D13](decisions/D13-bounded-transient-allocations.md) | 2026-12-06 | Accept bounded, checked per-request allocations in the HTTP/MCP transport (amends I3) |
 | [D12](decisions/D12-no-free-text-input-in-v1.md) | 2026-12-06 | No free-text input in v1: options, steppers and toggles only |
 | [D11](decisions/D11-partition-is-2mb-app-plus-spiffs-no-ota.md) | 2026-12-06 | Re-partition to 2.0 MB app + ~1.94 MB SPIFFS, no OTA |
 | [D10](decisions/D10-verification-is-the-screen-model-not-a-screenshot.md) | 2026-12-06 | No on-device screenshots; verify via model, simulator and human |
@@ -39,8 +41,9 @@ The v1 firmware decided these; the contract in [`MCP-API.md`](MCP-API.md) record
   host? The event ring is designed so it can be added without a protocol change (D05).
 - **Icons** — deferred until a PSRAM (ESP32-S3) board is on the table (D12 is about text input, but
   the same panel and DRAM constrain icons).
-- **The I6/I10/I3 deviations** recorded in [`PLAN.md`](PLAN.md#known-gaps) — implement the target or
-  supersede it with a decision; do not leave them implicit.
+- **I6/I3** are no longer open gaps: I6 is met by the two-slot store and I3's transport wording is
+  amended by D13. **I10** is met by the async handler (including `/api/events/wait`). Remaining
+  deviations are listed in [`MCP-API.md`](MCP-API.md#known-implementation-deviations).
 
 No entry here is rewritten once accepted; a changed choice is a new `D<n>` that supersedes it.
 </content>

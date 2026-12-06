@@ -42,16 +42,28 @@ Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
 
 ## Surfaces
 
-- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, 15 tools: `screen_get`,
+- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, **18 tools**: `screen_get`,
   `screen_set`, `row_update`, `alert`, `dismiss`, `ask`, `wait_for_answer`, `cancel_prompt`,
-  `events_get`, `presence`, `ha_states`, `ha_call`, `ha_scenes`, `device_status`, `set_brightness`.
+  `events_get`, `presence`, `ha_states`, `ha_call`, `ha_scenes`, `ha_config_get`, `ha_config_set`,
+  `device_status`, `set_brightness`, `help`. `tools/list` carries a description and input schema for
+  each.
 - REST mirror — `/api/screen`, `/api/screen/row/{id}`, `/api/events`, `/api/events/wait`,
-  `/api/alert`, `/api/ask`, `/api/presence`, `/api/ha/*`, `/api/scenes`, `/api/device`,
-  `/api/brightness`. Everything except `/health` needs `Authorization: Bearer <token>`.
-- `GET /health` — public liveness: `{fw, ip, heap, wifi, uptime}`.
+  `/api/alert`, `/api/ask`, `/api/presence`, `/api/ha/*`, `/api/ha/config`, `/api/scenes`,
+  `/api/device`, `/api/brightness`. Everything except the three public routes needs
+  `Authorization: Bearer <token>`.
+- Public — `GET /health` (liveness), `GET /` (landing page), `GET /.well-known/mcp.json` (discovery).
+- `ha_config_get`/`ha_config_set` (or `GET`/`POST /api/ha/config`) configure Home Assistant at
+  runtime; the token is write-only and never returned.
 
 A screen document is `{title, rows[]}` with up to 8 rows of `status`, `action`, `toggle`, `stepper`
 and `divider`. See `docs/MCP-API.md` for the full schema.
+
+## Persistence
+
+The screen is cached in **two SPIFFS slots** (`/spiffs/screen.0`, `/spiffs/screen.1`) with the active
+slot named by an NVS pointer. A save writes the inactive slot, reads it back, then commits the
+pointer; a torn write leaves the previous screen intact. A legacy single-file cache is migrated once.
+Backlight brightness is also persisted and restored at boot.
 
 ## What the panel shows
 

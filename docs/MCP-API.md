@@ -1,15 +1,16 @@
 # MCP + REST API
 
 The complete wire contract for the on-device server. **Status: implemented in firmware v1 and
-verified over WiFi**, except where a section marks a known gap. The shapes below are the ones the
-firmware actually returns; where the plan's target differed, the implemented shape wins and the
+verified over WiFi**, except where a section marks a known deviation. The shapes below are the ones
+the firmware actually returns; where the plan's target differed, the implemented shape wins and the
 difference is called out in [Known implementation deviations](#known-implementation-deviations).
 
 Two surfaces, one gate, one model:
 
 - **`POST /mcp`** — MCP Streamable HTTP, JSON-RPC 2.0, stateless, no SSE. This is the agent surface.
 - **`/api/*`** — a thin REST mirror. Same handlers, same auth, friendlier for `curl` and scripts.
-- **`GET /health`** — the public liveness route. `GET /` returns the same body (public alias).
+- **Public:** `GET /health` (liveness), `GET /` (landing page) and `GET /.well-known/mcp.json`
+  (discovery). See [Public routes](#public-routes).
 
 Everything a screen needs is in the model described in [Screen document](#screen-document). There is
 no second state store and no session.
@@ -24,16 +25,16 @@ The device prints its URL at boot:
 joined "<ssid>" ip=192.168.1.50 http://192.168.1.50/mcp
 ```
 
-Every request except `GET /health` must carry:
+Every request except the three public routes must carry:
 
 ```
 Authorization: Bearer <device-token>
 ```
 
 The token is provisioned with `CYDTOKEN <device-token>` and lives only in NVS (I9). A missing or
-wrong token is `401` with `{"error":"unauthorized"}` and **no** JSON-RPC body — authentication
-happens before JSON-RPC parsing. There are no cookies, no sessions, no `Mcp-Session-Id`, and no
-per-client state.
+wrong token is `401` with `{"error":"missing or invalid bearer token"}` and **no** JSON-RPC body —
+authentication happens before JSON-RPC parsing. There are no cookies, no sessions, no
+`Mcp-Session-Id`, and no per-client state. The compare is constant-time (`cyd_ct_equal`).
 
 HTTP is plain, on the LAN, by design (D07). Do not expose the device to the internet.
 
@@ -48,7 +49,8 @@ HTTP is plain, on the LAN, by design (D07). Do not expose the device to the inte
 | Protocol version | `2025-06-18` |
 | Session | none (stateless) |
 | Streaming | none; no SSE, no chunked event stream |
-| Body limit | 4096 bytes (I3) |
+| Body limit | 4096 bytes |
+| Response buffer | `RESP_MAX` = 16 KB, allocated per request and freed before completion |
 | `GET /mcp` | `405 Method Not Allowed`, `Allow: POST` |
 
 The JSON-RPC envelope is the standard one:
@@ -67,7 +69,7 @@ with an empty body.
 | `initialize` | `{protocolVersion, capabilities, serverInfo}` | Echoes `2025-06-18`; the server does not negotiate down in v1 |
 | `notifications/initialized` | — | Notification; `202`, empty body |
 | `ping` | `{}` | Liveness inside an authenticated connection |
-| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 15 tools, from a static flash string (I13) |
+| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 18 tools, from a static flash string (I13) |
 | `tools/call` | `{content:[{type:"text",text:"<json>"}], isError?}` | `text` is the tool's JSON result |
 | anything else | error `-32601` | `Method not found` |
 
@@ -80,6 +82,11 @@ with an empty body.
   "serverInfo": { "name": "cyd4agents", "version": "0.1.0" }
 }
 ```
+
+Each tool in `tools/list` has a model-actionable `description` and an `inputSchema`. `screen_set`
+describes the whole screen document (title + typed rows) and `ask.options` describes the option
+objects, so an agent does not need this document to form a valid call. The listing is ~11.2 KB; it
+must fit `RESP_MAX` whole, and a listing that did not fit would be `-32603`, never truncated.
 
 `tools/call` result wraps the tool's JSON as text, which is what MCP clients expect:
 
@@ -97,10 +104,10 @@ structured `{"error":"...","detail":"..."}` in `text`. A protocol-level failure 
 
 ---
 
-## The 15 tools
+## The 18 tools
 
-Names, argument shapes and result shapes are exactly these. There are 15; `tools/list` returning a
-different number is a failing test (I13).
+Names, argument shapes and result shapes are exactly these. There are 18; `tools/list` and
+`/.well-known/mcp.json` share one count (`CYD_MCP_TOOL_COUNT`), so a mismatch is a defect (I13).
 
 | Group | Tool | Arguments | Result |
 |---|---|---|---|
@@ -117,8 +124,11 @@ different number is a failing test (I13).
 | HA | `ha_states` | `{entity?,domain?}` | `[{entity,state,attrs}]` |
 | | `ha_call` | `{domain,service,entity_id?,data?}` | `{ok}` |
 | | `ha_scenes` | — | `[{entity,name}]` |
+| | `ha_config_get` | — | `{url,configured,hasToken}` |
+| | `ha_config_set` | `{url?,token?}` | `{url,configured,hasToken}` |
 | System | `device_status` | — | `{fw,ip,heap,freeBlock,wifi,ha,rev,pendingPrompt}` |
 | | `set_brightness` | `{percent}` | `{ok}` |
+| Meta | `help` | `{section?}` | `{section,guide}` |
 
 ### Screen
 
@@ -134,17 +144,17 @@ No arguments. Returns the current model.
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `screen` | object | yes | `{title, rows[]}`; see [Screen document](#screen-document) |
+| `screen` | object | yes | `{title?, rows[]}`; see [Screen document](#screen-document) |
 
 Returns `{"rev":N}` where `N` is the new monotonic revision. Replaces the whole screen and rebuilds
-the rows. The device owns `rev` (see the open questions).
+the rows. The device owns `rev` (see the resolved contract questions).
 
 #### `row_update`
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Row id to patch |
-| `value` | string | no | New value text (≤ 24) |
+| `value` | string \| number | no | New value text (≤ 24) |
 | `on` | boolean | no | New toggle state |
 | `tone` | string | no | `ok` \| `warn` \| `err` \| `muted` |
 | `label` | string | no | New label (≤ 24) |
@@ -209,6 +219,9 @@ pending replaces it and the replaced call resolves `{promptId,replaced:true}` wi
 The prompt is auto-cancelled after 5 minutes. If a waiter loses a race to a cancellation, the tool
 returns an `isError` result with `"prompt was cancelled"`.
 
+The handler runs off the HTTP worker (`httpd_req_async_handler_begin()`), so the wait does not tie up
+the worker pool (I10). The **client's** HTTP timeout must still be ≥ 30 s.
+
 #### `wait_for_answer`
 
 | Argument | Type | Required | Notes |
@@ -266,38 +279,66 @@ older than 60 s without a keepalive is cleared automatically.
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `entity` | string | no | One entity, e.g. `sensor.living_temperature` |
-| `domain` | string | no | All bound/known entities in a domain, e.g. `light` |
+| `entity` | string | no | One entity, e.g. `sensor.living_temperature` — read directly, bound or not |
+| `domain` | string | no | All bound rows in a domain, e.g. `light` |
 
-Returns an array of `{"entity","state"}` entries for **entity-bound rows in the current screen**:
+Returns an array of `{"entity","state","attrs"}` entries. With `entity`, the device reads that entity
+directly through `GET /api/states/<entity>`; with `domain`, it reads the current screen's bound rows
+in that domain; with neither, every bound entity. It never fetches the full `/api/states` dump (I11).
 
 ```json
-[{"entity":"sensor.living_temperature","state":"21.5"}]
+[{"entity":"sensor.living_temperature","state":"21.5","attrs":{"friendly_name":"Living","unit_of_measurement":"°C"}}]
 ```
 
-`attrs` are not parsed in v1. `entity` filters to one bound entity; `domain` filters the bound set by
-`<domain>.`; both omitted returns every bound entity. An arbitrary unbound entity therefore returns
-`[]` — the read is always per bound row, never the full HA dump (I11). When HA is unconfigured the tool
-returns `503` / `isError` with `"home assistant is not configured"`.
+`attrs` is a **fixed subset** that fits the device buffer: `friendly_name`, `unit_of_measurement`,
+`current_temperature`, `brightness`, `temperature`. Other HA attributes are not returned. When HA is
+unconfigured the tool returns `503` / `isError` with `"home assistant is not configured"`.
 
 #### `ha_call`
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `domain` | string | yes | e.g. `light` |
-| `service` | string | yes | e.g. `toggle` |
-| `entity_id` | string | no | Target entity |
+| `domain` | string | yes | `[a-z0-9_]+`, e.g. `light` |
+| `service` | string | yes | `[a-z0-9_]+`, e.g. `toggle` |
+| `entity_id` | string | no | `[a-z0-9_.]+` |
 | `data` | object | no | Service data, e.g. `{"brightness":128}` |
 
-Returns `{"ok":true}`. Proxies `POST /api/services/<domain>/<service>` with
-`{"entity_id":…, ...data}`. A transport failure is a tool error (`"home assistant call failed"`, HTTP
-`500`); an unconfigured HA is `503`. **Known gap:** `domain`/`service`/`entity_id` are length-bounded
-but not charset-validated before being placed in the URL/body (see AUDIT.md).
+Returns `{"ok":true}`. Proxies `POST /api/services/<domain>/<service>` with `{"entity_id":…, ...data}`.
+`domain`/`service`/`entity_id` are charset-validated before they are placed in the URL/body (F1). A
+transport failure is a tool error (`"home assistant call failed"`, HTTP `500`); an unconfigured HA is
+`503`.
 
 #### `ha_scenes`
 
 No arguments. Returns `[{"entity":"scene.good_night","name":"Good night"}]`, derived from the
 `ha_scene` action rows in the current screen (no HA call).
+
+#### `ha_config_get`
+
+No arguments. Returns the effective endpoint configuration:
+
+```json
+{"url":"http://homeassistant.local:8123","configured":true,"hasToken":true}
+```
+
+The long-lived token is **write-only**: it is never returned, echo'd in an error, or logged (I9).
+`hasToken` is the only signal that one is stored. Works (HTTP `200`) even when HA is unconfigured
+(`{"url":"","configured":false,"hasToken":false}`).
+
+#### `ha_config_set`
+
+| Argument | Type | Required | Notes |
+|---|---|---|---|
+| `url` | string | no | Plain `http://` LAN base URL, ≤ 96 chars; omitted = unchanged |
+| `token` | string | no | HA long-lived token, ≤ 256 chars; omitted = unchanged; **never returned** |
+
+Stores the values in the same NVS keys the serial `CYDHA` line uses (`cyd` namespace: `ha_url`,
+`ha_token`) and re-initialises the client, starting the poller if it was not running. Omitted values
+are unchanged, **except** that changing `url` while a token is stored requires the token in the same
+call — a stored token is never forwarded to a new host. Returns the same shape as `ha_config_get` on
+success. Invalid input (an `https://` URL, a missing host, a control character, an over-long value) is
+`400` with a reason and changes nothing. This is a device configuration change; it should only be
+called when the human asked for it.
 
 ### System
 
@@ -321,8 +362,36 @@ not included).
 |---|---|---|---|
 | `percent` | integer | yes | `0..100` |
 
-Returns `{"ok":true}`. Sets the backlight PWM immediately. **Not persisted** in v1: a reboot returns
-the backlight to 100%.
+Returns `{"ok":true}`. Sets the backlight PWM immediately and **persists the percent in NVS**, so a
+reboot restores it (F7). Both the REST route and the MCP tool persist.
+
+### Meta
+
+#### `help`
+
+| Argument | Type | Required | Notes |
+|---|---|---|---|
+| `section` | string | no | `screen` \| `rows` \| `actions` \| `tools` \| `client` \| `auth` \| `all` (default `all`) |
+
+Returns `{"section":"all","guide":"…"}` with a compact, accurate usage guide: the screen JSON shape,
+row types, action kinds, limits, the tool list, client connection recipes and auth. It is a static
+string, so it works before any other call and does not depend on the screen state.
+
+---
+
+## Public routes
+
+Exactly three routes are public, by decision [D14](decisions/D14-intentional-public-routes.md). None
+returns state or a credential.
+
+| Route | Returns |
+|---|---|
+| `GET /health` | `{fw,ip,heap,wifi,uptime}` |
+| `GET /` | a minimal HTML landing page describing the device and pointing at `/mcp`, `/health`, `/.well-known/mcp.json` |
+| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}` |
+
+Every other route, including the catch-all, passes the bearer gate. Unknown paths therefore return
+`401` without a token and `404` only when authenticated.
 
 ---
 
@@ -334,42 +403,44 @@ itself**, not `{"screen": …}`.
 
 | Method & path | Body / query | Maps to |
 |---|---|---|
-| `GET /health` (and `GET /`) | — | Public: `{fw, ip, heap, wifi:bool, uptime}` |
+| `GET /health` | — | Public liveness |
+| `GET /` | — | Public landing page |
+| `GET /.well-known/mcp.json` | — | Public discovery |
 | `GET /api/device` | — | `device_status` |
 | `GET /api/screen` | — | `screen_get` |
 | `POST /api/screen` | screen document (or `{"screen":…}`) | `screen_set` |
 | `PATCH /api/screen/row/{id}` | `{value?,on?,tone?,label?}` | `row_update` |
 | `GET /api/events?after=<seq>` | query | `events_get` |
-| `POST /api/events/wait` | `{afterSeq, timeoutMs?}` | block until a new event or timeout |
+| `POST /api/events/wait` | `{afterSeq, timeoutMs?}` | block until a new event or timeout (async) |
 | `GET /api/alert` | — | list active alerts |
 | `POST /api/alert` | alert arguments | `alert` |
 | `DELETE /api/alert/{id}` | — | `dismiss` (`{ok:false}` for unknown id) |
-| `POST /api/ask` | ask arguments | `ask` |
-| `POST /api/ask/{id}/wait` | `{timeoutMs?}` | `wait_for_answer` |
+| `POST /api/ask` | ask arguments | `ask` (async) |
+| `POST /api/ask/{id}/wait` | `{timeoutMs?}` | `wait_for_answer` (async) |
 | `DELETE /api/ask/{id}` | — | `cancel_prompt` |
 | `POST /api/presence` | presence arguments | `presence` |
 | `GET /api/ha/states?entity=&domain=` | query | `ha_states` |
 | `POST /api/ha/call` | `{domain,service,entity_id?,data?}` | `ha_call` |
 | `GET /api/scenes` | — | `ha_scenes` |
-| `POST /api/brightness` | `{percent}` | `set_brightness` |
+| `GET /api/ha/config` | — | `ha_config_get` |
+| `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
+| `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
 | `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (bearer-gated) |
 | `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated) |
 
 `GET /api/events?after=0` and `POST /api/events/wait` exist so a script can follow taps without an
-MCP client. `POST /api/events/wait` is bounded by the same 25 s ceiling as `ask`.
+MCP client. `POST /api/events/wait` uses the same async-handler pattern as `ask`, so it does not hold
+a worker for its ≤ 25 s window.
 
-Every route above except `GET /health` and `GET /` passes the bearer gate. Unknown paths fall through
-to an **unauthenticated** `404` (`{"error":"no such route"}`) — a minor information leak, noted in
-AUDIT.md. `GET /mcp` is `405` with `Allow: POST`.
+Unknown paths are gated: unauthenticated → `401`, authenticated → `404`. `GET /mcp` is `405` with
+`Allow: POST`.
 
 ---
 
 ## Screen document
 
-A screen is a title and up to **8 rows**. It carries values and bindings; it never carries pixels,
-colours, coordinates or images (I2). The title is part of the document (and `screen_get`), but the
-device's title bar is an opt-in build option that is **off by default**; the bottom status strip is
-the only chrome.
+A screen is a title (optional) and up to **8 rows**. It carries values and bindings; it never carries
+pixels, colours, coordinates or images (I2).
 
 ```json
 {
@@ -386,7 +457,9 @@ the only chrome.
 ```
 
 `screen_get` returns the same shape plus `rev`. A document read from `screen_get` can be posted back
-to `screen_set` unchanged; `rev` is ignored on write (device-owned).
+to `screen_set` unchanged; `rev` is ignored on write (device-owned). The title bar is an opt-in
+compile-time option (`CYD_UI_TITLE_BAR`, off by default), so the rows get the height and the bottom
+status strip is the only chrome.
 
 ### Rows
 
@@ -410,7 +483,7 @@ entity `state` string only. Treat it as reserved.
 | HA service | `{"kind":"ha","domain":"light","service":"toggle","entity":"light.kitchen"}` | `POST /api/services/light/toggle` |
 | HA scene | `{"kind":"ha_scene","entity":"scene.good_night"}` | `POST /api/services/scene/turn_on` |
 | Event only | `{"kind":"event","event":"reply","data":"yes"}` | Emits into the ring; no external call |
-| Nothing | `{"kind":"none"}` | Visual affordance only |
+| Nothing | `{"kind":"none"}` | Visual affordance only (an `action` row still needs a real action) |
 
 Action `data` is capped at 40 bytes; the event-ring `data` field is also capped at 40 bytes.
 
@@ -433,6 +506,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Internal `domain` (action) | ≤ 19 chars | parser |
 | Request body | ≤ 4096 bytes | HTTP layer |
 | Screen document | ≤ 3072 bytes | parser |
+| Response buffer | 16 KB (`RESP_MAX`) | transport |
 | Bound HA entities | ≤ 8 | poller |
 | Event ring | 16 entries | events |
 | Event `data` | ≤ 40 chars | ring entry |
@@ -441,6 +515,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Alert title / body | ≤ 48 / ≤ 96 | parser (`alert` args) |
 | Question / agent / presence detail | ≤ 128 / ≤ 24 / ≤ 40 | args |
 | Option label / option count | ≤ 24 / 1–4 | `parse_options` |
+| HA config `url` / `token` | ≤ 96 / ≤ 256 | `ha.c` |
 
 Anything over a limit is rejected with `400` and a message naming the field or the byte count. A
 partial screen is never applied.
@@ -453,16 +528,16 @@ partial screen is never applied.
 
 | Status | Body | When |
 |---|---|---|
-| `400` | `{"error":"unknown field \"colour\""}` | Invalid JSON, over a limit, unknown field, bad enum, bad argument |
-| `401` | `{"error":"missing or invalid bearer token"}` | Missing/wrong bearer token on a gated route |
-| `404` | `{"error":"no such route"}` | Unknown path (unauthenticated) |
+| `400` | `{"error":"unknown field \"colour\""}` | Invalid JSON, over a limit, unknown field, bad enum, bad argument, invalid HA config |
+| `401` | `{"error":"missing or invalid bearer token"}` | Missing/wrong bearer token on a gated route (including an unknown path) |
+| `404` | `{"error":"no such route"}` | Authenticated request to an unknown path |
 | `405` | empty body + `Allow: POST` | `GET /mcp` |
 | `500` | `{"error":"home assistant call failed"}` | HA service call failed |
 | `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
 
 The error body is a single `error` string; the firmware does not emit a separate `detail` field on
-REST. `/health` (and `/`) always answers `200` when the HTTP server is up, even if WiFi is down or HA
-is unconfigured; it reports those in its body.
+REST. `/health` always answers `200` when the HTTP server is up, even if WiFi is down or HA is
+unconfigured; it reports those in its body.
 
 ### JSON-RPC
 
@@ -485,11 +560,14 @@ separate `data` field in v1. Tool-level failures are different: they are HTTP `2
 
 ## Worked examples
 
-### Health (public)
+### Health and discovery (public)
 
 ```sh
 curl -s http://<ip>/health
 # {"fw":"0.1.0","ip":"192.168.101.220","heap":79120,"wifi":true,"uptime":93}
+
+curl -s http://<ip>/.well-known/mcp.json
+# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}
 ```
 
 ### Set a screen over REST
@@ -520,6 +598,16 @@ curl -s -X POST http://<ip>/api/ask \
   -H 'Content-Type: application/json' --max-time 30 \
   -d '{"agent":"Claude","question":"Deploy to production?","options":[{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]}'
 # {"promptId":7,"option":"yes"}
+```
+
+### Configure Home Assistant (never prints the token back)
+
+```sh
+curl -s -X POST http://<ip>/api/ha/config \
+  -H "Authorization: Bearer <device-token>" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"http://homeassistant.local:8123","token":"<ha-token>"}'
+# {"url":"http://homeassistant.local:8123","configured":true,"hasToken":true}
 ```
 
 ### MCP: initialize
@@ -564,6 +652,8 @@ and the response is a normal POST body, not a stream.
 - **MCP clients that insist on HTTPS.** A plain-HTTP remote is refused by some desktop clients.
   `npx -y mcp-remote http://<ip>/mcp` is the per-client bridge; it runs **on the agent side** and is
   not a product dependency. Add `--header "Authorization: Bearer <device-token>"` for auth.
+- **Claude Code.** `claude mcp add --transport http cyd4agents http://<ip>/mcp --header
+  "Authorization: Bearer <device-token>"`.
 - **A client that only does SSE.** `GET /mcp` is `405` on purpose: there is no event stream. Use a
   client that supports Streamable HTTP POST, or `mcp-remote`.
 - **Retries.** An `ask` that returns `{"timeout":true}` is not an error; call `wait_for_answer` or
@@ -586,7 +676,8 @@ listing an open question.
 4. **`alert.tone`.** A tone name parsed by the same `ok`/`warn`/`err`/`muted` parser, default
    `"warn"`. There is no separate `info`/`urgent` enum; only `ask` has an `urgent` boolean.
 5. **Modal/alert limits.** The limits table above is the implementation, not a proposal.
-6. **`status.attr`.** Accepted (≤ 24) but ignored by the poller in v1.
+6. **`status.attr`.** Accepted (≤ 24) but ignored by the poller in v1. `ha_states` attributes are a
+   separate, fixed subset.
 7. **`row_update` scope.** Confirmed: it patches `value`/`on`/`tone`/`label` only; type, entity,
    range and action changes require `screen_set`.
 8. **Event kinds.** `tap`, `step`, `toggle`, `answer`, `cancelled`, `replaced`, `user_call`.
@@ -594,23 +685,18 @@ listing an open question.
    marks `device_status.ha` false and renders the row `-`.
 10. **`wait_for_answer` on an unknown/expired prompt.** A tool error, not `404`.
 11. **`dropped`.** Returned by `events_get` and printed in the serial heartbeat.
+12. **HA configuration ownership.** Serial `CYDHA` and `ha_config_set` write the same NVS keys; the
+    last write wins. The token is write-only on every surface.
 
 ## Known implementation deviations
 
-These are real gaps between the plan/target and the built firmware. They are fixes for a future
-change, not contract; they are recorded here (and in [`AUDIT.md`](AUDIT.md)) so nobody reads the
-target as already true.
+These are real differences between the plan/target and the built firmware. They are fixes for a
+future change, not contract; they are recorded here (and in [`AUDIT.md`](AUDIT.md)) so nobody reads
+the target as already true.
 
 | Area | Target | v1 reality |
 |---|---|---|
-| Screen persistence | two-slot SPIFFS + read-back + NVS slot pointer (I6) | one file `/spiffs/screen.json`, overwritten; a torn write can lose the cache |
-| Request/response buffers | static fixed buffers, no malloc (I3) | bounded per-request `malloc` of the ≤4 KB body and ≤8 KB response, freed after each request |
-| Blocking `ask` | `httpd_req_async_handler_begin()` (I10) | synchronous semaphore wait on one HTTP worker, up to 25 s |
-| HA service args | entity/domain/service validated before URL/body | length-bounded only, not charset-validated |
-| Brightness | persisted in NVS | applied only; resets to 100% on reboot |
-| Public routes | `/health` only | `/health` and `/` return the health body; unknown paths return an unauthenticated `404` |
-| Token compare | constant-time | `strcmp` (non-constant-time; low risk on a trusted LAN) |
-| Visual gate | simulator pixel diff in CI | no simulator; panel + human only |
+| Request/response buffers | one static buffer | bounded, checked per-request allocation (4 KB body, 16 KB response), accepted by [D13](decisions/D13-bounded-transient-allocations.md) |
+| HA attributes | full `attrs` object | fixed subset of five keys so the 2 KB HA buffer holds it; `status.attr` reserved |
 | Event history | durable | RAM-only ring, lost on reboot |
-| HA attributes | `attrs` returned / `attr` bound | `state` string only; `attr` reserved |
-</content>
+| Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md) |

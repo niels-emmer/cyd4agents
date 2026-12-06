@@ -12,11 +12,13 @@ Here the screen model, the prompt, the event ring, the HA poller and the HTTP su
 ESP32. That inversion is the product, and it is affordable because deleting the host-facing
 WebSocket protocol frees about 27 KB of DRAM for the server.
 
-**Status: v1 implemented and hardware-accepted.** The firmware tree, `package.json`, host tests and CI
-exist. M0–M5 are essentially delivered; **Home Assistant is unconfigured** on the accepted unit,
-**there is no simulator yet**, and the **event ring is RAM-only**. `docs/PLAN.md` carries the honest
-per-milestone status; do not assume a route/tool is implemented merely because it is documented —
-check `firmware/main/` and the live `/health`.
+**Status: v2 integration — implemented and hardware-accepted.** Five worker branches were merged into
+`main` (two-slot store, HA validation/attrs/config, hidden title bar, HTTP fixes, simulator) and the
+integration adds the HA-config surface, self-describing `tools/list` (18 tools), `help`, public
+discovery and async `/api/events/wait`. **Home Assistant is unconfigured** on the accepted unit and
+the **event ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume
+a route/tool is implemented merely because it is documented — check `firmware/main/` and the live
+`/health`.
 
 ## Documentation split
 
@@ -37,12 +39,14 @@ device correctly, it belongs here or in `docs/`.
 
 An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, stateless, no SSE) and
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
-one bearer gate. Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t`
-of up to 8 typed rows), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an
-`esp_http_client` poller and service caller against HA's REST API) and `store/` (a single-slot SPIFFS
-cache of the screen). LVGL renders rows, a modal for `ask`, a banner for `alert`, and a status strip;
-touch resolves a tap to a row or an option. The panel renders the cached screen on boot **before the
-network starts**, so it is a working dashboard with no agent and no WiFi.
+one bearer gate, except three designed public routes (`/health`, `/`, `/.well-known/mcp.json`).
+Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
+rows), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
+validated service calls and write-only runtime config against HA's REST API) and `store/` (a
+two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
+banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits
+(`ask`, `wait_for_answer`, `/api/events/wait`) run off the HTTP worker. The panel renders the cached
+screen on boot **before the network starts**, so it is a working dashboard with no agent and no WiFi.
 
 ## Read before you act
 
@@ -51,7 +55,7 @@ network starts**, so it is a working dashboard with no agent and no WiFi.
 | Any change to rendering, state, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I14, each with the mechanism that keeps it true |
 | Touching the HTTP/MCP contract, tool shapes, screen JSON, limits | [`docs/MCP-API.md`](docs/MCP-API.md) — the full wire contract |
 | Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
-| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D12 with rejected alternatives |
+| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D14 with rejected alternatives |
 | Setting up a machine, building, flashing, provisioning, testing over LAN | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 | Starting or ending any work session (docs + security audit ritual) | [`docs/PROCESS.md`](docs/PROCESS.md) |
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |
@@ -96,20 +100,22 @@ network starts**, so it is a working dashboard with no agent and no WiFi.
 ```sh
 npm run fw:build      # docker run espressif/idf:release-v6.2 -> firmware/build/cyd4agents.bin
 npm run fw:flash      # host esptool: bootloader/table/app at 0x1000/0x8000/0x10000
-npm run fw:test       # host clang tests of the pure modules (JSON, model, events, args)
+npm run fw:test       # host clang tests of the pure modules and sim fixtures
+npm run sim:check     # host LVGL render + pixel diff (the CI visual gate)
 npm run check:secrets # credential/secret scan over the tree
 npm run check:docs    # local Markdown links and heading anchors
 ```
 
-`provision`, `sim` and `sim:check` do **not** exist yet. To provision, type the lines on the serial
-console (115200): `CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`,
-`CYDTOKEN <device-token>`. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on first
-boot, a generated `api token: <32 hex>` once. The accepted reference unit is at
-`http://192.168.101.220`; use `Authorization: Bearer <device-token>` on `/mcp` and `/api/*`.
+`provision` does **not** exist yet. To provision, type the lines on the serial console (115200):
+`CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`, `CYDTOKEN <device-token>`. HA can
+also be configured at runtime with `ha_config_set` / `POST /api/ha/config`; the token is never
+returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on first boot, a generated
+`api token: <32 hex>` once. The accepted reference unit is at `http://192.168.101.220`; use
+`Authorization: Bearer <device-token>` on `/mcp` and `/api/*`.
 
-- **A UI change is verified by the screen model plus the panel.** There is no on-device PNG (D10) and
-  **no simulator yet**, so `screen_get` proves what the device holds, `device_status` proves it is
-  healthy, `/debug/screen.ppm` shows the framebuffer, and a human confirms the glass. "It compiles"
+- **A UI change is verified by the screen model, the simulator and the panel.** `screen_get` proves
+  what the device holds, `sim:check` catches a pixel regression on the host, `device_status` proves it
+  is healthy, `/debug/screen.ppm` shows the framebuffer, and a human confirms the glass. "It compiles"
   is not a verdict.
 - **A server change is verified over WiFi**, with `curl http://<ip>/health`, then a real MCP client
   (`npx -y mcp-remote http://<ip>/mcp`) or scripted JSON-RPC. If the check needs the board, run it on
@@ -123,10 +129,10 @@ boot, a generated `api token: <32 hex>` once. The accepted reference unit is at
 - **Screens carry geometry and values, never pixels.** A screen document is a title and up to 8 rows;
   the firmware owns every rectangle. An agent cannot place anything at absolute coordinates (I2).
 - **The model is fixed arrays and JSON is parsed in place.** `cyd_screen_t` is fixed arrays and the
-  parser is a bounded cursor (I3). **Known gap:** the HTTP/MCP layer currently takes *bounded*
-  transient heap buffers (`malloc` of the ≤4 KB body and ≤8 KB response) rather than a static
-  buffer; no allocation is unbounded and nothing allocates per model row, but this does not yet meet
-  the "no malloc in the protocol path" wording of I3. See `docs/AUDIT.md`.
+  parser is a bounded cursor. The transport allocates one checked, bounded body (4 KB) and response
+  (16 KB) per request and frees them before the reply completes; that is the accepted design under
+  I3/[D13](docs/decisions/D13-bounded-transient-allocations.md), not a licence for unbounded or
+  leaking allocation. No allocation happens per model row.
 - **The device is the single state owner.** There is no host daemon, no shadow copy and no
   authoritative file outside NVS/SPIFFS (I14). If a doc or a tool implies a host process at runtime,
   it is wrong.
@@ -135,21 +141,24 @@ boot, a generated `api token: <32 hex>` once. The accepted reference unit is at
   NVS pointer (I6).
 - **One pending prompt, one shared screen.** A new `ask` replaces the pending one; concurrent writers
   are last-writer-wins. Multi-agent sessions are deferred (D06).
-- **Blocking `ask` must not wedge the server.** `ask` and `wait_for_answer` park on a semaphore for
-  ≤25 s. **Known gap (I10):** v1 holds one HTTP worker rather than using
-  `httpd_req_async_handler_begin()`; other workers keep serving. See `docs/AUDIT.md`.
+- **Blocking waits never stall the server.** `ask`, `wait_for_answer` and `/api/events/wait` use
+  `httpd_req_async_handler_begin()` and a short-lived task (I10); the worker returns before the wait.
 - **HA reads are per-entity.** `GET /api/states/<entity>` only — never the full `/api/states` dump,
-  which does not fit the 2 KB response buffer (I11).
+  which does not fit the 2 KB response buffer (I11). `ha_call` components are charset-validated.
 - **Tool names, row types, limits and partition sizes are one contract.** Change
-  [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all.
+  [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
+  count (18) is one macro shared by `tools/list` and discovery.
 
 ## Non-negotiable safety
 
-- **Every `/api/*`, `/mcp` POST and `/debug/*` route passes the bearer gate.** A new route registered
-  outside the one gate is a security defect, not a shortcut. `GET /mcp` is `405`. **Known gaps:** `GET
-  /` returns the health body publicly, and unknown paths return an unauthenticated `404` (AUDIT).
+- **Every route except the three public ones passes the bearer gate.** The public routes are
+  `GET /health`, `GET /` (landing) and `GET /.well-known/mcp.json` (discovery), by
+  [D14](docs/decisions/D14-intentional-public-routes.md). A new public route requires a superseding
+  decision; a gated route registered outside the one gate is a security defect. `GET /mcp` is `405`,
+  and the catch-all is gated (unauthenticated unknown paths are `401`).
 - **The HA long-lived token and the device API token live only in NVS.** They never appear in the
-  repo, a screen document, an event, a log line or an agent prompt.
+  repo, a screen document, an event, a log line or an agent prompt. `ha_config_set` accepts the HA
+  token but every read path returns only `hasToken`.
 - **Nothing widens access implicitly.** A tool acts on exactly the entity/service the request names;
   there is no "admin" mode, no default entity, no convenience bypass. A refusal is explicit and
   structured.

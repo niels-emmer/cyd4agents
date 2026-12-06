@@ -17,9 +17,9 @@ Interaction has three pieces:
 
 1. **`ask`** — a blocking tool call. It shows a modal with 1–4 options, waits on a semaphore, and
    returns the tapped option **in the same call**. The per-call window is ≤ 25 s. On timeout it
-   returns `{promptId, timeout:true}` and the prompt stays pending. (Target: park via
-   `httpd_req_async_handler_begin()`; v1 holds one HTTP worker instead — see
-   [`PLAN.md`](../PLAN.md#known-gaps) and AUDIT F3.)
+   returns `{promptId, timeout:true}` and the prompt stays pending. It parks via
+   `httpd_req_async_handler_begin()` (implemented; see
+   [`PLAN.md`](../PLAN.md#known-gaps-and-their-resolution) and AUDIT F3).
 2. **`wait_for_answer` / `cancel_prompt`** — continue or dismiss a pending prompt. A prompt lives at
    most 5 minutes, then auto-cancels. There is **one** pending prompt; a new `ask` replaces it.
 3. **An event ring of 16** — every tap (toggle, stepper, action, answer, `user_call`) appends

@@ -41,8 +41,7 @@ Four traps produce identical silence. Check in this order — each was hit for r
 2. **`/dev/tty.*` closes on carrier loss.** Use the `cu` sibling (`/dev/cu.usbserial-*`) for a
    long-lived connection; the `tty` path is what enumeration reports, not what you should open.
 3. **Opening the port reboots the board.** Anything sent in the first ~2.5 s — including a
-   provisioning line — is lost. The provision script waits and retries for this reason; a single
-   attempt always fails.
+   provisioning line — is lost. A single attempt always fails; retry after the boot log settles.
 4. **Nothing new after boot.** The firmware logs at boot and heartbeats every 5 s. Attach and wait
    one heartbeat interval (`screen … --seconds 12` equivalent) before replacing hardware.
 
@@ -101,8 +100,8 @@ sentence, which is far cheaper than a register sweep. Remove the markers once or
    **ST7789 or ILI9342**, inverted; the wrong panel init leaves the glass white while the device is
    healthy and logging. Identify by behaviour, not silkscreen.
 2. **Backlight is GPIO 21 through `ledc`.** A blank screen with a working panel is usually
-   `duty = 0`. Set it explicitly at boot before the first flush; `set_brightness` must not leave it
-   at zero after a reboot.
+   `duty = 0`. The boot restores the persisted percent (100 % when unset); `set_brightness` persists
+   the new value, so a reboot should not leave it at zero or unexpectedly bright.
 3. **Is the device alive?** If the heartbeat prints and `/health` answers, the bug is in display init
    or flushing, not the network.
 4. **`screen_get` still works when the panel is blank.** It tells you the UI model is correct and the
@@ -206,8 +205,9 @@ I (812) cyd: alive uptime=12s heap=41200 free_block=24576 wifi=192.168.1.50 ha=d
 
 - `heap` trending down over minutes is a leak. The HTTP/MCP layer allocates bounded per-request
   buffers and frees them; anything that is not freed (or any allocation in the model path) is a bug.
-- `free_block` much smaller than `heap` means fragmentation; an 8 KB response cannot be allocated even
-  if total heap looks fine. This is the main cost of the per-request buffers (see AUDIT.md).
+- `free_block` much smaller than `heap` means fragmentation; a 16 KB response cannot be allocated even
+  if total heap looks fine. This is the main cost of the per-request buffers (D13, AUDIT.md). A
+  `tools/list` that fails with `-32603` is this symptom, not a bad client.
 - `dram0_0_seg overflowed by N bytes` at link time means a static addition does not fit.
 
 *What to do:* measure before changing. The ordered fallbacks are: reduce rows from 8 to 6, slow the
@@ -219,18 +219,23 @@ gracefully (`503`/`-32603`) rather than panic.
 
 Check in this order; each has a distinct signature.
 
-1. **Base URL.** `CYDHA` must be `http://<host>:8123` (no trailing slash). `curl -i
-   http://<ha-host>:8123/api/` from a laptop on the same LAN must return **401** — that proves the
-   host is right and only auth is missing.
+1. **Base URL.** `CYDHA` (or `ha_config_set` / `POST /api/ha/config`) must be `http://<host>:8123`
+   (no trailing slash). `curl -i http://<ha-host>:8123/api/` from a laptop on the same LAN must return
+   **401** — that proves the host is right and only auth is missing. An `https://` URL is rejected
+   with a `400` naming TLS as unsupported.
 2. **TLS.** The device cannot do a TLS client handshake (~40 KB heap). If HA is HTTPS-only
    internally, M5 is blocked; do not add a “skip verify” flag, and do not switch the whole design to
    agent-side HA (D04).
 3. **Token.** A wrong or revoked long-lived token returns **401** from HA. `device_status.ha` is
-   `false`; the row shows `-`. Re-provision `CYDHA <url> <ha-token>`.
+   `false`; the row shows `-`. Re-provision `CYDHA <url> <ha-token>`, or call `ha_config_set` with the
+   new token (the response never echoes it).
 4. **`device_status.ha` is `false` and `ha_states` returns `503 "home assistant is not configured"`**
-   — no `CYDHA` line was ever stored (this is the state of the accepted unit). Provision it.
+   — no `CYDHA` line or `ha_config_set` call has been made (this is the state of the accepted unit).
+   Provision it.
 5. **Reaching HA but every entity is `unavailable`** — an HA-side problem, not the device: check the
    entity id and that the integration is loaded.
+6. **`ha_call` returns `400` / `isError` for a valid-looking entity** — `domain`/`service` must match
+   `[a-z0-9_]+` and `entity_id` `[a-z0-9_.]+`; a hyphen or space is rejected before the request.
 
 A failed poll marks HA down and backs off; recovery is automatic. The row must never block the LVGL
 task while HA is slow (I11).
@@ -239,8 +244,9 @@ task while HA is slow (I11).
 
 *Cause:* the poll for that entity failed (HA down, wrong entity id, or a response larger than the
 2 KB buffer). Check `device_status.ha` first; if it is `true`, the entity id in the screen is wrong or
-the entity is `unavailable`. Re-post the screen with the right `entity`. (v1 renders the literal `-`;
-attributes are not read.)
+the entity is `unavailable`. Re-post the screen with the right `entity`. Bound rows render the
+entity's `state` string; `ha_states` additionally returns a fixed attribute subset, but the poller
+does not render attributes.
 
 ## An MCP client refuses the plain-HTTP remote
 
@@ -268,6 +274,25 @@ is no SSE (D03). Use a Streamable-HTTP client or `mcp-remote`.
 strip custom headers on redirect or on a second request. Confirm with `curl` and the same header, then
 check the client's header configuration. `CYDTOKEN` is stored in NVS; re-provision if it was never
 set.
+
+## `tools/list` fails with `-32603`
+
+*Cause:* the self-describing tool listing (~11.2 KB) did not fit the per-request response buffer
+(`RESP_MAX`). It is never truncated — the firmware returns an internal error instead of a partial
+listing.
+
+*Action:* check `free_block` from the heartbeat or `device_status`. A healthy device has ~79 KB free
+heap at boot, so a 16 KB allocation should succeed; a much smaller `free_block` means fragmentation
+from a leak or an unusually busy moment. Do not shrink the listing by deleting schemas; if it must
+grow again, raise `RESP_MAX` deliberately and record the cost (D13).
+
+## `sim:check` fails after a UI change
+
+*Cause:* the host LVGL render differs from `sim/reference/`. That is the visual gate working.
+
+*Action:* render the fixtures (`npm run sim`), look at the PNGs, and confirm the change was intended.
+If it was, replace the affected reference images in the same commit and mention it in the PR. If it
+was not, the diff names the regression. Never loosen the pixel tolerance to make a real change pass.
 
 ## `ask` times out at 25 s
 
@@ -317,22 +342,25 @@ weak USB port; a blocked LVGL task or a long HA call trips the task watchdog.
 
 1. Power: powered hub or a 5 V/2 A supply; stagger the first flush after WiFi connect.
 2. Read the reset reason in the boot log before replacing hardware (`RTCWDT`, `TG0WDT`, `BROWNOUT`).
-3. A watchdog after an `ask` means a handler blocked too long. Note the v1 gap: `ask` holds one HTTP
-   worker for up to 25 s rather than using `httpd_req_async_handler_begin()` (I10).
+3. A watchdog after an `ask` is not the worker-pool problem any more: `ask`, `wait_for_answer` and
+   `/api/events/wait` run on a short-lived task (I10). Check the async task's stack and the LVGL
+   task's stack instead.
 4. A watchdog during HA work means the poller blocked too long; HA runs on its own task with bounded
    timeouts.
 
 ## The screen is not restored after a reboot
 
-1. The cache is one file, `/spiffs/screen.json`. On mount the log says
+1. The cache is two slots, `/spiffs/screen.0` and `/spiffs/screen.1`, with the active slot named by
+   an NVS pointer (`screen_slot`). On mount the log says
    `store: SPIFFS X.X KB used of Y.Y KB`; a mount failure says `store: SPIFFS mount failed: …`
    (partition `storage`, subtype `spiffs`; D11).
 2. `store: screen cached (N bytes)` appears on every accepted `screen_set` / `row_update`.
 3. After boot, `cyd: restored cached screen rev=N` means it loaded; a device that has never been
    pushed a screen shows the compiled welcome screen instead.
-4. `store: cached screen is empty or too large` on load means the file is corrupt or over the read
-   buffer; the device falls back to the welcome screen. There is **no second slot** in v1, so a torn
-   write can lose the cached screen (see I6's known gap).
+4. `store: cached screen slot N is empty or too large` on load means that slot is corrupt or over the
+   read buffer; the device falls back to the other slot, then to the welcome screen. A save writes
+   the **inactive** slot, reads it back and only then commits the pointer, so a torn write leaves the
+   previous screen intact (I6). A legacy `/spiffs/screen.json` is migrated once into slot 0.
 
 ## A tap does nothing
 
