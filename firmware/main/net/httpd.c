@@ -17,8 +17,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mcp.h"
+#include "net/httpd_helpers.h"
 #include "net/wifi.h"
 #include "provision.h"
+#include "status/status.h"
 
 static const char *TAG = "httpd";
 #define BODY_MAX 4096
@@ -31,7 +33,8 @@ static bool authorised(httpd_req_t *req) {
     }
     char expected[80];
     snprintf(expected, sizeof(expected), "Bearer %s", cyd_token_get());
-    return strcmp(header, expected) == 0;
+    // Constant-time compare (F5): a plain strcmp leaks where the first mismatch is through timing.
+    return cyd_ct_equal(header, strlen(header), expected, strlen(expected));
 }
 
 static esp_err_t send_json(httpd_req_t *req, const char *status, const char *body) {
@@ -100,6 +103,84 @@ static esp_err_t run_tool(httpd_req_t *req, const char *tool, const char *args, 
     return sent;
 }
 
+// --- async tool execution for the blocking waits (F3) -----------------------------------------
+//
+// `ask` and `wait_for_answer` may park for up to 25 s. Running them on the esp_http_server worker
+// would tie up one worker per waiter; enough concurrent asks exhaust the pool. Instead the handler
+// clones the request with httpd_req_async_handler_begin(), hands the clone plus the parsed arguments
+// to a short-lived task, and returns immediately. The worker is free before the wait starts.
+//
+// The task owns the clone: it runs the unchanged api.c tool, sends exactly one response (success or
+// error), then always calls httpd_req_async_handler_complete() so the socket/aux is released even if
+// the client disconnected and the send failed. The cloned request must not be used after complete.
+typedef struct {
+    httpd_req_t *req;
+    const char *tool;
+    char *args;
+    size_t args_len;
+} async_tool_t;
+
+#define ASYNC_TOOL_STACK 6144
+
+static void async_tool_task(void *arg) {
+    async_tool_t *job = (async_tool_t *)arg;
+    char *out = malloc(RESP_MAX);
+    char err[160] = "";
+    if (out == NULL) {
+        send_error(job->req, "500 Internal Server Error", "out of memory");
+    } else {
+        const cyd_api_result_t result = cyd_api_call(
+            job->tool, job->args != NULL ? job->args : "{}", job->args != NULL ? job->args_len : 2,
+            out, RESP_MAX, err, sizeof(err));
+        if (result == CYD_API_OK) {
+            send_json(job->req, "200 OK", out);
+        } else {
+            send_error(job->req, status_for(result), err[0] != '\0' ? err : "request failed");
+        }
+        free(out);
+    }
+    free(job->args);
+    // Always complete, even when the send above failed because the client went away. Completing an
+    // already-disconnected request is valid; skipping it would leak the handler/socket.
+    httpd_req_async_handler_complete(job->req);
+    free(job);
+    vTaskDelete(NULL);
+}
+
+// Takes ownership of `args` in every path. Always returns ESP_OK once the response is owned by the
+// async task (or has been sent synchronously on a fallback), so the worker never sends a second
+// body for the same request.
+static esp_err_t run_tool_async(httpd_req_t *req, const char *tool, char *args, size_t len) {
+    httpd_req_t *copy = NULL;
+    const esp_err_t begun = httpd_req_async_handler_begin(req, &copy);
+    if (begun != ESP_OK) {
+        // No clone exists, so the original request is still ours to answer.
+        free(args);
+        return send_error(req, "500 Internal Server Error", "async handler unavailable");
+    }
+    async_tool_t *job = malloc(sizeof(*job));
+    if (job == NULL) {
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        free(args);
+        return ESP_OK;
+    }
+    job->req = copy;
+    job->tool = tool;
+    job->args = args;
+    job->args_len = len;
+    if (xTaskCreate(async_tool_task, "http_tool", ASYNC_TOOL_STACK, job, tskIDLE_PRIORITY + 5, NULL) !=
+        pdPASS) {
+        // Could not spawn the task: answer on the clone ourselves so exactly one body goes out.
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        free(args);
+        free(job);
+        return ESP_OK;
+    }
+    return ESP_OK;
+}
+
 static bool query_value(httpd_req_t *req, const char *key, char *out, size_t cap) {
     const char *query = strchr(req->uri, '?');
     if (query == NULL) {
@@ -151,8 +232,17 @@ static esp_err_t mcp_post(httpd_req_t *req) {
         free(body);
         return send_error(req, "500 Internal Server Error", "out of memory");
     }
+    // The MCP set_brightness tool is dispatched in mcp.c, so mirror it into NVS here as well: the
+    // REST route persists in brightness_post, and F7 must hold on both surfaces. Only a dispatched,
+    // successful tool call qualifies (mcp.c writes "isError":false), so a malformed envelope never
+    // stores a value it did not apply.
+    long brightness = -1;
+    const bool mirror_brightness = cyd_mcp_brightness_percent(body, len, &brightness);
     const int status = cyd_mcp_handle(body, len, out, RESP_MAX);
     free(body);
+    if (mirror_brightness && strstr(out, "\"isError\":false") != NULL) {
+        cyd_status_brightness_save((uint8_t)brightness);
+    }
     esp_err_t sent;
     if (status == 202) {
         httpd_resp_set_status(req, "202 Accepted");
@@ -304,9 +394,8 @@ static esp_err_t ask_post(httpd_req_t *req) {
     size_t len = 0;
     char *body = read_body(req, &len);
     if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
-    esp_err_t sent = run_tool(req, "ask", body, len);
-    free(body);
-    return sent;
+    // The body is read here while the worker still owns the socket; the wait itself runs async.
+    return run_tool_async(req, "ask", body, len);
 }
 
 static esp_err_t ask_sub(httpd_req_t *req) {
@@ -324,11 +413,14 @@ static esp_err_t ask_sub(httpd_req_t *req) {
         }
     }
     if (timeout <= 0 || timeout > 25000) timeout = 25000;
-    char args[64];
     if (is_wait && req->method == HTTP_POST) {
-        snprintf(args, sizeof(args), "{\"promptId\":%ld,\"timeoutMs\":%ld}", id, timeout);
-        return run_tool(req, "wait_for_answer", args, strlen(args));
+        // wait_for_answer can block for up to 25 s, so it runs off the HTTP worker (F3).
+        char *args = malloc(64);
+        if (args == NULL) return send_error(req, "500 Internal Server Error", "out of memory");
+        snprintf(args, 64, "{\"promptId\":%ld,\"timeoutMs\":%ld}", id, timeout);
+        return run_tool_async(req, "wait_for_answer", args, strlen(args));
     }
+    char args[64];
     snprintf(args, sizeof(args), "{\"promptId\":%ld}", id);
     return run_tool(req, "cancel_prompt", args, strlen(args));
 }
@@ -414,7 +506,15 @@ static esp_err_t brightness_post(httpd_req_t *req) {
     size_t len = 0;
     char *body = read_body(req, &len);
     if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    // Parse the value only to mirror it into NVS; the api.c tool still validates and applies it.
+    // A valid 0..100 integer is exactly what set_brightness accepts, so a successful parse here
+    // means the applied value is the one we persist. cyd_status_init() restores it on the next boot.
+    long percent = -1;
+    const bool persist = args_int(body, len, "percent", &percent) && percent >= 0 && percent <= 100;
     esp_err_t sent = run_tool(req, "set_brightness", body, len);
+    if (persist) {
+        cyd_status_brightness_save((uint8_t)percent);
+    }
     free(body);
     return sent;
 }
@@ -451,10 +551,13 @@ GATED(device_get)
 GATED(brightness_post)
 GATED(screen_ppm)
 GATED(debug_click)
+// The catch-all is gated too (F6): every non-/health route passes the bearer gate. An
+// unauthenticated unknown path therefore gets 401; an authenticated one gets 404. This is a
+// normalised gated 404 rather than the old public alias/404 that exposed route existence.
+GATED(not_found)
 
 static const httpd_uri_t routes[] = {
     {.uri = "/health", .method = HTTP_GET, .handler = health_get},
-    {.uri = "/", .method = HTTP_GET, .handler = health_get},
     {.uri = "/mcp", .method = HTTP_POST, .handler = mcp_post_gated},
     {.uri = "/mcp", .method = HTTP_GET, .handler = mcp_get},
     {.uri = "/api/screen", .method = HTTP_GET, .handler = screen_get_gated},
@@ -476,7 +579,7 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
     {.uri = "/debug/screen.ppm", .method = HTTP_GET, .handler = screen_ppm_gated},
     {.uri = "/debug/click", .method = HTTP_POST, .handler = debug_click_gated},
-    {.uri = "/*", .method = HTTP_ANY, .handler = not_found},
+    {.uri = "/*", .method = HTTP_ANY, .handler = not_found_gated},
 };
 
 esp_err_t cyd_httpd_start(void) {
