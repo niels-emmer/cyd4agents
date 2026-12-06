@@ -298,7 +298,8 @@ object (`-32700`, `-32600`, `-32601`, `-32602`, `-32603`).
 - **`dismiss`** — `{id}`. `{ok:false}` for an unknown id.
 - **`ask`** — 1–4 options, each `{id ≤16, label ≤24, tone?}`; `question` ≤ 128; `timeoutMs` 1–25000
   (default 25000); `urgent` escalates the LED. The answer arrives in the same call. On timeout the
-  prompt stays pending: call `wait_for_answer`; do not re-issue `ask`.
+  prompt stays for a 10 s grace: call `wait_for_answer` within it; with no waiter it auto-dismisses
+  (`prompt_expired`) and the screen returns.
 - **`wait_for_answer`** — `{promptId, timeoutMs?}`. Same result union as `ask`; a tool error means
   the prompt is no longer pending.
 - **`cancel_prompt`** — `{promptId}`. `{ok:false}` if it was not pending.
@@ -418,7 +419,7 @@ Same handlers, same bearer gate, same limits. Bodies are the tool arguments dire
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
 | `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (gated) |
-| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap (gated) |
+| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap (gated); a pending prompt's option id answers it |
 
 Unknown paths return `401` without a token and `404` when authenticated.
 

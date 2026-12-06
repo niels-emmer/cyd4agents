@@ -191,6 +191,17 @@ static char s_deferred_id[CYD_ID_LEN];
 
 static void deferred_click_cb(void *arg) {
     (void)arg;
+    // The dev tap hook also answers a pending prompt when the id names an option, so a blocking
+    // `ask` can be exercised end to end without a physical finger — same LVGL-task context as a tap.
+    cyd_prompt_t prompt;
+    if (cyd_prompt_snapshot(&prompt) && prompt.active && !prompt.answered) {
+        for (int i = 0; i < prompt.option_count; i++) {
+            if (strcmp(prompt.options[i].id, s_deferred_id) == 0) {
+                cyd_prompt_answer(prompt.id, prompt.options[i].id);
+                return;
+            }
+        }
+    }
     cyd_screen_t screen;
     cyd_model_snapshot(&screen);
     for (int i = 0; i < screen.row_count; i++) {

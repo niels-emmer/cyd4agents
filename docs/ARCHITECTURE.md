@@ -105,11 +105,11 @@ Steps 1–6 are the whole feature, and none of them involves a second machine.
 4. On a tap, `events.c` resolves the waiter with the option id, appends an `answer` event to the ring,
    and `ui/ui.c` removes the modal.
 5. The handler writes `{promptId, option}` and returns it **in the same tool call**. If the
-   25 s call window expires first, it returns `{promptId, timeout:true}` and the prompt stays pending
-   for `wait_for_answer` or `cancel_prompt`.
+   25 s call window expires first, it returns `{promptId, timeout:true}`; the prompt is held for a 10 s
+   grace for `wait_for_answer` (or `cancel_prompt`), then dismissed with a `prompt_expired` event.
 
 A new `ask` replaces a pending one (the old call resolves with a `replaced` outcome and an event).
-The prompt has a 5-minute lifetime after which it auto-cancels and the panel returns to the screen.
+The prompt also has a 5-minute lifetime after which it auto-cancels and the panel returns to the screen.
 
 ## Data flow: "a bound row follows Home Assistant"
 
@@ -227,7 +227,7 @@ Two bearer-gated routes exist for bring-up only, not as product API:
 
 - `GET /debug/screen.ppm` — streams the LVGL framebuffer as a 320×240 PPM (`P6`) via the flush hook;
   no full framebuffer is allocated.
-- `POST /debug/click {"id":"<row>"}` — replays a row action from the LVGL task without a physical tap
+- `POST /debug/click {"id":"<row>"}` — replays a row action from the LVGL task without a physical tap; a pending prompt's option id answers it
   (used to reproduce the stack overflow above).
 
 ## Storage and state

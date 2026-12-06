@@ -219,10 +219,11 @@ back **inside the same tool call**.
 {"promptId":7,"replaced":true}
 ```
 
-The prompt remains pending after a timeout; continue with `wait_for_answer`. A new `ask` while one is
-pending replaces it and the replaced call resolves `{promptId,replaced:true}` with a `replaced` event.
-The prompt is auto-cancelled after 5 minutes. If a waiter loses a race to a cancellation, the tool
-returns an `isError` result with `"prompt was cancelled"`.
+After a timeout the prompt is held for a 10 s grace; continue with `wait_for_answer` within it. With
+no waiter for 10 s it is dismissed, the modal clears, and a `prompt_expired` event is appended. A new
+`ask` while one is pending replaces it and the replaced call resolves `{promptId,replaced:true}` with a
+`replaced` event. The prompt is also auto-cancelled after 5 minutes. If a waiter loses a race to a
+cancellation, the tool returns an `isError` result with `"prompt was cancelled"`.
 
 The handler runs off the HTTP worker (`httpd_req_async_handler_begin()`), so the wait does not tie up
 the worker pool (I10). The **client's** HTTP timeout must still be ≥ 30 s.
@@ -435,7 +436,7 @@ itself**, not `{"screen": …}`.
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
 | `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (bearer-gated) |
-| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated) |
+| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated); a pending prompt's option id answers it |
 
 `GET /api/events?after=0` and `POST /api/events/wait` exist so a script can follow taps without an
 MCP client. `POST /api/events/wait` uses the same async-handler pattern as `ask`, so it does not hold
@@ -521,7 +522,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Bound HA entities | ≤ 8 | poller |
 | Event ring | 16 entries | events |
 | Event `data` | ≤ 40 chars | ring entry |
-| Prompt lifetime | 5 minutes | events |
+| Prompt lifetime | 5 minutes; 10 s grace with no waiter | events |
 | Per-call block | ≤ 25 000 ms | handler |
 | Alert title / body | ≤ 48 / ≤ 96 | parser (`alert` args) |
 | Question / agent / presence detail | ≤ 128 / ≤ 24 / ≤ 40 | args |

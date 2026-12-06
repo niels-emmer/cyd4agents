@@ -909,6 +909,8 @@ static void build_modal(void) {
     lv_obj_add_flag(s_modal, LV_OBJ_FLAG_CLICKABLE); // swallow taps; backdrop never answers
     lv_obj_clear_flag(s_modal, LV_OBJ_FLAG_SCROLLABLE);
 
+    // The card is clamped inside the panel and its content is one flex column. Nothing uses a fixed
+    // Y offset, so a wrapped question pushes the buttons down instead of colliding with them.
     const int card_w = BOARD_LCD_H_RES - 20;
     const int card_h = BOARD_LCD_V_RES - 24;
     lv_obj_t *card = make_obj(s_modal);
@@ -921,6 +923,11 @@ static void build_modal(void) {
     lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
     lv_obj_set_style_shadow_offset_y(card, 4, 0);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_pad_row(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
 
     char who[CYD_AGENT_LEN + 8];
     snprintf(who, sizeof(who), "%s ASKS", prompt.agent[0] != '\0' ? prompt.agent : "AGENT");
@@ -930,49 +937,44 @@ static void build_modal(void) {
         }
     }
     lv_obj_t *agent = make_label(card, who, &s_st_accent);
-    lv_obj_set_pos(agent, 10, 6);
+    lv_obj_set_width(agent, LV_PCT(100));
+    lv_obj_set_height(agent, lv_font_get_line_height(&lv_font_montserrat_14));
     lv_obj_set_style_text_font(agent, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_letter_space(agent, 1, 0);
+    lv_label_set_long_mode(agent, LV_LABEL_LONG_DOT);
 
+    // The question is three-quarters the 14 px agent name and spans the full card content width.
+    // WRAP grows the label to its content; a two-line cap keeps the buttons on screen and DOTS adds
+    // an ellipsis only when the text is clamped.
+    const lv_font_t *question_font = &lv_font_montserrat_12;
+    const int question_line_h = lv_font_get_line_height(question_font);
     lv_obj_t *question = make_label(card, prompt.question, &s_st_value);
-    lv_obj_set_pos(question, 10, 22);
-    lv_obj_set_width(question, card_w - 20);
-    lv_obj_set_height(question, 36);
-    lv_label_set_long_mode(question, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(question, LV_PCT(100));
+    lv_obj_set_height(question, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(question, question_line_h * 2, 0);
+    lv_obj_set_style_text_font(question, question_font, 0);
+    lv_obj_set_style_text_color(question, lv_color_hex(t->text), 0);
+    lv_label_set_long_mode(question, LV_LABEL_LONG_DOT);
 
-    const int options_top = 62;
-    const int cancel_h = 22;
-    const int options_h = card_h - options_top - cancel_h - 8;
-    const int gap = 4;
-    int option_h = t->min_target;
-    if (prompt.option_count > 0) {
-        const int fitted = (options_h - (prompt.option_count - 1) * gap) / prompt.option_count;
-        option_h = fitted > t->min_target ? fitted : t->min_target;
-        if (option_h > 44) {
-            option_h = 44;
-        }
-    }
-    const int needed = prompt.option_count * option_h + (prompt.option_count - 1) * gap;
-    const bool scroll_options = needed > options_h;
-
+    // Options take the remaining height in the column and never shrink below the minimum tap target.
     lv_obj_t *options = make_obj(card);
-    lv_obj_set_pos(options, 10, options_top);
-    lv_obj_set_size(options, card_w - 20, options_h);
+    lv_obj_set_width(options, LV_PCT(100));
+    lv_obj_set_flex_grow(options, 1);
     lv_obj_set_flex_flow(options, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(options, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_all(options, 0, 0);
-    lv_obj_set_style_pad_row(options, gap, 0);
+    lv_obj_set_style_pad_row(options, 6, 0);
     lv_obj_set_style_bg_opa(options, LV_OPA_TRANSP, 0);
-    if (scroll_options) {
-        lv_obj_set_scroll_dir(options, LV_DIR_VER);
-        lv_obj_set_scrollbar_mode(options, LV_SCROLLBAR_MODE_ACTIVE);
-    }
+    lv_obj_set_scroll_dir(options, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(options, LV_SCROLLBAR_MODE_OFF);
 
     for (int i = 0; i < prompt.option_count; i++) {
         lv_obj_t *button = make_obj(options);
         lv_obj_set_width(button, LV_PCT(100));
-        lv_obj_set_height(button, option_h);
+        lv_obj_set_flex_grow(button, 1);
+        lv_obj_set_style_min_height(button, t->min_target, 0);
+        lv_obj_set_style_max_height(button, 44, 0);
         lv_obj_add_style(button, &s_st_button, 0);
         lv_obj_add_style(button, &s_st_button_pressed, LV_STATE_PRESSED);
         if (i == 0) {
@@ -994,11 +996,20 @@ static void build_modal(void) {
         lv_obj_center(label);
     }
 
-    lv_obj_t *cancel = make_obj(card);
-    lv_obj_set_pos(cancel, card_w - 10 - 64, card_h - 26);
-    lv_obj_set_size(cancel, 64, cancel_h);
+    // Cancel is the last column child, so it stays at the bottom without a computed Y offset.
+    lv_obj_t *cancel_row = make_obj(card);
+    lv_obj_set_width(cancel_row, LV_PCT(100));
+    lv_obj_set_height(cancel_row, 28);
+    lv_obj_set_flex_flow(cancel_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(cancel_row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(cancel_row, 0, 0);
+    lv_obj_set_style_bg_opa(cancel_row, LV_OPA_TRANSP, 0);
+    lv_obj_t *cancel = make_obj(cancel_row);
+    lv_obj_set_size(cancel, 72, 28);
     lv_obj_set_style_bg_opa(cancel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(cancel, 0, 0);
+    lv_obj_set_style_radius(cancel, 0, 0);
     lv_obj_add_flag(cancel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(cancel, cancel_event_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *cancel_text = make_label(cancel, "Cancel", &s_st_muted);
