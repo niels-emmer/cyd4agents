@@ -4,6 +4,13 @@
 
 #include "model.h"
 
+// Optional chrome: the bottom status strip already carries live context, so the
+// title bar is off by default and its 30 px go to the rows. Set
+// CYD_UI_TITLE_BAR to 1 (here or in the build flags) to render the title again.
+#ifndef CYD_UI_TITLE_BAR
+#define CYD_UI_TITLE_BAR 0
+#endif
+
 typedef enum {
     CYD_PART_WHOLE = 0,
     CYD_PART_MINUS = 1,

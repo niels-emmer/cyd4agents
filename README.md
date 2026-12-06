@@ -38,7 +38,9 @@ persists it across reboots, and renders a live Home Assistant panel even when no
   under `/api/*` serves humans, `curl` and scripts.
 - **Declarative screens, not pixels.** A screen is a title plus up to 8 typed rows (`status`,
   `action`, `toggle`, `stepper`, `divider`). `row_update` patches one value in place with no
-  flicker; `screen_set` replaces the screen and bumps a monotonic revision.
+  flicker; `screen_set` replaces the screen and bumps a monotonic revision. The title bar is an
+  opt-in compile-time option (`CYD_UI_TITLE_BAR` in `firmware/main/include/ui.h`, off by default),
+  so the rows get the height and the bottom status strip is the only chrome.
 - **A human answer inside the tool call.** `ask` shows a modal with options and blocks (async, ≤ 25 s
   per call) until the human taps. `wait_for_answer` continues a pending prompt. `alert` is a banner
   that demands attention. Every tap also lands in a 16-entry `events_get` ring.

@@ -367,7 +367,9 @@ AUDIT.md. `GET /mcp` is `405` with `Allow: POST`.
 ## Screen document
 
 A screen is a title and up to **8 rows**. It carries values and bindings; it never carries pixels,
-colours, coordinates or images (I2).
+colours, coordinates or images (I2). The title is part of the document (and `screen_get`), but the
+device's title bar is an opt-in build option that is **off by default**; the bottom status strip is
+the only chrome.
 
 ```json
 {
