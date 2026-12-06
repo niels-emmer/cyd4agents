@@ -408,6 +408,159 @@ static cyd_api_result_t scenes_call(char *out, size_t cap, char *err, size_t err
     return CYD_API_OK;
 }
 
+// The HA endpoint is agent-configurable, but the long-lived token is write-only: it is accepted,
+// stored in NVS and never returned, echoed in an error, or logged (I9). The `url` is validated by
+// ha.c (plain http:// on the LAN) before it is stored, so it is safe to echo back here.
+static void write_ha_config(char *out, size_t cap) {
+    const cyd_ha_config_t config = cyd_ha_config_get();
+    snprintf(out, cap, "{\"url\":\"%s\",\"configured\":%s,\"hasToken\":%s}", config.url,
+             config.configured ? "true" : "false", config.has_token ? "true" : "false");
+}
+
+static cyd_api_result_t ha_config_get_call(char *out, size_t cap, char *err, size_t err_cap) {
+    write_ha_config(out, cap);
+    return CYD_API_OK;
+}
+
+static bool optional_arg_string(const char *args, size_t len, const char *key, char *out, size_t cap,
+                                bool *present) {
+    const char *raw = NULL;
+    size_t span = 0;
+    *present = args_find(args, len, key, &raw, &span);
+    if (!*present) {
+        if (cap > 0) out[0] = '\0';
+        return true;
+    }
+    // A value longer than `cap` is truncated by args_string; callers pass a buffer larger than the
+    // field's own limit so truncation can never turn an over-long secret into a shorter "valid" one.
+    return args_string(args, len, key, out, cap);
+}
+
+static cyd_api_result_t ha_config_set_call(const char *args, size_t len, char *out, size_t cap,
+                                           char *err, size_t err_cap) {
+    // Both buffers are far larger than ha.c's limits (97 / 257) so a too-long value is rejected by
+    // cyd_ha_config_set's validation instead of being silently truncated here.
+    char url[512];
+    char token[512];
+    bool has_url = false;
+    bool has_token = false;
+    if (!optional_arg_string(args, len, "url", url, sizeof(url), &has_url) ||
+        !optional_arg_string(args, len, "token", token, sizeof(token), &has_token)) {
+        set_err(err, err_cap, "url and token must be strings");
+        return CYD_API_BAD_REQUEST;
+    }
+    if (!has_url && !has_token) {
+        set_err(err, err_cap, "url or token is required");
+        return CYD_API_BAD_REQUEST;
+    }
+    const cyd_ha_config_result_t result =
+        cyd_ha_config_set(has_url ? url : NULL, has_token ? token : NULL);
+    // Never copy result.error wholesale if it could contain the token: ha.c's messages are
+    // fixed strings that name only the field, never the value.
+    if (!result.ok) {
+        set_err(err, err_cap, "%s", result.error[0] != '\0' ? result.error : "invalid configuration");
+        return CYD_API_BAD_REQUEST;
+    }
+    write_ha_config(out, cap);
+    return CYD_API_OK;
+}
+
+// --- help ----------------------------------------------------------------------------------------
+//
+// A compact, accurate usage guide in the tool result itself, so an agent that only knows the URL and
+// token can operate without reading the repository. Kept as static strings; the guide deliberately
+// contains no double quotes so it needs no escaping beyond newlines.
+static const char HELP_SCREEN[] =
+    "Screen: screen_get returns {rev,title,rows[]}. screen_set replaces it: "
+    "screen_set {screen:{title,rows:[...]}}. row_update patches one row in place: "
+    "row_update {id,value|on|tone|label}. The device owns rev; a returned document can be edited and "
+    "posted back.";
+
+static const char HELP_ROWS[] =
+    "Rows: at most 8. title<=32, label<=24, value<=24, unit<=9, entity<=63; id is a lowercase slug "
+    "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. Types: status "
+    "{id,label,value,unit?,tone?,entity?,attr?}; action {id,label,action}; toggle "
+    "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
+    "divider {}. Tones: ok|warn|err|muted. Screen document<=3072 bytes, request body<=4096.";
+
+static const char HELP_ACTIONS[] =
+    "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
+    "{kind:'event',event,data?}; {kind:'none'} (an action row still needs a real action). "
+    "Event data<=40 chars. A tap runs the action and appends to the event ring.";
+
+static const char HELP_TOOLS[] =
+    "Tools (18): screen_get, screen_set, row_update, alert, dismiss, ask, wait_for_answer, "
+    "cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, ha_config_get, "
+    "ha_config_set, device_status, set_brightness, help. Use ask for a human decision (it blocks "
+    "<=25 s and returns the tap in the same call); use events_get with afterSeq as a cursor "
+    "(0=oldest); use presence to show what you are doing.";
+
+static const char HELP_CLIENT[] =
+    "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
+    "is 405. Claude Code: claude mcp add --transport http cyd4agents http://<ip>/mcp --header "
+    "'Authorization: Bearer <token>'. Stdio-only clients: npx mcp-remote http://<ip>/mcp --header "
+    "'Authorization: Bearer <token>'. Set the client HTTP timeout to >=30 s because ask can block.";
+
+static const char HELP_AUTH[] =
+    "Auth: every route except GET /health, GET / and GET /.well-known/mcp.json needs "
+    "Authorization: Bearer <token>. The token is provisioned over serial (CYDTOKEN) and lives only "
+    "in NVS. HA credentials are set with ha_config_set or serial CYDHA and are never returned.";
+
+static const char HELP_ALL[] =
+    "cyd4agents usage guide\\n"
+    "Screen: screen_get returns {rev,title,rows[]}. screen_set replaces it: "
+    "screen_set {screen:{title,rows:[...]}}. row_update patches one row in place: "
+    "row_update {id,value|on|tone|label}. The device owns rev.\\n"
+    "Rows: at most 8. title<=32, label<=24, value<=24, unit<=9, entity<=63; id is a lowercase slug "
+    "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. Types: status "
+    "{id,label,value,unit?,tone?,entity?,attr?}; action {id,label,action}; toggle "
+    "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
+    "divider {}. Tones: ok|warn|err|muted.\\n"
+    "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
+    "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
+    "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
+    "calls<=25000 ms, event ring 16 entries (overflow counts dropped).\\n"
+    "Tools (18): screen_get, screen_set, row_update, alert, dismiss, ask, wait_for_answer, "
+    "cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, ha_config_get, "
+    "ha_config_set, device_status, set_brightness, help.\\n"
+    "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
+    "is 405. Claude Code: claude mcp add --transport http cyd4agents http://<ip>/mcp --header "
+    "'Authorization: Bearer <token>'. Stdio-only: npx mcp-remote http://<ip>/mcp --header "
+    "'Authorization: Bearer <token>'. Client HTTP timeout >=30 s (ask blocks).\\n"
+    "Auth: every route except GET /health, GET / and GET /.well-known/mcp.json needs "
+    "Authorization: Bearer <token>. Discovery: GET /.well-known/mcp.json.";
+
+static cyd_api_result_t help_call(const char *args, size_t len, char *out, size_t cap) {
+    char requested[16] = "all";
+    args_string(args, len, "section", requested, sizeof(requested));
+    const char *section = "all";
+    const char *guide = HELP_ALL;
+    if (strcmp(requested, "screen") == 0) {
+        section = "screen";
+        guide = HELP_SCREEN;
+    } else if (strcmp(requested, "rows") == 0) {
+        section = "rows";
+        guide = HELP_ROWS;
+    } else if (strcmp(requested, "actions") == 0) {
+        section = "actions";
+        guide = HELP_ACTIONS;
+    } else if (strcmp(requested, "tools") == 0) {
+        section = "tools";
+        guide = HELP_TOOLS;
+    } else if (strcmp(requested, "client") == 0) {
+        section = "client";
+        guide = HELP_CLIENT;
+    } else if (strcmp(requested, "auth") == 0) {
+        section = "auth";
+        guide = HELP_AUTH;
+    }
+    const int written = snprintf(out, cap, "{\"section\":\"%s\",\"guide\":\"%s\"}", section, guide);
+    if (written <= 0 || (size_t)written >= cap) {
+        return CYD_API_INTERNAL;
+    }
+    return CYD_API_OK;
+}
+
 static cyd_api_result_t device_call(char *out, size_t cap, char *err, size_t err_cap) {
     const char *ip = cyd_wifi_ip_string();
     cyd_prompt_t prompt;
@@ -457,7 +610,11 @@ cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, ch
     if (strcmp(tool, "ha_states") == 0) return ha_states_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "ha_call") == 0) return ha_call_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "ha_scenes") == 0) return scenes_call(out, cap, err, err_cap);
+    if (strcmp(tool, "ha_config_get") == 0) return ha_config_get_call(out, cap, err, err_cap);
+    if (strcmp(tool, "ha_config_set") == 0)
+        return ha_config_set_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "device_status") == 0) return device_call(out, cap, err, err_cap);
+    if (strcmp(tool, "help") == 0) return help_call(args, len, out, cap);
     if (strcmp(tool, "set_brightness") == 0) return brightness_call(args, len, out, cap, err, err_cap);
     set_err(err, err_cap, "unknown tool \"%s\"", tool);
     return CYD_API_BAD_REQUEST;

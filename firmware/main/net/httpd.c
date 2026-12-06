@@ -24,7 +24,12 @@
 
 static const char *TAG = "httpd";
 #define BODY_MAX 4096
-#define RESP_MAX 8192
+// Transient per-request response buffer (malloc'd, freed when the response is sent). It must hold a
+// whole tools/list reply: the static TOOLS_JSON plus the JSON-RPC envelope. Raised from 8 KB when
+// tool descriptions + schemas became self-describing; the deliberate cost is one ~16 KB allocation
+// for the duration of a request, against ~79 KB free heap at boot. It is never truncated: tools/list
+// fails with -32603 rather than sending a partial listing.
+#define RESP_MAX 16384
 
 static bool authorised(httpd_req_t *req) {
     char header[160];
@@ -122,23 +127,28 @@ typedef struct {
 
 #define ASYNC_TOOL_STACK 6144
 
-static void async_tool_task(void *arg) {
-    async_tool_t *job = (async_tool_t *)arg;
+// Runs one API tool and sends exactly one response. Shared by the sync path and both async tasks.
+static void respond_tool(httpd_req_t *req, const char *tool, const char *args, size_t len) {
     char *out = malloc(RESP_MAX);
     char err[160] = "";
     if (out == NULL) {
-        send_error(job->req, "500 Internal Server Error", "out of memory");
-    } else {
-        const cyd_api_result_t result = cyd_api_call(
-            job->tool, job->args != NULL ? job->args : "{}", job->args != NULL ? job->args_len : 2,
-            out, RESP_MAX, err, sizeof(err));
-        if (result == CYD_API_OK) {
-            send_json(job->req, "200 OK", out);
-        } else {
-            send_error(job->req, status_for(result), err[0] != '\0' ? err : "request failed");
-        }
-        free(out);
+        send_error(req, "500 Internal Server Error", "out of memory");
+        return;
     }
+    const cyd_api_result_t result =
+        cyd_api_call(tool, args != NULL ? args : "{}", args != NULL ? len : 2, out, RESP_MAX, err,
+                     sizeof(err));
+    if (result == CYD_API_OK) {
+        send_json(req, "200 OK", out);
+    } else {
+        send_error(req, status_for(result), err[0] != '\0' ? err : "request failed");
+    }
+    free(out);
+}
+
+static void async_tool_task(void *arg) {
+    async_tool_t *job = (async_tool_t *)arg;
+    respond_tool(job->req, job->tool, job->args, job->args_len);
     free(job->args);
     // Always complete, even when the send above failed because the client went away. Completing an
     // already-disconnected request is valid; skipping it would leak the handler/socket.
@@ -177,6 +187,53 @@ static esp_err_t run_tool_async(httpd_req_t *req, const char *tool, char *args, 
         free(args);
         free(job);
         return ESP_OK;
+    }
+    return ESP_OK;
+}
+
+// `POST /api/events/wait` is the REST mirror of polling: it parks until a new event arrives or the
+// window expires. It gets the same async treatment as `ask` so a waiting script never occupies an
+// HTTP worker for up to 25 s (F3/I10).
+typedef struct {
+    httpd_req_t *req;
+    long after;
+    long timeout;
+} async_wait_t;
+
+static void async_wait_task(void *arg) {
+    async_wait_t *job = (async_wait_t *)arg;
+    const TickType_t start = xTaskGetTickCount();
+    while (cyd_events_next_seq() <= (uint32_t)job->after &&
+           (xTaskGetTickCount() - start) < pdMS_TO_TICKS(job->timeout)) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    char args[64];
+    snprintf(args, sizeof(args), "{\"afterSeq\":%ld}", job->after);
+    respond_tool(job->req, "events_get", args, strlen(args));
+    httpd_req_async_handler_complete(job->req);
+    free(job);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t events_wait_async(httpd_req_t *req, long after, long timeout) {
+    httpd_req_t *copy = NULL;
+    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "async handler unavailable");
+    }
+    async_wait_t *job = malloc(sizeof(*job));
+    if (job == NULL) {
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        return ESP_OK;
+    }
+    job->req = copy;
+    job->after = after;
+    job->timeout = timeout;
+    if (xTaskCreate(async_wait_task, "http_wait", ASYNC_TOOL_STACK, job, tskIDLE_PRIORITY + 5, NULL) !=
+        pdPASS) {
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        free(job);
     }
     return ESP_OK;
 }
@@ -349,20 +406,12 @@ static esp_err_t events_wait(httpd_req_t *req) {
     }
     long after = (long)(cyd_events_next_seq() - 1);
     long timeout = 25000;
-    {
-        args_int(body, len, "afterSeq", &after);
-        args_int(body, len, "timeoutMs", &timeout);
-    }
+    args_int(body, len, "afterSeq", &after);
+    args_int(body, len, "timeoutMs", &timeout);
     free(body);
     if (timeout <= 0 || timeout > 25000) timeout = 25000;
-    const TickType_t start = xTaskGetTickCount();
-    while (cyd_events_next_seq() <= (uint32_t)after &&
-           (xTaskGetTickCount() - start) < pdMS_TO_TICKS(timeout)) {
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    char args[64];
-    snprintf(args, sizeof(args), "{\"afterSeq\":%ld}", after);
-    return run_tool(req, "events_get", args, strlen(args));
+    // The wait runs on its own task so the HTTP worker is released immediately (F3).
+    return events_wait_async(req, after, timeout);
 }
 
 // --- alerts / ask / presence -------------------------------------------------------------------
@@ -459,6 +508,19 @@ static esp_err_t scenes_get(httpd_req_t *req) {
     return run_tool(req, "ha_scenes", NULL, 0);
 }
 
+static esp_err_t ha_config_get(httpd_req_t *req) {
+    return run_tool(req, "ha_config_get", NULL, 0);
+}
+
+static esp_err_t ha_config_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "ha_config_set", body, len);
+    free(body);
+    return sent;
+}
+
 // --- development capture -----------------------------------------------------------------------
 
 static httpd_req_t *s_capture_req;
@@ -523,6 +585,39 @@ static esp_err_t not_found(httpd_req_t *req) {
     return send_error(req, "404 Not Found", "no such route");
 }
 
+// --- public discovery (F6 superseded: these are intentional public routes) ----------------------
+//
+// `/health`, `/` and `/.well-known/mcp.json` are the three intentionally unauthenticated routes.
+// None returns state, a credential or a route listing; they describe the device and its API so an
+// agent or a human can discover it before it has a token.
+
+static esp_err_t discovery_get(httpd_req_t *req) {
+    char body[220];
+    snprintf(body, sizeof(body),
+             "{\"name\":\"cyd4agents\",\"mcp\":\"/mcp\",\"protocol\":\"2025-06-18\","
+             "\"auth\":\"bearer\",\"health\":\"/health\",\"tools\":%d}",
+             CYD_MCP_TOOL_COUNT);
+    return send_json(req, "200 OK", body);
+}
+
+static esp_err_t landing_get(httpd_req_t *req) {
+    static const char page[] =
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>cyd4agents</title></head>"
+        "<body style=\"font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem\">"
+        "<h1>cyd4agents</h1>"
+        "<p>An ESP32 agent display and touch surface. It renders a declarative screen, answers "
+        "agent questions with a tap, and controls Home Assistant on the LAN.</p>"
+        "<h2>Endpoints</h2><ul>"
+        "<li><code>POST /mcp</code> &mdash; MCP Streamable HTTP (JSON-RPC 2.0, Bearer token)</li>"
+        "<li><code>/api/*</code> &mdash; REST mirror of the same tools</li>"
+        "<li><a href=\"/health\">/health</a> &mdash; public liveness</li>"
+        "<li><a href=\"/.well-known/mcp.json\">/.well-known/mcp.json</a> &mdash; public discovery</li>"
+        "</ul><p>Send <code>Authorization: Bearer &lt;token&gt;</code> to every route except "
+        "/health, / and this discovery document.</p></body></html>";
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_sendstr(req, page);
+}
+
 // Every /api and /mcp handler passes through here; /health is registered without the gate.
 #define GATED(handler)                                                                             \
     static esp_err_t handler##_gated(httpd_req_t *req) {                                           \
@@ -547,6 +642,8 @@ GATED(presence_post)
 GATED(ha_states_get)
 GATED(ha_call_post)
 GATED(scenes_get)
+GATED(ha_config_get)
+GATED(ha_config_post)
 GATED(device_get)
 GATED(brightness_post)
 GATED(screen_ppm)
@@ -558,6 +655,8 @@ GATED(not_found)
 
 static const httpd_uri_t routes[] = {
     {.uri = "/health", .method = HTTP_GET, .handler = health_get},
+    {.uri = "/", .method = HTTP_GET, .handler = landing_get},
+    {.uri = "/.well-known/mcp.json", .method = HTTP_GET, .handler = discovery_get},
     {.uri = "/mcp", .method = HTTP_POST, .handler = mcp_post_gated},
     {.uri = "/mcp", .method = HTTP_GET, .handler = mcp_get},
     {.uri = "/api/screen", .method = HTTP_GET, .handler = screen_get_gated},
@@ -574,6 +673,8 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/presence", .method = HTTP_POST, .handler = presence_post_gated},
     {.uri = "/api/ha/states", .method = HTTP_GET, .handler = ha_states_get_gated},
     {.uri = "/api/ha/call", .method = HTTP_POST, .handler = ha_call_post_gated},
+    {.uri = "/api/ha/config", .method = HTTP_GET, .handler = ha_config_get_gated},
+    {.uri = "/api/ha/config", .method = HTTP_POST, .handler = ha_config_post_gated},
     {.uri = "/api/scenes", .method = HTTP_GET, .handler = scenes_get_gated},
     {.uri = "/api/device", .method = HTTP_GET, .handler = device_get_gated},
     {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
@@ -584,7 +685,7 @@ static const httpd_uri_t routes[] = {
 
 esp_err_t cyd_httpd_start(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 24;
+    config.max_uri_handlers = 32;
     config.stack_size = 6144;
     config.lru_purge_enable = true;
     config.uri_match_fn = httpd_uri_match_wildcard;

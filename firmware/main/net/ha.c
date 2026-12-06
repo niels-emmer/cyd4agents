@@ -116,6 +116,11 @@ const char *cyd_ha_url_problem(const char *url) {
         if ((unsigned char)*p <= 0x20) {
             return "url must not contain spaces or control characters";
         }
+        // Reject JSON-breaking characters too: the URL is echoed back in a JSON result, and a
+        // quote or backslash here would corrupt that body (or, worse, an embedding document).
+        if (*p == '"' || *p == '\\') {
+            return "url must not contain quotes or backslashes";
+        }
     }
     return NULL;
 }
@@ -569,6 +574,15 @@ cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token) {
             snprintf(result.error, sizeof(result.error), "%s", problem);
             return result;
         }
+    }
+
+    // Changing the endpoint must not forward the stored token to a new host: an agent with the
+    // device token could otherwise repoint `url` at a host it controls and receive the HA token on
+    // the next poll. Require the token in the same call when the URL actually changes.
+    if (url != NULL && token == NULL && s_token[0] != '\0' && strcmp(url, s_base_url) != 0) {
+        snprintf(result.error, sizeof(result.error),
+                 "token is required when changing the url");
+        return result;
     }
 
     if (!save_config(url, token)) {
