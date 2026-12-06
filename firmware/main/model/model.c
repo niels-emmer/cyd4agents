@@ -92,8 +92,11 @@ uint32_t cyd_model_struct_gen(void) {
 
 void cyd_model_set(const cyd_screen_t *screen) {
     lock();
+    // rev is monotonic across screen_set and compiled screens: the incoming struct's rev is 0 and
+    // must not reset the cursor clients already hold.
+    const uint32_t rev = s_screen.rev + 1;
     s_screen = *screen;
-    s_screen.rev++;
+    s_screen.rev = rev;
     s_struct_gen++;
     unlock();
 }
