@@ -26,8 +26,9 @@
 #define LV_USE_ASSERT_NULL 0
 #define LV_USE_ASSERT_MALLOC 0
 
-/* Widgets the renderer creates: screen/objects and labels. */
+/* Widgets the renderer creates: screen/objects, labels, a spinner for presence. */
 #define LV_USE_LABEL 1
+#define LV_USE_SPINNER 1
 #define LV_USE_THEME_DEFAULT 1
 
 /* A full 320x240 buffer on the host: the device's 20-line partial buffer is a RAM constraint, not a

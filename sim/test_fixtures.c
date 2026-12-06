@@ -16,6 +16,10 @@ static const char *const FIXTURES[] = {
     "sim/fixtures/dense.json",
     "sim/fixtures/alert.json",
     "sim/fixtures/modal.json",
+    "sim/fixtures/theme-slate.json",
+    "sim/fixtures/theme-paper.json",
+    "sim/fixtures/theme-contrast.json",
+    "sim/fixtures/empty.json",
 };
 
 static bool find_screen(const char *document, size_t len, const char **start, size_t *span_len) {
@@ -49,6 +53,9 @@ int main(void) {
     bool saw_toggle = false;
     bool saw_stepper = false;
     bool saw_divider = false;
+    bool saw_slate = false;
+    bool saw_paper = false;
+    bool saw_contrast = false;
 
     const int count = (int)(sizeof(FIXTURES) / sizeof(FIXTURES[0]));
     for (int i = 0; i < count; i++) {
@@ -77,7 +84,12 @@ int main(void) {
             continue;
         }
 
-        CHECK(parsed.row_count >= 1 && parsed.row_count <= CYD_MAX_ROWS);
+        CHECK(parsed.row_count >= 0 && parsed.row_count <= CYD_MAX_ROWS);
+        switch (parsed.theme) {
+            case CYD_THEME_SLATE: saw_slate = true; break;
+            case CYD_THEME_PAPER: saw_paper = true; break;
+            case CYD_THEME_CONTRAST: saw_contrast = true; break;
+        }
         for (int row = 0; row < parsed.row_count; row++) {
             switch (parsed.rows[row].type) {
                 case CYD_ROW_STATUS: saw_status = true; break;
@@ -96,6 +108,9 @@ int main(void) {
     CHECK(saw_toggle);
     CHECK(saw_stepper);
     CHECK(saw_divider);
+    CHECK(saw_slate);
+    CHECK(saw_paper);
+    CHECK(saw_contrast);
 
     TEST_SUMMARY();
 }

@@ -1,0 +1,18 @@
+{
+  "status": { "wifi": false, "ip": "", "ha": false, "heap": 63 },
+  "screen": {
+    "title": "Offline",
+    "theme": "contrast",
+    "rows": [
+      { "id": "net", "type": "status", "label": "Network", "value": "offline", "tone": "err" },
+      { "id": "heat", "type": "status", "label": "Heating", "value": "-", "unit": "C", "tone": "muted", "entity": "sensor.heating" },
+      { "id": "klight", "type": "toggle", "label": "Kitchen light", "on": true, "entity": "light.kitchen" },
+      { "id": "setp", "type": "stepper", "label": "Setpoint", "value": 22.5, "min": 16, "max": 28, "step": 0.5, "unit": "C", "entity": "climate.living", "service": "climate.set_temperature", "field": "temperature" },
+      { "id": "scene", "type": "action", "label": "Good night", "action": { "kind": "ha_scene", "entity": "scene.good_night" } },
+      { "type": "divider" },
+      { "id": "cpu", "type": "status", "label": "CPU", "value": "42", "unit": "%", "tone": "warn" },
+      { "id": "heap", "type": "status", "label": "Memory", "value": "63", "unit": "K", "tone": "ok" }
+    ]
+  },
+  "alert": { "title": "WiFi offline", "body": "Showing the cached screen", "tone": "warn", "sticky": true }
+}

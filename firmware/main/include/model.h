@@ -36,6 +36,13 @@ typedef enum {
     CYD_TONE_MUTED,
 } cyd_tone_t;
 
+// Runtime visual presets. The screen document carries the choice; the firmware owns the pixels.
+typedef enum {
+    CYD_THEME_SLATE = 0, // default: dark, low-glare
+    CYD_THEME_PAPER,     // light preset
+    CYD_THEME_CONTRAST,  // black, large type, 44 px targets
+} cyd_theme_t;
+
 typedef enum {
     CYD_ACTION_NONE = 0,
     CYD_ACTION_EVENT,
@@ -75,6 +82,7 @@ typedef struct {
 typedef struct {
     uint32_t rev;
     char title[CYD_TITLE_LEN];
+    cyd_theme_t theme;
     int row_count;
     cyd_row_t rows[CYD_MAX_ROWS];
 } cyd_screen_t;
@@ -125,3 +133,7 @@ bool cyd_model_find_row(const char *id, cyd_row_t *out);
 
 const char *cyd_tone_name(cyd_tone_t tone);
 cyd_tone_t cyd_tone_parse(const char *text);
+
+// Theme names are part of the screen-document contract ("slate" | "paper" | "contrast").
+const char *cyd_theme_name(cyd_theme_t theme);
+cyd_theme_t cyd_theme_parse(const char *text);

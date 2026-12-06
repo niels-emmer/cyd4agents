@@ -57,7 +57,10 @@ static void add_event_action(cyd_screen_t *screen, const char *id, const char *l
 
 void cyd_app_show_welcome(bool already_locked) {
     cyd_screen_t screen;
+    cyd_screen_t current;
+    cyd_model_snapshot(&current);
     memset(&screen, 0, sizeof(screen));
+    screen.theme = current.theme; // compiled screens keep the human's chosen preset
     copy_str(screen.title, sizeof(screen.title), "cyd4agents");
     add_status(&screen, "welcome", "Welcome", "Ready to serve", NULL, CYD_TONE_OK);
     add_status(&screen, "hint", "Tap OK to continue", "", NULL, CYD_TONE_MUTED);
@@ -74,7 +77,10 @@ static void format_heap(char *out, size_t cap) {
 
 void cyd_app_show_ready(bool already_locked) {
     cyd_screen_t screen;
+    cyd_screen_t current;
+    cyd_model_snapshot(&current);
     memset(&screen, 0, sizeof(screen));
+    screen.theme = current.theme; // compiled screens keep the human's chosen preset
     copy_str(screen.title, sizeof(screen.title), "cyd4agents");
 
     const char *ip = cyd_wifi_ip_string();
