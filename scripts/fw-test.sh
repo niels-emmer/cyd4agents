@@ -43,6 +43,11 @@ $CC $CFLAGS tests/test_httpd_helpers.c firmware/main/args.c firmware/main/json.c
 echo "--- test_httpd_helpers ---"
 "$OUT/test_httpd_helpers" || status=1
 
+# RGB LED mapping, heap-guard thresholds and WiFi backoff (pure status.h / wifi.h helpers).
+$CC $CFLAGS tests/test_status_wifi.c -o "$OUT/test_status_wifi"
+echo "--- test_status_wifi ---"
+"$OUT/test_status_wifi" || status=1
+
 if [ "$status" -ne 0 ]; then
   echo "HOST TESTS FAILED" >&2
 fi

@@ -20,19 +20,45 @@ static const char *TAG = "wifi";
 
 static volatile bool s_connected;
 static esp_timer_handle_t s_retry_timer;
-
-static void retry_connect(void *arg) {
-    (void)arg;
-    esp_wifi_connect();
-}
 static uint32_t s_backoff_ms;
 static volatile bool s_started;
+static volatile cyd_wifi_state_t s_state = CYD_WIFI_DISABLED;
+static volatile uint32_t s_retry_count;
+static volatile int s_last_reason;
 static char s_ssid[33];
 static char s_ip[16] = "0.0.0.0";
 static char s_password[65];
 
+static void retry_connect(void *arg) {
+    (void)arg;
+    if (!s_started) {
+        return;
+    }
+    esp_wifi_connect();
+}
+
 bool cyd_wifi_connected(void) {
     return s_connected;
+}
+
+cyd_wifi_state_t cyd_wifi_state(void) {
+    return s_state;
+}
+
+bool cyd_wifi_started(void) {
+    return s_started;
+}
+
+uint32_t cyd_wifi_retry_count(void) {
+    return s_retry_count;
+}
+
+int cyd_wifi_last_disconnect_reason(void) {
+    return s_last_reason;
+}
+
+uint32_t cyd_wifi_backoff_ms(void) {
+    return s_backoff_ms;
 }
 
 const char *cyd_wifi_ip_string(void) {
@@ -61,28 +87,38 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg;
     (void)data;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        s_state = CYD_WIFI_CONNECTING;
         esp_wifi_connect();
         return;
     }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_connected = false;
+        s_state = CYD_WIFI_CONNECTING;
         const wifi_event_sta_disconnected_t *event = (const wifi_event_sta_disconnected_t *)data;
+        s_last_reason = event->reason;
+        s_retry_count++;
         // The reason code is the whole diagnosis: 15 = 4-way handshake timeout (wrong password),
         // 201 = no AP with that SSID (5 GHz-only APs look identical), 205 = AP refuses us.
-        ESP_LOGW(TAG, "disconnect reason=%d ssid=\"%s\"", event->reason, s_ssid);
+        ESP_LOGW(TAG, "disconnect reason=%d ssid=\"%s\" retry=%u", event->reason, s_ssid,
+                 (unsigned)s_retry_count);
         // Back off: retrying every 2 s makes many APs treat us as an attack and reject auth again,
         // which is indistinguishable from a wrong password. Cap at 30 s, and schedule rather than
         // vTaskDelay here — this runs on the system event task, where a 30 s sleep stalls every
-        // other event including the IP assignment we need next.
-        s_backoff_ms = s_backoff_ms == 0 ? 2000 : (s_backoff_ms * 2 > 30000 ? 30000 : s_backoff_ms * 2);
+        // other event including the IP assignment we need next. The timer callback only calls
+        // esp_wifi_connect(), so the system event task is never blocked.
+        s_backoff_ms = cyd_wifi_next_backoff_ms(s_backoff_ms);
         esp_timer_stop(s_retry_timer);
         esp_timer_start_once(s_retry_timer, (uint64_t)s_backoff_ms * 1000);
+        ESP_LOGW(TAG, "reconnect in %u ms", (unsigned)s_backoff_ms);
         return;
     }
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *event = (const ip_event_got_ip_t *)data;
         s_connected = true;
+        s_state = CYD_WIFI_CONNECTED;
         s_backoff_ms = 0;
+        s_retry_count = 0;
+        s_last_reason = 0;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&event->ip_info.ip));
         ESP_LOGI(TAG, "joined \"%s\" ip=" IPSTR " http://" IPSTR "/mcp", s_ssid,
                  IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.ip));
@@ -154,6 +190,7 @@ esp_err_t cyd_wifi_start(void) {
     apply_config();
     ESP_ERROR_CHECK(esp_wifi_start());
     s_started = true;
+    s_state = CYD_WIFI_CONNECTING;
     ESP_LOGI(TAG, "station started for \"%s\" (%u chars of password)", s_ssid,
              (unsigned)strlen(s_password));
     return ESP_OK;
