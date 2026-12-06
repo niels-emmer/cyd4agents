@@ -2,7 +2,8 @@
 
 Scope: the v1 device as a network service. Design-time model; the point-in-time review counterpart is
 [`../DEBUGGING.md`](../DEBUGGING.md) plus the audit in [`../AUDIT.md`](../AUDIT.md). **Status:
-implemented v1** (the deployment's HA is unconfigured, which only removes capability from the model).
+implemented v1** (Home Assistant is configured on the accepted reference unit; the design is unchanged
+by that, it only exercises the HA path).
 
 The product has no host daemon and no cloud component. The only runtime system is the ESP32, the
 agent that talks to it, and Home Assistant.
@@ -57,7 +58,7 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | 10 | DoS | An oversized/malformed JSON body exhausts memory | 4 KB body cap, 3 KB screen cap, in-place parse; one checked bounded transport buffer (D13) freed on every path; reject whole, never partial | mitigated |
 | 11 | DoS | A flood of `ask` calls keeps replacing the prompt | One pending prompt (I4); replacement is bounded and evented; no queue | mitigated |
 | 12 | EoP | A compromised agent calls `ha_call` to unlock a door or change a thermostat | The device proxies only what the request names; the **HA token's scope** is the real boundary. Scope the token narrowly and do not give the panel `lock`/`alarm` domains | mitigated by deployment |
-| 13 | EoP | Path traversal or injection through a row id, entity, service or label | Screen ids validated by slug regex; labels/data never interpolate into a request. `ha_call` `domain`/`service` use `[a-z0-9_]+` and `entity_id` `[a-z0-9_.]+` before the URL/body; host-tested | mitigated |
+| 13 | EoP | Path traversal or injection through a row id, entity, service, label or an HA scene query | Screen ids validated by slug regex; labels/data never interpolate into a request. `ha_call` `domain`/`service` use `[a-z0-9_]+` and `entity_id` `[a-z0-9_.]+` before the URL/body. `ha_scenes` uses one **fixed compile-time** template body with no caller input, so there is no template-injection surface; host-tested | mitigated |
 | 14 | EoP | An attacker on the LAN uses the device as a proxy to reach HA services it should not | Same as #12: the token's HA authorization is the limit; there is no device-side privilege escalation | accepted (residual) |
 | 15 | EoP | Physical USB access reflashes the device or rewrites credentials | None — USB is root by design; no secure boot, no flash encryption | accepted (B4) |
 | 16 | DoS | HA is slow/down and the poller blocks the renderer | HA on its own task, bounded timeouts, rows render `—`, retries back off (I11) | mitigated |
@@ -94,6 +95,8 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
    `ha_config_set` is write-only; `check:secrets` runs in CI.
 5. Blocking waits must not wedge the server (I10). `ask`, `wait_for_answer` and `/api/events/wait` use
    `httpd_req_async_handler_begin()` and a short-lived task, so the HTTP worker is released.
+6. `ha_scenes` uses **one fixed** template body with no caller input, a 4 KB capture and a 48-scene
+   cap (I11/D15); a caller-supplied template, or polling the template endpoint, is a defect.
 
 ## Open questions
 

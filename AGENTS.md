@@ -12,13 +12,15 @@ Here the screen model, the prompt, the event ring, the HA poller and the HTTP su
 ESP32. That inversion is the product, and it is affordable because deleting the host-facing
 WebSocket protocol frees about 27 KB of DRAM for the server.
 
-**Status: v2 integration — implemented and hardware-accepted.** Five worker branches were merged into
-`main` (two-slot store, HA validation/attrs/config, hidden title bar, HTTP fixes, simulator) and the
-integration adds the HA-config surface, self-describing `tools/list` (18 tools), `help`, public
-discovery and async `/api/events/wait`. **Home Assistant is unconfigured** on the accepted unit and
-the **event ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume
-a route/tool is implemented merely because it is documented — check `firmware/main/` and the live
-`/health`.
+**Status: v3 integration — implemented and hardware-accepted.** The v2 integration merged five worker
+branches (two-slot store, HA validation/attrs/config, hidden title bar, HTTP fixes, simulator) and
+added the HA-config surface, self-describing `tools/list` (18 tools), `help`, public discovery and
+async `/api/events/wait`. The v3 integration merged three more: `ha_scenes` now lists every HA scene
+through one fixed `/api/template` (D15), the LED is state-driven with WiFi recovery and a heap guard
+that refuses heavy work with a structured `503`, and M10 adds the slate/paper/contrast theme presets
+and a polished UI. **Home Assistant is configured** on the accepted reference unit, and the **event
+ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
+is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 
 ## Documentation split
 
@@ -55,7 +57,7 @@ screen on boot **before the network starts**, so it is a working dashboard with 
 | Any change to rendering, state, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I14, each with the mechanism that keeps it true |
 | Touching the HTTP/MCP contract, tool shapes, screen JSON, limits | [`docs/MCP-API.md`](docs/MCP-API.md) — the full wire contract |
 | Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
-| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D14 with rejected alternatives |
+| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D15 with rejected alternatives |
 | Setting up a machine, building, flashing, provisioning, testing over LAN | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 | Starting or ending any work session (docs + security audit ritual) | [`docs/PROCESS.md`](docs/PROCESS.md) |
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |
@@ -143,8 +145,15 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
   are last-writer-wins. Multi-agent sessions are deferred (D06).
 - **Blocking waits never stall the server.** `ask`, `wait_for_answer` and `/api/events/wait` use
   `httpd_req_async_handler_begin()` and a short-lived task (I10); the worker returns before the wait.
-- **HA reads are per-entity.** `GET /api/states/<entity>` only — never the full `/api/states` dump,
-  which does not fit the 2 KB response buffer (I11). `ha_call` components are charset-validated.
+- **HA reads are per-entity; scene listing is the one on-demand exception.** Bound rows poll
+  `GET /api/states/<entity>` only — never the full `/api/states` dump, which does not fit the 2 KB
+  response buffer (I11). `ha_scenes` is the sole exception: one fixed, caller-input-free
+  `POST /api/template` on demand, 4 KB capture, ≤48 scenes (D15), never on a timer. `ha_call`
+  components are charset-validated.
+- **Heavy work is gated by the heap guard, and the LED follows device state.** `screen_set`,
+  `row_update`, the HA tools and `/debug/screen.ppm` go through `cyd_heap_guard_admit()` and fail with
+  `503 "insufficient memory (heap guard)"` instead of gambling on an allocation; reads are never gated.
+  The LED is computed from WiFi/HA/prompt/agent state on a timer (no polling thread).
 - **Tool names, row types, limits and partition sizes are one contract.** Change
   [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
   count (18) is one macro shared by `tools/list` and discovery.

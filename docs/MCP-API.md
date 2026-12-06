@@ -111,7 +111,7 @@ Names, argument shapes and result shapes are exactly these. There are 18; `tools
 
 | Group | Tool | Arguments | Result |
 |---|---|---|---|
-| Screen | `screen_get` | — | `{rev,title,rows[]}` |
+| Screen | `screen_get` | — | `{rev,title,theme,rows[]}` |
 | | `screen_set` | `{screen}` | `{rev}` |
 | | `row_update` | `{id,value?,on?,tone?,label?}` | `{rev}` |
 | Attention | `alert` | `{agent?,title,body?,tone,sticky?,timeoutMs?}` | `{id}` |
@@ -137,14 +137,19 @@ Names, argument shapes and result shapes are exactly these. There are 18; `tools
 No arguments. Returns the current model.
 
 ```json
-{"rev":7,"title":"Home","rows":[{"id":"living","type":"status","label":"Living","value":"21.5","unit":"°C","tone":"ok"}]}
+{"rev":7,"title":"Home","theme":"slate","rows":[{"id":"living","type":"status","label":"Living","value":"21.5","unit":"°C","tone":"ok"}]}
 ```
 
 #### `screen_set`
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `screen` | object | yes | `{title?, rows[]}`; see [Screen document](#screen-document) |
+| `screen` | object | yes | `{title?, theme?, rows[]}`; see [Screen document](#screen-document) |
+
+`theme` (inside the screen document) is the visual preset — `slate` (default, dark), `paper` (light)
+or `contrast` (black, larger type). It is applied by `screen_set` and persisted with the screen;
+`screen_get` returns it. It selects a preset only: an agent still cannot supply colours or
+coordinates (I2).
 
 Returns `{"rev":N}` where `N` is the new monotonic revision. Replaces the whole screen and rebuilds
 the rows. The device owns `rev` (see the resolved contract questions).
@@ -310,8 +315,12 @@ transport failure is a tool error (`"home assistant call failed"`, HTTP `500`); 
 
 #### `ha_scenes`
 
-No arguments. Returns `[{"entity":"scene.good_night","name":"Good night"}]`, derived from the
-`ha_scene` action rows in the current screen (no HA call).
+No arguments. Returns every Home Assistant scene as
+`[{"entity":"scene.good_night","name":"Good night"}]`. The list is read on demand through one
+**fixed** server-side `POST /api/template` (no caller input, a 4 KB capture, at most 48 scenes), so an
+agent can discover scenes without guessing entity ids; it never fetches the full `/api/states` dump
+(I11, [D15](decisions/D15-ha-scenes-fixed-template.md)). A transport failure, non-2xx or malformed
+body is `503`; an empty `200` body is a valid empty list. Unconfigured HA is `503`.
 
 #### `ha_config_get`
 
@@ -439,12 +448,13 @@ Unknown paths are gated: unauthenticated → `401`, authenticated → `404`. `GE
 
 ## Screen document
 
-A screen is a title (optional) and up to **8 rows**. It carries values and bindings; it never carries
-pixels, colours, coordinates or images (I2).
+A screen is a title (optional), a `theme` preset (optional, default `slate`) and up to **8 rows**. It
+carries values and bindings; it never carries pixels, colours, coordinates or images (I2).
 
 ```json
 {
   "title": "Home",
+  "theme": "slate",
   "rows": [
     {"id":"living","type":"status","label":"Living","value":"21.5","unit":"°C","tone":"ok"},
     {"id":"klight","type":"toggle","label":"Kitchen light","on":true,"entity":"light.kitchen"},
@@ -495,6 +505,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 |---|---|---|
 | Rows per screen | 8 | parser |
 | `title` | ≤ 32 chars | parser |
+| `theme` | `slate` \| `paper` \| `contrast` (default `slate`) | parser |
 | `label` | ≤ 24 chars | parser |
 | `value` | ≤ 24 chars | parser |
 | `unit` | ≤ 9 chars | parser |
@@ -516,6 +527,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Question / agent / presence detail | ≤ 128 / ≤ 24 / ≤ 40 | args |
 | Option label / option count | ≤ 24 / 1–4 | `parse_options` |
 | HA config `url` / `token` | ≤ 96 / ≤ 256 | `ha.c` |
+| `ha_scenes` result | ≤ 48 scenes, 4 KB capture | `ha.c` |
 
 Anything over a limit is rejected with `400` and a message naming the field or the byte count. A
 partial screen is never applied.
@@ -534,6 +546,8 @@ partial screen is never applied.
 | `405` | empty body + `Allow: POST` | `GET /mcp` |
 | `500` | `{"error":"home assistant call failed"}` | HA service call failed |
 | `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
+| `503` | `{"error":"home assistant unreachable or returned an invalid response"}` | `ha_states`/`ha_scenes` when configured HA cannot be read |
+| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `row_update`, `ha_*`) or `/debug/screen.ppm` when free heap/largest block is below the guard floor |
 
 The error body is a single `error` string; the firmware does not emit a separate `detail` field on
 REST. `/health` always answers `200` when the HTTP server is up, even if WiFi is down or HA is
@@ -698,5 +712,7 @@ the target as already true.
 |---|---|---|
 | Request/response buffers | one static buffer | bounded, checked per-request allocation (4 KB body, 16 KB response), accepted by [D13](decisions/D13-bounded-transient-allocations.md) |
 | HA attributes | full `attrs` object | fixed subset of five keys so the 2 KB HA buffer holds it; `status.attr` reserved |
+| HA scene list | derived from bound screen rows | all scenes via one fixed, caller-input-free `/api/template` on demand (4 KB capture, ≤48), amending I11 by [D15](decisions/D15-ha-scenes-fixed-template.md) |
+| Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
 | Event history | durable | RAM-only ring, lost on reboot |
 | Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md) |

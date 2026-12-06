@@ -9,6 +9,7 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 | # | Date | Decision |
 |---|---|---|
+| [D15](decisions/D15-ha-scenes-fixed-template.md) | 2026-12-06 | `ha_scenes` lists all scenes via one fixed `/api/template` request (amends I11 for on-demand listing) |
 | [D14](decisions/D14-intentional-public-routes.md) | 2026-12-06 | Three intentional public routes: `/health`, `/` landing and `/.well-known/mcp.json` discovery |
 | [D13](decisions/D13-bounded-transient-allocations.md) | 2026-12-06 | Accept bounded, checked per-request allocations in the HTTP/MCP transport (amends I3) |
 | [D12](decisions/D12-no-free-text-input-in-v1.md) | 2026-12-06 | No free-text input in v1: options, steppers and toggles only |

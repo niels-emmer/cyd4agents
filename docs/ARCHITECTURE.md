@@ -66,12 +66,12 @@ the last screen before the network even starts.
 | `main/include/board.h` | Pin definitions, panel geometry, buffer bounds. One place for every hardware constant. |
 | `main/display/` | HSPI bus, ILI9341 init with the CYD/Adafruit power/VCOM/gamma table, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB, **10 KB LVGL task stack**. |
 | `main/touch/` | XPT2046 on the separate VSPI bus, compile-time raw ranges (per-board; never copy another board's), debounce, panel-relative coordinates, no X mirror. |
-| `main/ui/` | `ui.c` screen lifecycle and the five row renderers, `ask` modal, alert banner, status strip, an opt-in title bar (off by default), and status-line updates; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
-| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
+| `main/ui/` | `ui.c` screen lifecycle and the five row renderers, `ask` modal, alert banner, status strip, an opt-in title bar (off by default), and status-line updates; `theme.h` the three preset token sets (slate default, paper, contrast) with per-preset colours, spacing, fonts and touch targets; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
+| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching, plus the `theme` enum and name/parse helpers; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
-| `main/net/` | `wifi.c` NVS credentials and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 18 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config and the per-entity poller; `provision.c` serial NVS lines and the device token. |
+| `main/net/` | `wifi.c` NVS credentials, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 18 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines and the device token. |
 | `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). |
-| `main/status/` | `status.c` RGB status LED (active-low) and the persisted backlight percent (NVS, restored after display init). |
+| `main/status/` | `status.c` state-driven RGB status LED (active-low, refreshed by a timer from WiFi/HA/prompt/agent state, no polling task), the persisted backlight percent (NVS, restored after display init), and the heap guard (`cyd_heap_guard_admit`/`error`, the freeze thresholds). |
 | `json.c`, `args.c` | The bounded JSON cursor and top-level argument lookups shared by the model, MCP and REST paths. |
 | `partitions.csv` | `factory` app **2.0 MB** + `storage` SPIFFS **~1.94 MB** (0x1F0000), no OTA (D11). |
 
@@ -80,7 +80,8 @@ There is no `proto/` directory: the host wire protocol was deleted, not ported. 
 
 ## Data flow: "an agent sets a screen"
 
-1. The agent sends `tools/call` `screen_set` (or `POST /api/screen`) with `{title, rows[]}`.
+1. The agent sends `tools/call` `screen_set` (or `POST /api/screen`) with `{title, theme?, rows[]}`.
+   `theme` selects one of the three presets (slate default, paper, contrast).
 2. The bearer gate accepts it; `mcp.c`/`httpd.c` hands the body to `model_json.c`.
 3. The parser walks the body **in place** with a bounded cursor: ≤ 4 KB body, ≤ 3 KB screen, ≤ 8 rows,
    field lengths enforced, unknown fields rejected with a `400` naming the field (I3).
@@ -127,6 +128,10 @@ The prompt has a 5-minute lifetime after which it auto-cancels and the panel ret
    is automatic and visible in `device_status.ha`.
 6. The endpoint can be reconfigured at runtime (`ha_config_get`/`ha_config_set` or
    `GET`/`POST /api/ha/config`); the token is write-only and the poller starts if it was idle.
+7. `ha_scenes` is separate from the poller: on demand it sends **one fixed** `POST /api/template`
+   (no caller input) and parses `entity_id|name` lines out of a 4 KB capture, returning at most 48
+   scenes or a structured `503` (I11 as amended by [D15](decisions/D15-ha-scenes-fixed-template.md)).
+   It is never scheduled and never fetches the dump.
 
 ## Resource budget (the real constraint)
 
@@ -150,6 +155,7 @@ host protocol was, because there is no PSRAM to borrow from.
 | HTTP request body buffer (≤ 4 KB, transient per request) | 4 KB heap, freed |
 | JSON-RPC / REST response buffer (16 KB, transient per request) | 16 KB heap, freed ([D13](decisions/D13-bounded-transient-allocations.md)) |
 | HA response buffer (2 KB, reused per request) | 2 KB static |
+| HA scene capture (one fixed template, on demand) | 4 KB static ([D15](decisions/D15-ha-scenes-fixed-template.md)) |
 | Screen model (`cyd_screen_t`, 8 rows) | ~2 KB static |
 | Event ring (16) + prompt + alerts | ~2 KB static |
 | Parsed JSON scratch (in-place, no extra allocation) | 0 |

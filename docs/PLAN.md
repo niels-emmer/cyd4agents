@@ -7,14 +7,16 @@ Milestone order for v1. Design lives in [`ARCHITECTURE.md`](ARCHITECTURE.md), ru
 Every milestone ends on a check an agent can run itself. A milestone is not done because the code
 compiles; it is done when its check passes on the real device where the check requires one.
 
-**Repository state (v2 integration):** firmware + docs + host tests + simulator exist and the
-firmware is accepted on hardware (board live at `http://192.168.101.220`, `/health` returns live
-heap). Five finished worker branches were merged into `main`: the two-slot store (F4/F9), HA
-validation/attrs/config (F1/F10), the optional hidden title bar, the HTTP fixes (F3/F5/F6/F7), and
-the simulator (F8). The integration adds the HA-config surface, self-describing `tools/list`,
-the `help` tool, public discovery, and the async `events/wait` handler. **18 tools** are advertised.
-The one remaining hardware-dependent gap is **Home Assistant unconfigured** on the accepted unit
-(G11); everything else is either delivered or recorded as an accepted/deferred deviation.
+**Repository state (v3 integration):** firmware + docs + host tests + simulator exist and the
+firmware is accepted on hardware (board live on the LAN, `/health` returns live heap; HA configured
+at `http://192.168.101.252:8123`). The v2 integration merged five worker branches
+(the two-slot store, HA validation/attrs/config, the optional hidden title bar, the HTTP fixes, and
+the simulator). The v3 integration merged three more: `ha_scenes` lists all HA scenes via one fixed
+template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 theme presets and
+polished UI. The earlier integration added the HA-config surface, self-describing `tools/list`, the
+`help` tool, public discovery and the async `events/wait` handler. **18 tools** are advertised. The
+remaining deviations are the RAM-only event ring and the em-dash placeholder; everything else is
+delivered or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -109,8 +111,8 @@ the same stack, overflowed, and corrupted the scheduler (F14, `LoadProhibited`).
 HA I/O to a dedicated 8 KB `ha_http` task, capturing the response body via `HTTP_EVENT_ON_DATA`
 (`esp_http_client_perform()` discards it), treating `null` HA attributes as absent, and returning a
 structured `503` for every failure. Verified on hardware: `ha_states` returns the sensor value,
-`ha_call` toggles `light.desk_light` off→on→off, `ha_scenes` responds, and the device does not
-reboot.
+`ha_call` toggles `light.desk_light` off→on→off, `ha_scenes` lists every scene through one fixed
+`/api/template` (D15), and the device does not reboot.
 
 ## M6 — hardware polish, persistence, docs
 
@@ -121,7 +123,9 @@ brought up to date against the built behaviour; secret check green.
 **Done when:** the full acceptance matrix passes on device and CI is green.
 
 **Status: delivered except the HA-dependent rows.** Brightness is **persisted in NVS** and restored
-at boot (F7); RGB status, WiFi backoff, offline render and the two `/debug` endpoints exist; the
+at boot (F7); the **state-driven RGB LED** (green idle / amber prompt / red error / blue agent call)
+refreshes on a timer from live state, WiFi reconnects with exponential backoff, the **heap guard**
+refuses heavy work with a structured `503`, offline render and the two `/debug` endpoints exist; the
 **simulator runs in CI** (`sim:check`, F8); docs are reconciled; the secret scan and docs check are
 green.
 
@@ -163,12 +167,18 @@ and the section matches `tools/list` (18 tools).
 
 ## M10 — Interface polish (LVGL 9.6)
 
-**TODO (planned, not implemented):** design system (spacing, typography from the baked Montserrat
-fonts, tone colours), pressed/toggle/stepper animations, modal + banner motion, status strip, theme
-presets, and icons via LVGL's built-in symbol font (no bitmaps). **Slate is the default theme; Paper
-is a runtime preset; adopt Contrast's type scale and touch targets within Slate (larger values,
-≥ 32 px rows, ≥ 40 px in contrast); all three (slate / paper / contrast) are runtime-selectable theme
-presets.** Constraints: 320×240, no PSRAM, partial draw buffers only, ~79 KB heap.
+**Delivered.** A design system (spacing, typography from the baked 14/20/28 px Montserrat fonts, tone
+colours that drive a status dot and value text), symbol-font icons (no bitmaps) and motion for the
+pressed/toggle/stepper states, modal and banner. **Slate is the default theme; Paper is a light
+runtime preset; Contrast adopts a black, larger-type scale (28 px values, 44 px rows) — all three
+(`slate` / `paper` / `contrast`) are runtime-selectable `theme` presets.** Scroll supports 6–8 rows
+inside the row container while keeping 36 px targets. Constraints held: 320×240, no PSRAM, partial
+draw buffers only, ~79 KB heap. The screen document carries `theme`, applied by `screen_set` and
+persisted with the screen; see [`MCP-API.md`](MCP-API.md#screen-document).
+
+**Known gaps:** the offline/unknown placeholder renders an ASCII `-` rather than an em dash `—`
+because the baked fonts lack that glyph (adding it costs flash); the heap must stay within budget, so
+shadows are kept small and only the modal/paper cards use one.
 
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
@@ -191,14 +201,18 @@ presets.** Constraints: 320×240, no PSRAM, partial draw buffers only, ~79 KB he
 | 15 | `/.well-known/mcp.json` returns 18 tools; `GET /` describes the device | device |
 | 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
 | 17 | Brightness survives a reboot | device + human |
+| 18 | `ha_scenes` lists real HA scenes; device does not reboot | device + HA |
+| 19 | `screen_set` with slate/paper/contrast renders; `/debug/screen.ppm` differs per preset; no reboot | device |
 
 Run with HA configured on the accepted unit (2026-12-06): **9** (`ha_states` returned
 `sensor.niels_phone_battery_level` = `66`/`67`), **10** (`ha_call` toggled `light.desk_light`
 off→on→off and the light was restored), **16** (`ha_config_get` reported `configured:true,
-hasToken:true`, no token) pass. **11**: the failure path (refused, timeout, non-2xx, empty/malformed
-body, `null` attributes) is covered by host tests and returns a structured `503` with no reboot; the
-panel `—`/recovery rendering was not re-checked visually. The first hardware call also surfaced and
-fixed **F14** (a stack overflow), recorded in [`AUDIT.md`](AUDIT.md).
+hasToken:true`, no token) and, in the v3 integration, **18** (`ha_scenes` returned a non-empty list
+of real scenes) and **19** (slate/paper/contrast rendered and the PPM bytes differed, no reboot) pass.
+**11**: the failure path (refused, timeout, non-2xx, empty/malformed body, `null` attributes) is
+covered by host tests and returns a structured `503` with no reboot; the panel `—`/recovery rendering
+was not re-checked visually. The first hardware call also surfaced and fixed **F14** (a stack
+overflow), recorded in [`AUDIT.md`](AUDIT.md).
 
 ## Known gaps and their resolution
 
@@ -218,6 +232,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G9 | Event ring is RAM-only | **deferred** — documented (D05) |
 | G10 | HA `attrs` unused / no any-entity read | **met** — fixed attribute subset + direct entity read (F10) |
 | G11 | HA unconfigured on the accepted unit | **met** — configured and exercised on the accepted unit; the F14 crash found on the first call is fixed and re-verified |
+| G12 | Offline/unknown value shows `-`, not an em dash `—` | **accepted deviation** — the baked Montserrat fonts lack the em dash; widening the font range costs flash (M10 known gap) |
 
 ## Risks
 
@@ -230,7 +245,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **A 16 KB response cannot be allocated** | The buffer is one checked allocation; failure is `500`/`-32603`, never a truncated listing; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
 | **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,406,656 bytes / 0x1576c0, 33 % free). |
-| **HA payload size** | Per-entity `/api/states/<entity>` only; fixed 2 KB buffer; never the full dump. |
+| **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |
 | **Resistive touch accuracy drifts per board** | NVS calibration; log `down raw=… -> (x,y)`; never copy another board's ranges. |

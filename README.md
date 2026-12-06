@@ -2,17 +2,18 @@
 
 > A self-contained **agent display and touch surface** on a CYD (ESP32-2432S028R) that serves its own MCP endpoint — an agent pushes a screen, a human taps an answer, and the same board controls Home Assistant. No host process, no daemon, no server at runtime.
 
-**Status: v2 integration — firmware accepted on hardware, 18 MCP tools.** Five finished branches
-(two-slot store, HA validation/attributes/config, hidden title bar, HTTP fixes, simulator) were merged
-into `main`; the integration adds the HA-config surface, self-describing `tools/list`, the `help`
-tool, public discovery, and async `/api/events/wait`. The firmware builds (1,407,280 bytes, 33 % of
-the 2.0 MB app partition free), flashes, joins WiFi, serves MCP + REST, renders screens, answers
-`ask`, runs alerts/events, restores the screen from a two-slot cache and passes the host tests and
-simulator.
+**Status: v3 integration — firmware accepted on hardware, 18 MCP tools, M10 interface polish.**
+Three finished branches (all-HA-scenes, state-driven LED / WiFi recovery / heap guard, and the M10
+theme presets and polished UI) were merged on top of the v2 integration. `ha_scenes` now lists every
+Home Assistant scene; the LED follows device state; heavy operations refuse gracefully under a heap
+guard; and the panel has three runtime theme presets (`slate` default, `paper`, `contrast`). The
+firmware builds, flashes, joins WiFi, serves MCP + REST, renders screens and themes, answers `ask`,
+runs alerts/events, restores the screen from a two-slot cache, and passes the host tests and
+simulator. Image size and the ten-point audit are recorded in [`docs/AUDIT.md`](docs/AUDIT.md).
 
-Known gaps, stated honestly: **Home Assistant is implemented but unconfigured** on the accepted unit
-(no `CYDHA` line or `ha_config_set` call has been made), and the **event ring is RAM-only** by design.
-The one open hardware check is a real HA light/scene change (M5).
+Known gaps, stated honestly: the **event ring is RAM-only** by design, and the panel renders an ASCII
+`-` (not an em dash) for an offline/unknown value because the baked fonts lack the em dash. Home
+Assistant is configured on the accepted reference unit and the M5 checks have been exercised there.
 
 ## Documentation
 
@@ -48,17 +49,22 @@ persists it across reboots, and renders a live Home Assistant panel even when no
 - **Public discovery.** `GET /.well-known/mcp.json` names the MCP endpoint, protocol, auth and tool
   count before a client has a token; `GET /` is a small landing page for a human. These three public
   routes (`/health`, `/`, discovery) are deliberate ([D14](docs/decisions/D14-intentional-public-routes.md)).
-- **Declarative screens, not pixels.** A screen is a title plus up to 8 typed rows (`status`,
-  `action`, `toggle`, `stepper`, `divider`). `row_update` patches one value in place with no
-  flicker; `screen_set` replaces the screen and bumps a monotonic revision. The title bar is an
-  opt-in compile-time option (`CYD_UI_TITLE_BAR` in `firmware/main/include/ui.h`, off by default).
+- **Declarative screens, not pixels.** A screen is a title, an optional `theme` and up to 8 typed
+  rows (`status`, `action`, `toggle`, `stepper`, `divider`). `row_update` patches one value in place
+  with no flicker; `screen_set` replaces the screen and bumps a monotonic revision. The title bar is
+  an opt-in compile-time option (`CYD_UI_TITLE_BAR` in `firmware/main/include/ui.h`, off by default).
+- **A polished, themeable panel.** Three runtime presets select at `screen_set` time: **slate**
+  (default, dark), **paper** (light) and **contrast** (black, larger type and 44 px targets). Rows use
+  LVGL's built-in symbol glyphs (no bitmaps), a status strip shows WiFi/HA/alert/presence, and the
+  ask modal and alert banner animate. `theme` is a preset name, never a colour.
 - **A human answer inside the tool call.** `ask` shows a modal with options and blocks (async, ≤ 25 s
   per call) until the human taps. `wait_for_answer` continues a pending prompt. `alert` is a banner
   that demands attention. Every tap also lands in a 16-entry `events_get` ring.
 - **Home Assistant on the LAN.** Bound rows poll `GET /api/states/<entity>` every 5 s; taps call
   `POST /api/services/<domain>/<service>`. `ha_states` returns a fixed attribute subset and can read
-  any entity directly; `ha_config_get`/`ha_config_set` configure the endpoint at runtime while the
-  token stays **write-only**. The HA long-lived token lives in NVS.
+  any entity directly; `ha_scenes` lists **every** scene on demand through one fixed, caller-input-free
+  template; `ha_config_get`/`ha_config_set` configure the endpoint at runtime while the token stays
+  **write-only**. The HA long-lived token lives in NVS.
 - **It works with nothing attached.** The cached screen is restored from a two-slot SPIFFS store and
   rendered before the network starts. No agent, no WiFi, no host: the panel is still a dashboard.
 - **No PSRAM, no problem — by design.** Partial draw buffers only (≤ 15 KB), fixed-array model,
@@ -254,8 +260,8 @@ is `-32601`.
 
 | Group | Tool | Arguments | Result |
 |---|---|---|---|
-| Screen | `screen_get` | — | `{rev,title,rows[]}` |
-| | `screen_set` | `{screen:{title?,rows[]}}` | `{rev}` |
+| Screen | `screen_get` | — | `{rev,title,theme,rows[]}` |
+| | `screen_set` | `{screen:{title?,theme?,rows[]}}` | `{rev}` |
 | | `row_update` | `{id,value?,on?,tone?,label?}` | `{rev}` |
 | Attention | `alert` | `{agent?,title,body?,tone?,sticky?,timeoutMs?}` | `{id}` |
 | | `dismiss` | `{id}` | `{ok}` |
@@ -279,9 +285,10 @@ object (`-32700`, `-32600`, `-32601`, `-32602`, `-32603`).
 
 ### Tool details
 
-- **`screen_get`** — no arguments. Returns the current document plus `rev`.
+- **`screen_get`** — no arguments. Returns the current document plus `rev` and `theme`.
 - **`screen_set`** — `{screen}` replaces the whole screen. Up to 8 rows; id slug
-  `[a-z0-9][a-z0-9-]{0,31}`, unique; title ≤ 32, label/value ≤ 24. Returns `{rev}`. See
+  `[a-z0-9][a-z0-9-]{0,31}`, unique; `title` ≤ 32, `label`/`value` ≤ 24. `theme` is `slate`
+  (default), `paper` or `contrast`, applied and persisted with the screen. Returns `{rev}`. See
   [Screen document](#screen-document).
 - **`row_update`** — patches `value` (string or number), `on` (bool), `tone`
   (`ok|warn|err|muted`) and/or `label` in place. Cannot change type/entity/range/action. Returns
@@ -305,7 +312,8 @@ object (`-32700`, `-32600`, `-32601`, `-32602`, `-32603`).
   `unit_of_measurement`, `current_temperature`, `brightness`, `temperature`. `503` if unconfigured.
 - **`ha_call`** — `{domain,service,entity_id?,data?}`; `domain`/`service` match `[a-z0-9_]+`,
   `entity_id` `[a-z0-9_.]+`. `{ok}`; `500` on transport failure, `503` if unconfigured.
-- **`ha_scenes`** — scenes referenced by the current screen's `ha_scene` action rows.
+- **`ha_scenes`** — lists **all** Home Assistant scenes as `[{entity,name}]`, read on demand through
+  one fixed, caller-input-free template (≤ 48 scenes); `503` if HA is unconfigured or unreachable.
 - **`ha_config_get`** — `{url,configured,hasToken}`; never the token.
 - **`ha_config_set`** — `{url?,token?}`; plain `http://` only; writes the same NVS keys as `CYDHA`;
   returns the get shape; `400` with a reason on invalid input. Changing `url` while a token is stored
@@ -462,12 +470,13 @@ up to 25 s. Clients that need SSE cannot use the device directly (`GET /mcp` is 
 
 ### Screen document
 
-A screen is a title (optional) and up to **8 rows**. It carries values and bindings; it never carries
-pixels, colours, coordinates or images.
+A screen is a title (optional), a `theme` (optional, default `slate`) and up to **8 rows**. It
+carries values and bindings; it never carries pixels, colours, coordinates or images.
 
 ```json
 {
   "title": "Home",
+  "theme": "slate",
   "rows": [
     {"id":"living","type":"status","label":"Living","value":"21.5","unit":"°C","tone":"ok"},
     {"id":"klight","type":"toggle","label":"Kitchen light","on":true,"entity":"light.kitchen"},
@@ -496,7 +505,8 @@ Action kinds:
 | Event only | `{"kind":"event","event":"reply","data":"yes"}` | Emits into the ring |
 | Nothing | `{"kind":"none"}` | Visual affordance only |
 
-`tone` is `ok`, `warn`, `err` or `muted`. Limits: 8 rows, title ≤ 32, label/value ≤ 24, unit ≤ 9,
+`tone` is `ok`, `warn`, `err` or `muted`. `theme` is `slate`, `paper` or `contrast`. Limits: 8 rows,
+title ≤ 32, label/value ≤ 24, unit ≤ 9,
 entity ≤ 63, action data ≤ 40, request body ≤ 4096, screen document ≤ 3072. Unknown fields, bad ids
 and over-limit values are rejected whole with `400`; nothing is partially applied.
 
@@ -511,7 +521,7 @@ firmware/
   main/
     app_main.c, app.c, include/board.h                 init order, compiled welcome/ready screens, pins
     display/  touch/                                   ILI9341 + XPT2046, partial draws, calibration
-    ui/       ui.c capture.c                           LVGL rows/modal/banner/strip + PPM capture hook
+    ui/       ui.c theme.h capture.c                     LVGL rows/modal/banner/strip, theme presets, PPM capture hook
     model/    model.c model_json.c                      cyd_screen_t, bounded in-place JSON
     events/   events.c                                  ring[16], one pending prompt, alerts, presence
     net/      wifi.c httpd.c httpd_helpers.h mcp.c ha.c provision.c
@@ -545,10 +555,12 @@ package.json                                            npm script aliases only 
 Three layers exist:
 
 1. **Host module tests** (`npm run fw:test`) — bounded JSON parse/write and malformed input, screen
-   model validation and limits, event-ring overflow/drop counting, MCP argument lookups, the
-   two-slot store, HA parsing/validation and the HTTP helpers. These run without ESP-IDF or a board.
+   model validation and limits (including the `theme` field), event-ring overflow/drop counting, MCP
+   argument lookups, the two-slot store, HA parsing/validation and the scene-line parser, the HTTP
+   helpers, and the pure LED/heap-guard/WiFi-backoff helpers. These run without ESP-IDF or a board.
 2. **Simulator** (`npm run sim:check`) — the firmware's own model/UI rendered on the host with LVGL
-   9.6 and pixel-diffed against committed references. This is the automated visual gate in CI.
+   9.6 and pixel-diffed against committed references (8 fixtures, including slate/paper/contrast).
+   This is the automated visual gate in CI.
 3. **On-device checks** — `/health`, `device_status`, the serial heartbeat (`heap=`, `free_block=`,
    `rev=`), real taps, and the two bearer-gated development endpoints (`GET /debug/screen.ppm`,
    `POST /debug/click`). The panel is the visual authority; the human confirms it. There is no
@@ -559,7 +571,8 @@ optional, clearly-separate ESP-IDF container build job that needs Docker/network
 
 ## Roadmap
 
-Honest state: M0–M9 are essentially delivered; M5's hardware check waits on HA credentials. See
+Honest state: M0–M10 are delivered (M10 as the interface-polish pass); M5's hardware checks have been
+exercised with HA configured on the reference unit. See
 [`docs/PLAN.md`](docs/PLAN.md) for per-milestone status and known gaps.
 
 - **M0–M2** — toolchain, host tests, CI, simulator, `/health` + WiFi provisioning, screen model,
@@ -570,6 +583,9 @@ Honest state: M0–M9 are essentially delivered; M5's hardware check waits on HA
 - **M6–M8** — brightness persistence, RGB status, reconnect/backoff, offline render, dev endpoints,
   simulator in CI, discovery, `help`, integration hardening: **delivered**.
 - **M9** — README Agent API reference (all functions + examples): **done**.
+- **M10** — interface polish: slate/paper/contrast theme presets, symbol icons, status strip, modal
+  and banner motion, 8-row scroll: **delivered**, with the em-dash placeholder documented as an
+  ASCII `-`.
 
 Deferred deliberately: icons (text-only rows in v1), audio, OTA, mDNS, free-text input, multi-agent
 screens, persistent event history, always-on subscriber, a dev CLI. See

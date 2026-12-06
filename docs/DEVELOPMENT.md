@@ -111,7 +111,7 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 
 - bounded JSON parse/write (`json.c`) — escapes, truncation, saturated ints, malformed containers;
 - screen-model validation and limits (`model_json.c`) — 8 rows, title/label/value caps, id slugs,
-  duplicate ids, unknown fields, bytes over 3072, round-trip write;
+  duplicate ids, unknown fields, bytes over 3072, round-trip write, and the `theme` field/presets;
 - event ring (`events.c`) — order, the 16-entry wrap, `dropped` counting, `events_get` JSON and
   `afterSeq` filtering;
 - argument / provision-line lookups (`args.c`) — string/int/bool/number lookups, missing keys,
@@ -119,10 +119,14 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit and
   legacy migration helpers;
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
-  `[a-z0-9_]`/`[a-z0-9_.]` validation and URL/token problems;
+  the fixed scene-line parser (entity/name, cap, truncation), `[a-z0-9_]`/`[a-z0-9_.]` validation and
+  URL/token problems;
 - **MCP dispatcher** (`mcp.c`) — `initialize`, a 18-tool `tools/list` within the 16 KB bound, the
-  self-describing screen/options schemas, `tools/call` wrapping and `-32601`;
+  self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
+  `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
+- **status/LED/heap/WiFi helpers** (`status.h`, `wifi.h`) — the semantic LED mapping, heap-guard
+  thresholds and the WiFi backoff curve;
 - **sim fixtures** (`sim/test_fixtures.c`) — the fixture documents parse into the model.
 
 These are the modules where a bug is invisible on hardware until it corrupts state.
@@ -135,7 +139,8 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 ```
 
 `sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
-`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. A visual
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 8
+fixtures (default, dense, alert, modal, empty and the three themes: slate, paper, contrast). A visual
 change updates the fixtures/references deliberately; a diff is a regression, not noise. The panel
 remains the final visual authority, and `GET /debug/screen.ppm` still shows the real framebuffer.
 

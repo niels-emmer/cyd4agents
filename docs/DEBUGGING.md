@@ -215,6 +215,40 @@ HA poll (5 s → 10 s), drop the HA scenes cache, or move to the ESP32-S3 (PSRAM
 it by making a buffer dynamic or by removing the bearer gate. The heap guard must fail one request
 gracefully (`503`/`-32603`) rather than panic.
 
+## A heavy request returns `503 "insufficient memory (heap guard)"`
+
+*Cause:* the heap guard refused a heavy operation because free heap (`< 24 KB`) or the largest free
+block (`< 18 KB`) fell below its floor. That is the guard working: it turns a would-be allocation panic
+into a structured error. `screen_set`, `row_update`, the HA tools and `/debug/screen.ppm` are gated;
+reads (`/health`, `/api/device`, `screen_get`, `events_get`, `ha_config_get`, `help`) are not.
+
+*What to do:* check `heap`/`freeBlock` in `/api/device` or the heartbeat. A low `freeBlock` with a
+healthy `heap` is fragmentation — often another large response in flight. Reduce the request (fewer
+rows), retry, or reboot if it persists. Do not raise `RESP_MAX` or remove the guard to "fix" it; a
+blanket 503 under genuine pressure is correct. The LED turns red while the level is critical.
+
+## `ha_scenes` returns `503` or a short list
+
+`ha_scenes` lists every scene through one fixed `POST /api/template` (D15). `503 "not configured"`
+means no HA; `503 "unreachable or returned an invalid response"` means the template call failed (HA
+down, non-2xx, timeout). A short list is expected at the 48-scene cap or when HA names are cut off by
+the 4 KB capture — an incomplete line is skipped, never guessed. It is not the polling path: a working
+`sensor` read does not guarantee this endpoint; check HA's `/api/template` reachability.
+
+## The theme did not change
+
+`theme` is applied by `screen_set` and persisted with the screen; it is a preset name
+(`slate`/`paper`/`contrast`), not a colour. `row_update` cannot change it — re-post the screen with the
+theme. Verify with `screen_get` (the `theme` field) and `GET /debug/screen.ppm` per preset. An unknown
+theme is a `400`, not a silent default; a document with no `theme` is `slate`.
+
+## Offline or unknown values show `-` (not an em dash)
+
+The UI renders an ASCII hyphen `-` for an offline bound row or an unknown value. The baked Montserrat
+fonts carry no em dash `—`, and adding a glyph costs flash; this is a documented M10 deviation, not a
+rendering bug. Do not "fix" it by widening the font range without a deliberate size check.
+
+
 ## Home Assistant is unreachable
 
 Check in this order; each has a distinct signature.

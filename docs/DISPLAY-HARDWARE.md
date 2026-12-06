@@ -82,6 +82,19 @@ Diagnosis signature: the event ring contains the tap (`event seq=… row=ok kind
 {"id":"<row>"}` replays a row action from the LVGL task without a human tap, which is how this was
 reproduced and fixed without guesswork.
 
+## Theme presets (M10)
+
+The panel renders one of three runtime presets, chosen by the screen document's `theme` field:
+**slate** (default, dark low-glare), **paper** (light cards, indigo accent) and **contrast** (black,
+larger type, 44 px rows). The preset changes colours, spacing, the baked font size (20 px values in
+slate/paper, 28 px in contrast) and touch targets; it never carries a raw colour or coordinate from an
+agent (I2). `screen_set` applies it and persists it with the screen; `screen_get` returns it.
+
+To confirm all three on the glass, post each preset and capture `GET /debug/screen.ppm` — the bytes
+differ per preset and label/icons match the simulator references. The offline/unknown placeholder is
+an ASCII `-`, not an em dash: the baked Montserrat fonts do not carry that glyph (a documented M10 gap,
+not a renderer bug).
+
 ## Revision semantics
 
 `rev` is a **state** revision, not a write counter. `row_update`/pollers that write the same value do

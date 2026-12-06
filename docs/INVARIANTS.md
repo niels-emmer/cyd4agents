@@ -98,11 +98,15 @@ own the clone and always call `httpd_req_async_handler_complete()`. The async ta
 response, success or error. Concurrent `ask`s no longer consume the worker pool.
 
 **I11 — HA polling uses per-entity reads only.** Every poll is `GET /api/states/<entity_id>`, at most
-8 bound entities, staggered every 5 s. The full `/api/states` dump and template endpoints are never
-called: they do not fit the 2 KB response buffer and stall the poller. An explicit `ha_states
-{entity}` reads one entity directly; it still never fetches the dump.
+8 bound entities, staggered every 5 s. The poller never fetches the full `/api/states` dump or a
+template: they do not fit the 2 KB polling buffer and stall the poller. An explicit `ha_states
+{entity}` reads one entity directly; it still never fetches the dump. `ha_scenes` is the one
+deliberate, on-demand exception: it uses a single **fixed** `POST /api/template` (no caller input, a
+4 KB capture, ≤ 48 scenes) to list every scene, and never runs on a timer
+([D15](decisions/D15-ha-scenes-fixed-template.md)).
 *Kept by:* `net/ha.c` builds `/api/states/<entity>` from the requested entity or a bound row (never
-the dump) and caps the response at 2 KB. `ha_call`'s `domain`/`service` are validated against
+the dump) and caps the response at 2 KB; `ha_scenes` sends one compile-time template body and caps
+its capture at 4 KB. `ha_call`'s `domain`/`service` are validated against
 `[a-z0-9_]+` and `entity_id` against `[a-z0-9_.]+` before they reach a URL or body; host tests cover
 the parsers and validators (`tests/test_ha.c`).
 
