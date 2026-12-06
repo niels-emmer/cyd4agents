@@ -7,9 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 CC=${CC:-clang}
-# -Wno-unused-function: model.c carries one dead static helper (patch_value). It is harmless and
-# reported in docs/AUDIT.md rather than edited just to silence the host build.
-CFLAGS="-std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+CFLAGS="-std=c11 -Wall -Wextra -Werror -Wno-unused-parameter \
   -I firmware/main -I firmware/main/include -I tests -I tests/stubs"
 
 OUT="${TMPDIR:-/tmp}/cyd4agents-host-test.$$"
@@ -25,9 +23,10 @@ $CC $CFLAGS tests/test_model.c firmware/main/json.c firmware/main/model/model_js
 $CC $CFLAGS tests/test_events.c firmware/main/events/events.c \
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/json.c \
   tests/stubs/stubs.c -pthread -o "$OUT/test_events"
+$CC $CFLAGS tests/test_store.c -o "$OUT/test_store"
 
 status=0
-for test in test_json test_args test_model test_events; do
+for test in test_json test_args test_model test_events test_store; do
   echo "--- $test ---"
   "$OUT/$test" || status=1
 done
