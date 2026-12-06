@@ -1,13 +1,54 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
+
+// Coarse WiFi lifecycle, exposed so the status LED and diagnostics can tell "offline on purpose"
+// from "reconnecting". Credentials absent is DISABLED, not an error state.
+typedef enum {
+    CYD_WIFI_DISABLED = 0,   // not started (no stored credentials, or start failed)
+    CYD_WIFI_CONNECTING,     // started, association/IP not up; a backoff retry is pending
+    CYD_WIFI_CONNECTED,      // got an IP
+} cyd_wifi_state_t;
+
+// Exponential reconnect backoff, capped at 30 s. Pure and host-tested
+// (tests/test_status_wifi.c): 0 -> 2 s, then double, never above 30 s. Callers pass the previous
+// value (0 when connected or before the first failure).
+#define CYD_WIFI_BACKOFF_MIN_MS 2000u
+#define CYD_WIFI_BACKOFF_MAX_MS 30000u
+
+static inline uint32_t cyd_wifi_next_backoff_ms(uint32_t current) {
+    if (current < CYD_WIFI_BACKOFF_MIN_MS) {
+        return CYD_WIFI_BACKOFF_MIN_MS;
+    }
+    if (current >= CYD_WIFI_BACKOFF_MAX_MS) {
+        return CYD_WIFI_BACKOFF_MAX_MS;
+    }
+    const uint32_t next = current * 2u;
+    // Guard the multiply overflow and the cap in one place.
+    if (next < current || next > CYD_WIFI_BACKOFF_MAX_MS) {
+        return CYD_WIFI_BACKOFF_MAX_MS;
+    }
+    return next;
+}
 
 // Starts WiFi station mode from credentials in NVS. Returns ESP_ERR_NOT_FOUND when none are stored,
 // which is the normal first-boot state: provisioning happens over the serial line.
 esp_err_t cyd_wifi_start(void);
 bool cyd_wifi_connected(void);
+
+// Current lifecycle state (see cyd_wifi_state_t).
+cyd_wifi_state_t cyd_wifi_state(void);
+// True once the station has been started with stored credentials.
+bool cyd_wifi_started(void);
+// Number of disconnects since the last successful IP; 0 while connected.
+uint32_t cyd_wifi_retry_count(void);
+// The most recent wifi_event_sta_disconnected reason code, or 0 before any disconnect.
+int cyd_wifi_last_disconnect_reason(void);
+// The backoff that will be used for the next retry, in milliseconds (0 while connected).
+uint32_t cyd_wifi_backoff_ms(void);
 
 // Dotted IPv4 address once joined, NULL before. Surfaced in the heartbeat so a host can find the
 // device without catching the boot log.
