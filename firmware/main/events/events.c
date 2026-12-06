@@ -14,6 +14,11 @@ static const char *TAG = "events";
 #define PROMPT_MAX_LIFETIME_MS (5 * 60 * 1000)
 #define PRESENCE_MAX_AGE_MS (60 * 1000)
 
+// After the last waiter gives up (an ask/wait_for_answer times out) the prompt is held for a short
+// grace so a follow-up wait_for_answer can still attach. With no waiter for this long it is
+// dismissed and a "prompt_expired" event is emitted, so a timed-out ask does not leave a modal up.
+#define PROMPT_NO_WAITER_GRACE_MS (10 * 1000)
+
 static SemaphoreHandle_t s_lock;
 static SemaphoreHandle_t s_answer_sem;
 static cyd_events_notify_t s_notify;
@@ -27,6 +32,8 @@ static cyd_prompt_t s_prompt;
 static uint32_t s_prompt_next_id = 1;
 static uint32_t s_replaced_id;
 static bool s_waiting;
+static bool s_grace_armed;
+static uint32_t s_grace_deadline_ms;
 
 static cyd_alert_t s_alerts[CYD_ALERTS_MAX];
 static uint32_t s_alert_next_id = 1;
@@ -71,6 +78,9 @@ void cyd_events_init(void) {
     memset(s_ring, 0, sizeof(s_ring));
     memset(&s_prompt, 0, sizeof(s_prompt));
     s_replaced_id = 0;
+    s_waiting = false;
+    s_grace_armed = false;
+    s_grace_deadline_ms = 0;
     memset(s_alerts, 0, sizeof(s_alerts));
     s_presence_agent[0] = '\0';
     s_presence_state[0] = '\0';
@@ -320,6 +330,7 @@ bool cyd_prompt_ask(const char *agent, const char *question, const cyd_prompt_op
     // Drop stale tokens left by a replacement/cancel whose waiter already gave up.
     while (xSemaphoreTake(s_answer_sem, 0) == pdTRUE) {
     }
+    s_grace_armed = false; // a new prompt arms its grace only once its first wait ends
     s_prompt.active = true;
     s_prompt.id = s_prompt_next_id++;
     copy_str(s_prompt.agent, sizeof(s_prompt.agent), agent != NULL && agent[0] != '\0' ? agent : "agent");
@@ -356,6 +367,7 @@ bool cyd_prompt_wait(uint32_t prompt_id, uint32_t timeout_ms, char *option, size
         return false;
     }
     s_waiting = true;
+    s_grace_armed = false; // a waiter attached: cancel the no-waiter grace
     unlock();
 
     const TickType_t ticks = timeout_ms == 0 ? 0 : pdMS_TO_TICKS(timeout_ms);
@@ -380,6 +392,14 @@ bool cyd_prompt_wait(uint32_t prompt_id, uint32_t timeout_ms, char *option, size
     } else {
         *cancelled = true;
     }
+    // If the prompt is still pending (this wait timed out and nobody answered/replaced it), hold it
+    // for the no-waiter grace so a wait_for_answer can attach; the housekeeping task dismisses it.
+    if (s_prompt.active && !s_prompt.answered && s_prompt.id == prompt_id) {
+        s_grace_deadline_ms = cyd_events_now_ms() + PROMPT_NO_WAITER_GRACE_MS;
+        s_grace_armed = true;
+    } else {
+        s_grace_armed = false;
+    }
     unlock();
     return ok;
 }
@@ -391,6 +411,7 @@ bool cyd_prompt_cancel(uint32_t prompt_id, bool from_lvgl) {
     if (s_prompt.id == prompt_id && s_prompt.active) {
         s_prompt.active = false;
         s_prompt.replaced = false;
+        s_grace_armed = false;
         copy_str(question, sizeof(question), s_prompt.question);
         xSemaphoreGive(s_answer_sem);
         found = true;
@@ -417,6 +438,7 @@ bool cyd_prompt_answer(uint32_t prompt_id, const char *option) {
         if (valid) {
             s_prompt.answered = true;
             s_prompt.active = false;
+            s_grace_armed = false;
             copy_str(s_prompt.answer, sizeof(s_prompt.answer), option);
             xSemaphoreGive(s_answer_sem);
             found = true;
@@ -466,6 +488,8 @@ static void tick_task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(500));
         const uint32_t now = cyd_events_now_ms();
         bool changed = false;
+        bool expired = false;
+        char expired_question[CYD_PROMPT_QUESTION_LEN] = {0};
 
         lock();
         for (int i = 0; i < CYD_ALERTS_MAX; i++) {
@@ -478,7 +502,18 @@ static void tick_task(void *arg) {
         if (s_prompt.active && now - s_prompt.created_ms >= PROMPT_MAX_LIFETIME_MS) {
             s_prompt.active = false;
             s_prompt.replaced = true;
+            s_grace_armed = false;
             xSemaphoreGive(s_answer_sem);
+            changed = true;
+        } else if (s_prompt.active && !s_waiting && s_grace_armed &&
+                   (int32_t)(now - s_grace_deadline_ms) >= 0) {
+            // Nobody attached within the grace after the last wait ended: dismiss the prompt so the
+            // modal clears and the underlying screen shows again.
+            copy_str(expired_question, sizeof(expired_question), s_prompt.question);
+            s_prompt.active = false;
+            s_grace_armed = false;
+            xSemaphoreGive(s_answer_sem);
+            expired = true;
             changed = true;
         }
         if (s_presence_agent[0] != '\0' && now - s_presence_ms >= PRESENCE_MAX_AGE_MS) {
@@ -487,6 +522,9 @@ static void tick_task(void *arg) {
         }
         unlock();
 
+        if (expired) {
+            cyd_events_add("prompt", "prompt_expired", expired_question);
+        }
         if (changed) {
             notify(false);
         }

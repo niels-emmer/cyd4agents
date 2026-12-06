@@ -82,7 +82,7 @@ Event ring and `events_get`; `alert`/`dismiss` with banner; `ask`/`wait_for_answ
 via `httpd_req_async_handler_begin()`; `presence`; `user_call`; LED and 30 s escalation.
 
 **Done when:** an agent calls `ask`, the human taps, and the answer returns in the same call; a
-timeout leaves the prompt and `wait_for_answer` continues; `alert` shows and dismisses; concurrent
+timeout holds the prompt for a 10 s grace so `wait_for_answer` can continue; `alert` shows and dismisses; concurrent
 requests do not deadlock; ring overflow is counted; a second `ask` replaces the first with an event.
 
 **Status: delivered.** Ring/`events_get`, alerts/banner, `ask`/`wait_for_answer`/`cancel_prompt`,
@@ -190,7 +190,7 @@ shadows are kept small and only the modal/paper cards use one.
 | 4 | `row_update` changes one value without flicker | device + human |
 | 5 | MCP client lists **18** tools and calls `screen_get` | device |
 | 6 | `ask` returns the tap in the same call | device + human |
-| 7 | `ask` timeout leaves the prompt; `wait_for_answer` answers | device + human |
+| 7 | `ask` timeout holds the prompt 10 s; `wait_for_answer` answers within it | device + human |
 | 8 | `alert` appears and dismisses; sticky needs `dismiss` | device + human |
 | 9 | Bound sensor updates with no agent | device + HA |
 | 10 | Toggle and scene change real HA state | device + HA |
@@ -249,7 +249,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |
 | **Resistive touch accuracy drifts per board** | NVS calibration; log `down raw=… -> (x,y)`; never copy another board's ranges. |
-| **An agent leaves a prompt unanswered** | Modal auto-cancels at 5 min; `device_status.pendingPrompt` is visible; LED escalation at 30 s. |
+| **An agent leaves a prompt unanswered** | Modal auto-dismisses 10 s after the last waiter gives up, and at 5 min; `device_status.pendingPrompt` is visible; LED escalation at 30 s. |
 | **Secret leaks into a screen or log** | Parser has no credential field; HA token is write-only on the config API; CI secret scan; tokens read from NVS at use time (I9). |
 
 ## Out of scope / deferred

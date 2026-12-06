@@ -367,15 +367,16 @@ was not, the diff names the regression. Never loosen the pixel tolerance to make
 
 *Cause:* the per-call window, not a broken prompt.
 
-- The tool returns `{"promptId":7,"timeout":true}` and **the prompt stays on screen**. Call
-  `wait_for_answer` (another ≤25 s) or `cancel_prompt`.
+- The tool returns `{"promptId":7,"timeout":true}` and **the prompt stays on screen for a 10 s grace**.
+  Call `wait_for_answer` (another ≤25 s) or `cancel_prompt` within it; with no waiter for 10 s it
+  auto-dismisses and appends a `prompt_expired` event.
 - If the **client** reports a timeout at ~10–30 s, its HTTP timeout is too short: the response is a
   normal POST body held for up to 25 s. Set the client timeout to **≥30 s**.
 - If the prompt never appeared, check the response and `device_status.pendingPrompt`; a `400` means
   the options were invalid (1–4 options, each with `id` and `label`). A replaced prompt returns
   `{"promptId":7,"replaced":true}`.
-- A prompt that is never answered auto-cancels after 5 minutes; the modal disappearing on its own is
-  expected.
+- A prompt that is never answered auto-cancels after 5 minutes (and 10 s after the last waiter gives
+  up); the modal disappearing on its own is expected.
 - An **MCP** `tools/call` `ask` runs the blocking wait on the single HTTP worker, so every other route
   is unreachable for the window: a `/debug/screen.ppm` capture or `/debug/click` sent mid-call times
   out. The REST mirror `POST /api/ask` is async and keeps the server responsive. Otherwise capture or
