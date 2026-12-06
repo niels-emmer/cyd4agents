@@ -1,14 +1,15 @@
 # MCP + REST API
 
-The complete wire contract for the on-device server. **Status: target contract (M3 for MCP, M2 for
-REST); nothing is implemented yet.** Where the plan left a detail undefined it is called out in
-[Open contract questions](#open-contract-questions) rather than silently decided.
+The complete wire contract for the on-device server. **Status: implemented in firmware v1 and
+verified over WiFi**, except where a section marks a known gap. The shapes below are the ones the
+firmware actually returns; where the plan's target differed, the implemented shape wins and the
+difference is called out in [Known implementation deviations](#known-implementation-deviations).
 
 Two surfaces, one gate, one model:
 
 - **`POST /mcp`** — MCP Streamable HTTP, JSON-RPC 2.0, stateless, no SSE. This is the agent surface.
 - **`/api/*`** — a thin REST mirror. Same handlers, same auth, friendlier for `curl` and scripts.
-- **`GET /health`** — the only public route.
+- **`GET /health`** — the public liveness route. `GET /` returns the same body (public alias).
 
 Everything a screen needs is in the model described in [Screen document](#screen-document). There is
 no second state store and no session.
@@ -108,15 +109,15 @@ different number is a failing test (I13).
 | | `row_update` | `{id,value?,on?,tone?,label?}` | `{rev}` |
 | Attention | `alert` | `{agent?,title,body?,tone,sticky?,timeoutMs?}` | `{id}` |
 | | `dismiss` | `{id}` | `{ok}` |
-| Ask | `ask` | `{agent?,question,options[{id,label,tone?}],timeoutMs?,urgent?}` | `{promptId,option}` \| `{promptId,timeout:true}` |
-| | `wait_for_answer` | `{promptId,timeoutMs?}` | `{promptId,option}` \| `{timeout:true}` |
+| Ask | `ask` | `{agent?,question,options[{id,label,tone?}],timeoutMs?,urgent?}` | `{promptId,option}` \| `{promptId,timeout:true}` \| `{promptId,replaced:true}` |
+| | `wait_for_answer` | `{promptId,timeoutMs?}` | same union; tool error if no longer pending |
 | | `cancel_prompt` | `{promptId}` | `{ok}` |
-| Observe | `events_get` | `{afterSeq}` | `{events[],nextSeq}` |
+| Observe | `events_get` | `{afterSeq}` | `{events[],nextSeq,dropped}` |
 | | `presence` | `{agent,state,detail?}` | `{ok}` |
 | HA | `ha_states` | `{entity?,domain?}` | `[{entity,state,attrs}]` |
 | | `ha_call` | `{domain,service,entity_id?,data?}` | `{ok}` |
 | | `ha_scenes` | — | `[{entity,name}]` |
-| System | `device_status` | — | `{fw,ip,heap,wifi,ha,rev,pendingPrompt}` |
+| System | `device_status` | — | `{fw,ip,heap,freeBlock,wifi,ha,rev,pendingPrompt}` |
 | | `set_brightness` | `{percent}` | `{ok}` |
 
 ### Screen
@@ -158,23 +159,24 @@ action — those are `screen_set` territory.
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `agent` | string | no | Who raised it (≤ 16) |
-| `title` | string | yes | Banner headline (≤ 32) |
+| `agent` | string | no | Who raised it (≤ 24) |
+| `title` | string | yes | Banner headline (≤ 48) |
 | `body` | string | no | One line (≤ 96) |
-| `tone` | string | yes | `info` \| `urgent` (see open questions) |
+| `tone` | string | no | `ok` \| `warn` \| `err` \| `muted`; default `warn` |
 | `sticky` | boolean | no | Stays until `dismiss`; default `false` |
-| `timeoutMs` | integer | no | Non-sticky lifetime; default `6000` |
+| `timeoutMs` | integer | no | Non-sticky lifetime, `1000..60000`; else `6000` |
 
-Returns `{"id":"a3"}`. Draws a banner over the current screen; `urgent` also pulses the backlight and
-drives the LED red. Non-sticky alerts auto-dismiss; the status strip counts active alerts.
+Returns `{"id":3}` (an integer). Draws a banner over the current screen. `err`/`warn` drive the status
+colour; an urgent `ask` drives the LED escalation. Non-sticky alerts auto-dismiss; the status strip
+counts active alerts.
 
 #### `dismiss`
 
 | Argument | Type | Required |
 |---|---|---|
-| `id` | string | yes |
+| `id` | integer | yes |
 
-Returns `{"ok":true}`. Unknown id is a tool error (`isError: true`).
+Returns `{"ok":true}` or `{"ok":false}` for an unknown id. (It is not a tool error.)
 
 ### Ask
 
@@ -182,9 +184,9 @@ Returns `{"ok":true}`. Unknown id is a tool error (`isError: true`).
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `agent` | string | no | Shown as “`<agent>` asks:” (≤ 16) |
-| `question` | string | yes | ≤ 96; the modal wraps at two lines |
-| `options` | array | yes | 2–5 `{id,label,tone?}`; ids are slugs, labels ≤ 16 |
+| `agent` | string | no | Shown as “`<agent>` asks:” (≤ 24) |
+| `question` | string | yes | ≤ 128; the modal wraps |
+| `options` | array | yes | 1–4 `{id,label,tone?}`; ids ≤ 16, labels ≤ 24 |
 | `timeoutMs` | integer | no | Per-call wait, `1..25000`; default `25000` |
 | `urgent` | boolean | no | Marks the prompt urgent (LED/backlight escalation) |
 
@@ -192,36 +194,40 @@ Blocks until a tap or the per-call window expires. This is the primary interacti
 back **inside the same tool call**.
 
 ```json
-{"promptId":"p7","option":"yes"}
+{"promptId":7,"option":"yes"}
 ```
 
-or, when the human has not answered within `timeoutMs`:
+`promptId` is an **integer** (the firmware's prompt counter). The other two outcomes:
 
 ```json
-{"promptId":"p7","timeout":true}
+{"promptId":7,"timeout":true}
+{"promptId":7,"replaced":true}
 ```
 
 The prompt remains pending after a timeout; continue with `wait_for_answer`. A new `ask` while one is
-pending replaces it; the replaced call resolves with a replaced outcome (exact shape is an open
-question). The prompt is auto-cancelled after 5 minutes.
+pending replaces it and the replaced call resolves `{promptId,replaced:true}` with a `replaced` event.
+The prompt is auto-cancelled after 5 minutes. If a waiter loses a race to a cancellation, the tool
+returns an `isError` result with `"prompt was cancelled"`.
 
 #### `wait_for_answer`
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `promptId` | string | yes | The pending prompt |
+| `promptId` | integer | yes | The pending prompt |
 | `timeoutMs` | integer | no | `1..25000`; default `25000` |
 
-Returns `{"promptId":"p7","option":"no"}` or `{"timeout":true}`. If the prompt was answered between
-calls, it returns the recorded answer; if it was cancelled or replaced, it is a tool error.
+Returns the same union: `{"promptId":7,"option":"no"}`, `{"promptId":7,"timeout":true}`, or
+`{"promptId":7,"replaced":true}`. If the prompt is no longer pending, it is a tool error
+(`"prompt N is no longer pending"`).
 
 #### `cancel_prompt`
 
 | Argument | Type | Required |
 |---|---|---|
-| `promptId` | string | yes |
+| `promptId` | integer | yes |
 
-Returns `{"ok":true}`. Removes the modal; a waiter on that prompt resolves as cancelled.
+Returns `{"ok":true}` if a matching pending prompt was cancelled, else `{"ok":false}`. Removes the
+modal; a waiter on that prompt resolves as cancelled.
 
 ### Observe
 
@@ -234,21 +240,22 @@ Returns `{"ok":true}`. Removes the modal; a waiter on that prompt resolves as ca
 Returns:
 
 ```json
-{"events":[{"seq":41,"ts":912340,"rowId":"klight","kind":"toggle","data":"on"}],"nextSeq":41}
+{"events":[{"seq":41,"ts":912340,"row":"klight","kind":"toggle","data":"on"}],"nextSeq":42,"dropped":0}
 ```
 
-`ts` is milliseconds since boot (monotonic, not wall time). Ring capacity is 16; overflow drops the
-oldest and increments a `dropped` counter, which the serial heartbeat prints (exposing it to agents
-is an open question). If `afterSeq` is older than the oldest retained event, the response starts at
-the oldest and the gap is visible in the sequence numbers.
+The event key is **`row`** (not `rowId`), and the response always includes `dropped`. `ts` is
+milliseconds since boot (monotonic, not wall time). Emitted kinds: `tap`, `step`, `toggle`, `answer`,
+`cancelled`, `replaced`, `user_call`. Ring capacity is 16; overflow drops the oldest and increments
+`dropped`. If `afterSeq` is older than the oldest retained event, the response starts at the oldest
+and the gap is visible in the sequence numbers.
 
 #### `presence`
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `agent` | string | yes | ≤ 16 |
+| `agent` | string | yes | ≤ 24 |
 | `state` | string | yes | `thinking` \| `idle` \| `error` |
-| `detail` | string | no | ≤ 32, shown in the status strip |
+| `detail` | string | no | ≤ 40, shown in the status strip |
 
 Returns `{"ok":true}`. Renders “Claude · thinking…” in the strip; `idle` clears it, and any presence
 older than 60 s without a keepalive is cleared automatically.
@@ -262,15 +269,16 @@ older than 60 s without a keepalive is cleared automatically.
 | `entity` | string | no | One entity, e.g. `sensor.living_temperature` |
 | `domain` | string | no | All bound/known entities in a domain, e.g. `light` |
 
-Returns an array:
+Returns an array of `{"entity","state"}` entries for **entity-bound rows in the current screen**:
 
 ```json
-[{"entity":"sensor.living_temperature","state":"21.5","attrs":{"unit_of_measurement":"°C"}}]
+[{"entity":"sensor.living_temperature","state":"21.5"}]
 ```
 
-Exactly one of `entity`/`domain` should be supplied; both omitted returns the bound rows' entities.
-Reads are per-entity internally; a `domain` query fans out over the bound set, not the full HA dump
-(I11).
+`attrs` are not parsed in v1. `entity` filters to one bound entity; `domain` filters the bound set by
+`<domain>.`; both omitted returns every bound entity. An arbitrary unbound entity therefore returns
+`[]` — the read is always per bound row, never the full HA dump (I11). When HA is unconfigured the tool
+returns `503` / `isError` with `"home assistant is not configured"`.
 
 #### `ha_call`
 
@@ -282,13 +290,14 @@ Reads are per-entity internally; a `domain` query fans out over the bound set, n
 | `data` | object | no | Service data, e.g. `{"brightness":128}` |
 
 Returns `{"ok":true}`. Proxies `POST /api/services/<domain>/<service>` with
-`{"entity_id":…, ...data}`. HA errors are tool errors with HA's status and message; they are never
-silently swallowed.
+`{"entity_id":…, ...data}`. A transport failure is a tool error (`"home assistant call failed"`, HTTP
+`500`); an unconfigured HA is `503`. **Known gap:** `domain`/`service`/`entity_id` are length-bounded
+but not charset-validated before being placed in the URL/body (see AUDIT.md).
 
 #### `ha_scenes`
 
-No arguments. Returns `[{"entity":"scene.good_night","name":"Good night"}]`, derived from the bound
-scene entities or a cached scene list.
+No arguments. Returns `[{"entity":"scene.good_night","name":"Good night"}]`, derived from the
+`ha_scene` action rows in the current screen (no HA call).
 
 ### System
 
@@ -297,12 +306,14 @@ scene entities or a cached scene list.
 No arguments.
 
 ```json
-{"fw":"0.1.0","ip":"192.168.1.50","heap":41200,"wifi":"up","ha":"up","rev":7,"pendingPrompt":null}
+{"fw":"0.1.0","ip":"192.168.101.220","heap":79120,"freeBlock":57344,
+ "wifi":true,"ha":false,"rev":7,"pendingPrompt":null}
 ```
 
-`wifi`: `up` \| `connecting` \| `down`. `ha`: `up` \| `down` \| `unconfigured`. `pendingPrompt` is
-`null` or `{promptId, question, options[]}`. `heap` is free heap in bytes; `free_block` is in the
-serial heartbeat, not here.
+`heap` is free heap and `freeBlock` the largest free block, both in bytes. `wifi` and `ha` are JSON
+**booleans** (`ha` is `false` when unconfigured *or* currently unreachable; `ha_states`' `503`
+distinguishes "not configured"). `pendingPrompt` is `null` or `{"id":<integer>}` (the full question is
+not included).
 
 #### `set_brightness`
 
@@ -310,7 +321,8 @@ serial heartbeat, not here.
 |---|---|---|---|
 | `percent` | integer | yes | `0..100` |
 
-Returns `{"ok":true}`. Sets the backlight PWM; persisted in NVS so a reboot keeps it.
+Returns `{"ok":true}`. Sets the backlight PWM immediately. **Not persisted** in v1: a reboot returns
+the backlight to 100%.
 
 ---
 
@@ -322,16 +334,16 @@ itself**, not `{"screen": …}`.
 
 | Method & path | Body / query | Maps to |
 |---|---|---|
-| `GET /health` | — | Public: `{fw, ip, heap, wifi, uptime}` |
+| `GET /health` (and `GET /`) | — | Public: `{fw, ip, heap, wifi:bool, uptime}` |
 | `GET /api/device` | — | `device_status` |
 | `GET /api/screen` | — | `screen_get` |
-| `POST /api/screen` | screen document | `screen_set` |
+| `POST /api/screen` | screen document (or `{"screen":…}`) | `screen_set` |
 | `PATCH /api/screen/row/{id}` | `{value?,on?,tone?,label?}` | `row_update` |
 | `GET /api/events?after=<seq>` | query | `events_get` |
 | `POST /api/events/wait` | `{afterSeq, timeoutMs?}` | block until a new event or timeout |
 | `GET /api/alert` | — | list active alerts |
 | `POST /api/alert` | alert arguments | `alert` |
-| `DELETE /api/alert/{id}` | — | `dismiss` |
+| `DELETE /api/alert/{id}` | — | `dismiss` (`{ok:false}` for unknown id) |
 | `POST /api/ask` | ask arguments | `ask` |
 | `POST /api/ask/{id}/wait` | `{timeoutMs?}` | `wait_for_answer` |
 | `DELETE /api/ask/{id}` | — | `cancel_prompt` |
@@ -339,10 +351,16 @@ itself**, not `{"screen": …}`.
 | `GET /api/ha/states?entity=&domain=` | query | `ha_states` |
 | `POST /api/ha/call` | `{domain,service,entity_id?,data?}` | `ha_call` |
 | `GET /api/scenes` | — | `ha_scenes` |
+| `POST /api/brightness` | `{percent}` | `set_brightness` |
+| `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (bearer-gated) |
+| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated) |
 
 `GET /api/events?after=0` and `POST /api/events/wait` exist so a script can follow taps without an
-MCP client. `POST /api/events/wait` is bounded by the same 25 s ceiling as `ask` (the exact default
-is an open question).
+MCP client. `POST /api/events/wait` is bounded by the same 25 s ceiling as `ask`.
+
+Every route above except `GET /health` and `GET /` passes the bearer gate. Unknown paths fall through
+to an **unauthenticated** `404` (`{"error":"no such route"}`) — a minor information leak, noted in
+AUDIT.md. `GET /mcp` is `405` with `Allow: POST`.
 
 ---
 
@@ -380,8 +398,8 @@ to `screen_set` unchanged; `rev` is ignored on write (device-owned).
 
 `tone` is `ok` (green), `warn` (amber), `err` (red) or `muted` (grey). Unknown `tone` is a `400`.
 
-`attr` names a Home Assistant attribute to display instead of the entity state (e.g.
-`current_temperature`). Its exact syntax is an open question.
+`attr` is accepted by the parser (≤ 24 chars) but **not used by the v1 poller**, which displays the
+entity `state` string only. Treat it as reserved.
 
 ### Action kinds
 
@@ -392,9 +410,11 @@ to `screen_set` unchanged; `rev` is ignored on write (device-owned).
 | Event only | `{"kind":"event","event":"reply","data":"yes"}` | Emits into the ring; no external call |
 | Nothing | `{"kind":"none"}` | Visual affordance only |
 
-The event `data` field is capped at 32 bytes by the ring entry (plan §8).
+Action `data` is capped at 40 bytes; the event-ring `data` field is also capped at 40 bytes.
 
 ### Limits
+
+These are the firmware's actual field buffers (`cap - 1`).
 
 | Limit | Value | Enforced by |
 |---|---|---|
@@ -402,18 +422,25 @@ The event `data` field is capped at 32 bytes by the ring entry (plan §8).
 | `title` | ≤ 32 chars | parser |
 | `label` | ≤ 24 chars | parser |
 | `value` | ≤ 24 chars | parser |
-| `unit` | ≤ 8 chars (proposed) | parser |
+| `unit` | ≤ 9 chars | parser |
+| `entity` | ≤ 63 chars | parser |
+| `service` | ≤ 32 chars | parser |
+| `field` / `attr` / event name | ≤ 24 chars | parser |
+| Action `data` | ≤ 40 chars | parser |
 | Row `id` | `[a-z0-9][a-z0-9-]{0,31}`, unique | parser |
+| Internal `domain` (action) | ≤ 19 chars | parser |
 | Request body | ≤ 4096 bytes | HTTP layer |
 | Screen document | ≤ 3072 bytes | parser |
-| Bound HA entities | ≤ 8 | model |
+| Bound HA entities | ≤ 8 | poller |
 | Event ring | 16 entries | events |
-| Prompt lifetime | 5 minutes | prompt |
+| Event `data` | ≤ 40 chars | ring entry |
+| Prompt lifetime | 5 minutes | events |
 | Per-call block | ≤ 25 000 ms | handler |
-| Alert title / body | ≤ 32 / ≤ 96 (proposed) | parser |
-| Question / option label / option count | ≤ 96 / ≤ 16 / 2–5 (proposed) | parser |
+| Alert title / body | ≤ 48 / ≤ 96 | parser (`alert` args) |
+| Question / agent / presence detail | ≤ 128 / ≤ 24 / ≤ 40 | args |
+| Option label / option count | ≤ 24 / 1–4 | `parse_options` |
 
-Anything over a limit is rejected with `400` and a `detail` naming the field or the byte count. A
+Anything over a limit is rejected with `400` and a message naming the field or the byte count. A
 partial screen is never applied.
 
 ---
@@ -424,14 +451,16 @@ partial screen is never applied.
 
 | Status | Body | When |
 |---|---|---|
-| `400` | `{"error":"bad_request","detail":"unknown field rows[2].colour"}` | Invalid JSON, over a limit, unknown field, bad enum |
-| `401` | `{"error":"unauthorized"}` | Missing/wrong bearer token (all non-`/health` routes) |
-| `404` | `{"error":"not_found"}` | Unknown route, row id or prompt id |
-| `405` | `{"error":"method_not_allowed"}` + `Allow` | e.g. `GET /mcp` |
-| `503` | `{"error":"unavailable","detail":"ha down"}` | HA call while HA is unreachable (see open questions) |
+| `400` | `{"error":"unknown field \"colour\""}` | Invalid JSON, over a limit, unknown field, bad enum, bad argument |
+| `401` | `{"error":"missing or invalid bearer token"}` | Missing/wrong bearer token on a gated route |
+| `404` | `{"error":"no such route"}` | Unknown path (unauthenticated) |
+| `405` | empty body + `Allow: POST` | `GET /mcp` |
+| `500` | `{"error":"home assistant call failed"}` | HA service call failed |
+| `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
 
-`/health` always answers `200` when the HTTP server is up, even if WiFi is down or HA is
-unconfigured; it reports those in its body.
+The error body is a single `error` string; the firmware does not emit a separate `detail` field on
+REST. `/health` (and `/`) always answers `200` when the HTTP server is up, even if WiFi is down or HA
+is unconfigured; it reports those in its body.
 
 ### JSON-RPC
 
@@ -440,14 +469,15 @@ are HTTP `401`.
 
 | Code | Meaning |
 |---|---|
-| `-32700` | Parse error (malformed JSON) |
-| `-32600` | Invalid request (not a JSON-RPC 2.0 envelope) |
+| `-32700` | Parse error (malformed JSON / bad id / bad params span) |
+| `-32600` | Invalid request (e.g. missing `method`) |
 | `-32601` | Method not found |
-| `-32602` | Invalid params (missing/typed-wrong tool argument) |
-| `-32603` | Internal error (bounded failure, e.g. model full) |
+| `-32602` | Invalid params (missing `params`/`params.name`) |
+| `-32603` | Internal error (e.g. a bounded buffer was too small) |
 
-`-32602` carries `data: {"tool":"row_update","detail":"unknown row id \"kitchen\""}` so an agent can
-correct itself without guessing.
+The error object is `{"jsonrpc":"2.0","id":…,"error":{"code":…,"message":"…"}}`; it does not carry a
+separate `data` field in v1. Tool-level failures are different: they are HTTP `200` with
+`result.content[0].text` holding `{"error":"…","detail":"…"}` and `isError:true`.
 
 ---
 
@@ -457,7 +487,7 @@ correct itself without guessing.
 
 ```sh
 curl -s http://<ip>/health
-# {"fw":"0.1.0","ip":"192.168.1.50","heap":41200,"wifi":"up","uptime":93}
+# {"fw":"0.1.0","ip":"192.168.101.220","heap":79120,"wifi":true,"uptime":93}
 ```
 
 ### Set a screen over REST
@@ -487,7 +517,7 @@ curl -s -X POST http://<ip>/api/ask \
   -H "Authorization: Bearer <device-token>" \
   -H 'Content-Type: application/json' --max-time 30 \
   -d '{"agent":"Claude","question":"Deploy to production?","options":[{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]}'
-# {"promptId":"p7","option":"yes"}
+# {"promptId":7,"option":"yes"}
 ```
 
 ### MCP: initialize
@@ -541,35 +571,44 @@ and the response is a normal POST body, not a stream.
 
 ---
 
-## Open contract questions
+## Resolved contract questions (as implemented)
 
-These are places where the build plan is silent, ambiguous or self-contradictory. They are listed here
-so they are decided deliberately at the named milestone, not resolved silently by an implementation.
+The plan left these open; v1 decided them, and this document now records the decision rather than
+listing an open question.
 
-1. **Who owns `rev`?** The plan's screen example includes `"rev":7`, while `screen_set {screen}`
-   returns `{rev}`. This document treats the device as owner and ignores `rev` on write; confirm at
-   M2, and decide whether a stale client `rev` should be rejected (`409`) or ignored.
-2. **The replaced-`ask` result shape.** Plan §8 says a replaced pending `ask` resolves with
-   `{replaced:true}`, but the tool's documented result union is `{promptId, option}` |
-   `{promptId, timeout:true}`. One of the two needs to change.
-3. **`POST /api/events/wait` timeout.** The route exists in the plan but has no stated default or
-   maximum. This document bounds it at 25 s by analogy with `ask`; confirm at M4.
-4. **`alert.tone` values.** Plan §8 describes “info amber, urgent red”, but the argument has no enum.
-   This document uses `info` \| `urgent`; confirm at M4.
-5. **Modal limits.** The plan caps `title`, `label`, `value` and ids, but not `question`, `agent`,
-   alert `body`, option count or option label. The proposed values in the limits table are a 320×240
-   fit, not a plan fact.
-6. **`status.attr` syntax.** A string attribute name is assumed; whether it is a plain key
-   (`current_temperature`) or a path is undecided.
-7. **`row_update` scope.** It cannot change `unit`, `entity`, `min`/`max` or actions. Confirm that
-   this is intended (it keeps patching cheap and non-flickering), or extend the argument set at M2.
-8. **Event `kind` vocabulary.** The ring stores a `kind`, but the plan does not enumerate values.
-   This document assumes `tap`, `toggle`, `stepper`, `action`, `answer`, `user_call`, `replaced`.
-9. **HA error mapping.** HA failures are specified as “HA down → rows show —”; the HTTP/REST error
-   shape for a failed `ha_call` (503 vs 502 vs tool error only) is not fixed.
-10. **`wait_for_answer` on an unknown/expired prompt.** `404`/tool error is the obvious answer, but
-    the plan does not say.
-11. **Where the `dropped` count surfaces.** The ring counts drops, but no tool or route returns it in
-    the plan. This document prints it in the heartbeat; exposing it in `device_status` or
-    `events_get` is a contract addition to decide at M4.
+1. **`rev` ownership.** The device owns it. An incoming `rev` is parsed and ignored; `screen_set`
+   assigns `previous + 1`. `row_update` bumps `rev` only when a value actually changes.
+2. **Replaced `ask`.** A new `ask` while one is pending resolves the first as
+   `{"promptId":<id>,"replaced":true}` and emits a `replaced` event. Options are **1–4**.
+3. **`POST /api/events/wait` timeout.** Default 25 000 ms; values ≤0 or >25 000 are clamped to 25 000.
+4. **`alert.tone`.** A tone name parsed by the same `ok`/`warn`/`err`/`muted` parser, default
+   `"warn"`. There is no separate `info`/`urgent` enum; only `ask` has an `urgent` boolean.
+5. **Modal/alert limits.** The limits table above is the implementation, not a proposal.
+6. **`status.attr`.** Accepted (≤ 24) but ignored by the poller in v1.
+7. **`row_update` scope.** Confirmed: it patches `value`/`on`/`tone`/`label` only; type, entity,
+   range and action changes require `screen_set`.
+8. **Event kinds.** `tap`, `step`, `toggle`, `answer`, `cancelled`, `replaced`, `user_call`.
+9. **HA error mapping.** Unconfigured → `503`; configured-but-failed `ha_call` → `500`; a failed poll
+   marks `device_status.ha` false and renders the row `-`.
+10. **`wait_for_answer` on an unknown/expired prompt.** A tool error, not `404`.
+11. **`dropped`.** Returned by `events_get` and printed in the serial heartbeat.
+
+## Known implementation deviations
+
+These are real gaps between the plan/target and the built firmware. They are fixes for a future
+change, not contract; they are recorded here (and in [`AUDIT.md`](AUDIT.md)) so nobody reads the
+target as already true.
+
+| Area | Target | v1 reality |
+|---|---|---|
+| Screen persistence | two-slot SPIFFS + read-back + NVS slot pointer (I6) | one file `/spiffs/screen.json`, overwritten; a torn write can lose the cache |
+| Request/response buffers | static fixed buffers, no malloc (I3) | bounded per-request `malloc` of the ≤4 KB body and ≤8 KB response, freed after each request |
+| Blocking `ask` | `httpd_req_async_handler_begin()` (I10) | synchronous semaphore wait on one HTTP worker, up to 25 s |
+| HA service args | entity/domain/service validated before URL/body | length-bounded only, not charset-validated |
+| Brightness | persisted in NVS | applied only; resets to 100% on reboot |
+| Public routes | `/health` only | `/health` and `/` return the health body; unknown paths return an unauthenticated `404` |
+| Token compare | constant-time | `strcmp` (non-constant-time; low risk on a trusted LAN) |
+| Visual gate | simulator pixel diff in CI | no simulator; panel + human only |
+| Event history | durable | RAM-only ring, lost on reboot |
+| HA attributes | `attrs` returned / `attr` bound | `state` string only; `attr` reserved |
 </content>

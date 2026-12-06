@@ -17,9 +17,9 @@ do), record the license, pin the exact version — no `^`, no `~` — and add a 
 | `esp_lvgl_port` | `2.9.0` | Apache-2.0 | LVGL ↔ `esp_lcd` task/lock/flush glue; avoids hand-rolling the port |
 | `esp_lcd_ili9341` | `2.1.0` | Apache-2.0 | ILI9341 panel driver; the panel is identified by behaviour (D10) |
 
-All four are pinned in `firmware/main/idf_component.yml` once M0 lands. License values are as
-published by upstream (Espressif components are Apache-2.0, LVGL is MIT); re-verify at pin time and
-on every bump.
+All four are pinned exactly in `firmware/main/idf_component.yml`. License values are as published by
+upstream (Espressif components are Apache-2.0, LVGL is MIT); re-verify at pin time and on every bump.
+`idf_component.yml` declares `idf: ">=6.0.0"`; the build image pins `release-v6.2`.
 
 **Why these and not something else.** ESP-IDF is the only sane way to get `esp_http_server` plus
 WiFi plus NVS on this chip. LVGL is the renderer the prior project already proved on this exact
@@ -30,17 +30,18 @@ time, which cannot accept a screen at runtime (D01/D02).
 
 ## Development only (Node, build-time)
 
-Nothing is pinned yet; the scripts do not exist until M0. When they do, they live in
-`devDependencies` and never in `dependencies`.
+**There are no Node package dependencies today.** `package.json` has no `dependencies` or
+`devDependencies`; it only aliases the scripts with `npm run`. The scripts themselves are POSIX `sh`
+(`fw-build.sh`, `fw-flash.sh`, `fw-test.sh`, `check-secrets.sh`) plus `python3` for
+`check-docs.py`, and they call `docker`, `esptool.py`, `clang` and `git` from `PATH`.
 
-| Package | Pin | License | Planned use |
+| Package | Pin | License | Use |
 |---|---|---|---|
-| `serialport` | exact, TBD | MIT | Provisioning over the CH340 (`provision.mjs`); native binding, prebuilt per platform |
-| `pngjs` | exact, TBD | MIT | Writing simulator output as PNG for the visual diff |
+| — | — | — | none; the simulation and provisioning scripts that might need one are not implemented |
 
-The build, flash and sim scripts are otherwise expected to use **Node built-ins** (`node:fs`,
-`node:child_process`, `node:path`) and `esptool`/`docker` on `PATH`. If a proposed dependency can be
-replaced by twenty lines of `node:fs`, it is not added.
+If a future simulator adds `pngjs`, or provisioning adds `serialport`, pin the exact version, record
+the license here, and keep it in `devDependencies` — never `dependencies`. If a proposed dependency
+can be replaced by twenty lines of `node:fs` or a shell command, it is not added.
 
 ## Deliberately absent
 

@@ -4,9 +4,9 @@ Field manual. Symptom → likely cause → what to do. Ordered roughly by how of
 hour.
 
 Most hardware entries below were established on the prior `cyd-macropad` project on the same board and
-still apply here. The server entries (MCP, HA, DRAM, prompts) are the new failure surface and are
-written against the target design. **Status: target (M0–M5).** Nothing here has been run on this
-firmware yet; treat entries as the expected behaviour and update them when hardware disagrees.
+still apply here; the display and tap-reboot entries are **from this firmware's own bring-up**. The
+server entries (MCP, HA, DRAM, prompts) describe the built v1. The panel-specific write-up, including
+the PPM capture workflow, is [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md).
 
 ## First, get the logs
 
@@ -16,7 +16,9 @@ firmware yet; treat entries as the expected behaviour and update them when hardw
 | Liveness + heap | `curl -s http://<ip>/health` |
 | HA health, revision, pending prompt | `curl -s http://<ip>/api/device -H "Authorization: Bearer <device-token>"` |
 | What the device holds on screen | `curl -s http://<ip>/api/screen -H "Authorization: Bearer <device-token>"` |
-| The five-second heartbeat | `heap=… free_block=… layout=rev wifi=<ip> ha=up` on the console |
+| Serial heartbeat (every ~6 s) | `alive uptime=… heap=… free_block=… wifi=<ip>\|down ha=up\|down rev=…` on the console |
+| What the panel actually shows | `curl -s -o /tmp/cyd.ppm http://<ip>/debug/screen.ppm -H "Authorization: Bearer <device-token>"` (P6 320×240) |
+| Replay a tap without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"ok"}'` |
 | Why a request failed | the response body (`400` names the field; `401` means the token; `405` means the wrong method) |
 
 Only one process may hold the serial port. A stray `screen` session is the most common cause of
@@ -106,11 +108,32 @@ sentence, which is far cheaper than a register sweep. Remove the markers once or
 4. **`screen_get` still works when the panel is blank.** It tells you the UI model is correct and the
    panel is the problem.
 
-## Colours are inverted or washed out
+## Dark theme looks washed out (grey, not black)
 
-*Cause:* CYD2USB panel variant. Set the inverted-colour flag for the panel and re-check. Do not
-“fix” it by adjusting a theme: this project has no theme, and a colour tuned for one board is wrong on
-the other.
+*Cause:* the panel's default ILI9341 power/VCOM/gamma table. The image is legible and correctly
+oriented, but every dark pixel is lifted to mid grey. This is **not** the renderer and **not** a
+CYD2USB inversion.
+
+*Proof it is panel init:* a flush-hook capture (`GET /debug/screen.ppm`) shows the true `#0b0f14`
+background and dark rows in the PPM while the glass looks grey.
+
+*Fix:* `display.c` passes the classic CYD/Adafruit vendor init sequence (power B/A, timing, pump,
+VCOM `0xC5 3E 28`, `0xC7 86`, positive/negative gamma `0xE0`/`0xE1`) through
+`ili9341_vendor_config_t.init_cmds`. Do not lighten the theme; that only looks right on one board.
+Full write-up: [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md).
+
+## Tapping a row reboots the board
+
+*Signature:* the event ring records the tap (`event seq=… row=ok kind=tap`) but no `screen set` line
+follows, and the next log line is a fresh boot.
+
+*Cause:* tap handlers run on the LVGL task and build a `cyd_screen_t` (~2 KB) on its stack. With the
+old 6 KB task stack that local plus LVGL's event/render call depth overflowed. The stack is now
+**10 KB** (`port_config.task_stack` in `display.c`).
+
+*Reproduce without a human tap:* `POST /debug/click {"id":"ok"}` replays the row action from the LVGL
+task. If it reboots there, it is the stack, not touch. If you add a large local to a tap handler,
+raise the stack rather than moving the data to a global.
 
 ## GPIO36 pull-up error in the boot log
 
@@ -175,16 +198,16 @@ the IP is stable and requests still fail, check the token (`401`) before suspect
 *Cause:* no PSRAM. Every static buffer competes for ~320 KB of DRAM, and the server's 4 KB + 4 KB +
 2 KB + model + ring is a deliberate trade against the ~27 KB freed by deleting the host protocol.
 
-*What to read:* the boot log line and the five-second heartbeat.
+*What to read:* the boot line and the serial heartbeat (logged about every 6 s).
 
 ```
-I (812) status: heap=41200 free_block=24576
+I (812) cyd: alive uptime=12s heap=41200 free_block=24576 wifi=192.168.1.50 ha=down rev=3
 ```
 
-- `heap` trending down over minutes is a leak (something allocating per request in the model or
-  protocol path — it must not, I3).
-- `free_block` much smaller than `heap` means fragmentation; a 4 KB response cannot be allocated even
-  if total heap looks fine.
+- `heap` trending down over minutes is a leak. The HTTP/MCP layer allocates bounded per-request
+  buffers and frees them; anything that is not freed (or any allocation in the model path) is a bug.
+- `free_block` much smaller than `heap` means fragmentation; an 8 KB response cannot be allocated even
+  if total heap looks fine. This is the main cost of the per-request buffers (see AUDIT.md).
 - `dram0_0_seg overflowed by N bytes` at link time means a static addition does not fit.
 
 *What to do:* measure before changing. The ordered fallbacks are: reduce rows from 8 to 6, slow the
@@ -203,19 +226,21 @@ Check in this order; each has a distinct signature.
    internally, M5 is blocked; do not add a “skip verify” flag, and do not switch the whole design to
    agent-side HA (D04).
 3. **Token.** A wrong or revoked long-lived token returns **401** from HA. `device_status.ha` is
-   `down`; the row shows `—`. Re-provision `CYDHA <url> <ha-token>`.
-4. **`device_status.ha` is `unconfigured`** — no `CYDHA` line was ever stored. Provision it.
+   `false`; the row shows `-`. Re-provision `CYDHA <url> <ha-token>`.
+4. **`device_status.ha` is `false` and `ha_states` returns `503 "home assistant is not configured"`**
+   — no `CYDHA` line was ever stored (this is the state of the accepted unit). Provision it.
 5. **Reaching HA but every entity is `unavailable`** — an HA-side problem, not the device: check the
    entity id and that the integration is loaded.
 
 A failed poll marks HA down and backs off; recovery is automatic. The row must never block the LVGL
 task while HA is slow (I11).
 
-## Bound rows show “—” and a red dot
+## Bound rows show `-` and a red tone
 
 *Cause:* the poll for that entity failed (HA down, wrong entity id, or a response larger than the
-2 KB buffer). Check `device_status.ha` first; if it is `up`, the entity id in the screen is wrong or
-the attribute does not exist. Re-post the screen with the right `entity`.
+2 KB buffer). Check `device_status.ha` first; if it is `true`, the entity id in the screen is wrong or
+the entity is `unavailable`. Re-post the screen with the right `entity`. (v1 renders the literal `-`;
+attributes are not read.)
 
 ## An MCP client refuses the plain-HTTP remote
 
@@ -248,13 +273,13 @@ set.
 
 *Cause:* the per-call window, not a broken prompt.
 
-- The tool returns `{"promptId":"p7","timeout":true}` and **the prompt stays on screen**. Call
+- The tool returns `{"promptId":7,"timeout":true}` and **the prompt stays on screen**. Call
   `wait_for_answer` (another ≤25 s) or `cancel_prompt`.
 - If the **client** reports a timeout at ~10–30 s, its HTTP timeout is too short: the response is a
   normal POST body held for up to 25 s. Set the client timeout to **≥30 s**.
 - If the prompt never appeared, check the response and `device_status.pendingPrompt`; a `400` means
-  the options were invalid, and whether a replaced prompt surfaces as a distinct result is an open
-  question (see MCP-API).
+  the options were invalid (1–4 options, each with `id` and `label`). A replaced prompt returns
+  `{"promptId":7,"replaced":true}`.
 - A prompt that is never answered auto-cancels after 5 minutes; the modal disappearing on its own is
   expected.
 
@@ -266,7 +291,8 @@ serialise should wait for `wait_for_answer` rather than firing a new `ask`.
 
 ## `400` on a screen (oversized or unknown field)
 
-The body names the field, e.g. `{"error":"bad_request","detail":"unknown field rows[2].colour"}`.
+The REST body names the field, e.g. `{"error":"unknown field \"colour\""}`; an MCP tool error puts
+`{"error":"...","detail":"..."}` in the text content with `isError:true`.
 
 1. **Request body > 4096 bytes or screen > 3072 bytes** — the detail says which. Reduce rows or text;
    the limits exist because the receive buffer is 4 KB (I3).
@@ -291,22 +317,22 @@ weak USB port; a blocked LVGL task or a long HA call trips the task watchdog.
 
 1. Power: powered hub or a 5 V/2 A supply; stagger the first flush after WiFi connect.
 2. Read the reset reason in the boot log before replacing hardware (`RTCWDT`, `TG0WDT`, `BROWNOUT`).
-3. A watchdog after an `ask` usually means a handler blocked the HTTP/LVGL path instead of using the
-   async API (I10).
-4. A watchdog during HA work means the poller blocked too long; keep HA on its own task with bounded
+3. A watchdog after an `ask` means a handler blocked too long. Note the v1 gap: `ask` holds one HTTP
+   worker for up to 25 s rather than using `httpd_req_async_handler_begin()` (I10).
+4. A watchdog during HA work means the poller blocked too long; HA runs on its own task with bounded
    timeouts.
 
 ## The screen is not restored after a reboot
 
-1. Heartbeat `layout=0` means no cache was found. `store: mounted: N/M bytes used` on a device that
-   has been pushed a screen means the store is not writing.
-2. `store: cached N bytes in slot S` should appear on every accepted `screen_set`, and
-   `loaded N cached bytes from slot S` after boot. Missing either means the SPIFFS mount failed —
-   look for `storage mount failed` above it (partition `storage`, subtype `spiffs`; D11).
-3. `slot 0 unreadable; using the previous document` means a write was interrupted; the device is
-   rendering the older revision on purpose (I6).
-4. A device that has never been pushed a screen shows the compiled default; the boot log says
-   `renderer ready (default)`.
+1. The cache is one file, `/spiffs/screen.json`. On mount the log says
+   `store: SPIFFS X.X KB used of Y.Y KB`; a mount failure says `store: SPIFFS mount failed: …`
+   (partition `storage`, subtype `spiffs`; D11).
+2. `store: screen cached (N bytes)` appears on every accepted `screen_set` / `row_update`.
+3. After boot, `cyd: restored cached screen rev=N` means it loaded; a device that has never been
+   pushed a screen shows the compiled welcome screen instead.
+4. `store: cached screen is empty or too large` on load means the file is corrupt or over the read
+   buffer; the device falls back to the welcome screen. There is **no second slot** in v1, so a torn
+   write can lose the cached screen (see I6's known gap).
 
 ## A tap does nothing
 

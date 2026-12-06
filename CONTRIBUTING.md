@@ -8,7 +8,8 @@ the audit checklist are in [`docs/PROCESS.md`](docs/PROCESS.md).
 ## Getting set up
 
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) covers the toolchain: Docker for the ESP-IDF build,
-`esptool` on the host for flashing, Node for the dev scripts, and the simulator's host requirements.
+`esptool.py` on the host for flashing, Node only to run the `npm run` aliases, `clang` for host tests,
+and `python3` for the docs check. There is no simulator yet.
 
 ## Working agreement
 
@@ -38,19 +39,18 @@ gate, docs integrity) are always in scope.
 
 ## Verification before requesting review
 
-No commands exist until M0. Once they do, the gate is:
+The gate is:
 
 ```sh
-npm run fw:test      # pure-module host tests
-npm run sim:check    # visual diff (for UI changes)
-npm run check:docs   # links, anchors, decision index
+npm run fw:test      # pure-module host tests (clang, no board)
 npm run check:secrets
-npm run fw:build     # the image must build in the pinned container
+npm run check:docs   # local Markdown links + heading anchors
+npm run fw:build     # the image must build in the pinned container (Docker/network)
 ```
 
-A UI change additionally needs the panel confirmed by a human, or a simulator render attached to the
-PR. A server change needs a real request against a board or a scripted JSON-RPC fixture. "It
-compiles" is not verification.
+A UI change additionally needs the panel confirmed by a human; there is no simulator, so attach a
+`GET /debug/screen.ppm` render or describe the panel result. A server change needs a real request
+against a board or a scripted JSON-RPC fixture. "It compiles" is not verification.
 
 ## Adding a dependency
 

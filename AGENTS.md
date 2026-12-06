@@ -12,11 +12,11 @@ Here the screen model, the prompt, the event ring, the HA poller and the HTTP su
 ESP32. That inversion is the product, and it is affordable because deleting the host-facing
 WebSocket protocol frees about 27 KB of DRAM for the server.
 
-**Status: documentation only.** The build plan is approved and these docs seed the repo; M0 has not
-started. There is no firmware, no `package.json`, no simulator and no test suite yet. Everything in
-`docs/` describes the **target contract** and is marked with the milestone (`M0`–`M7`) at which it is
-expected to become true. Do not read a route, tool or invariant as implemented until its milestone
-status says so.
+**Status: v1 implemented and hardware-accepted.** The firmware tree, `package.json`, host tests and CI
+exist. M0–M5 are essentially delivered; **Home Assistant is unconfigured** on the accepted unit,
+**there is no simulator yet**, and the **event ring is RAM-only**. `docs/PLAN.md` carries the honest
+per-milestone status; do not assume a route/tool is implemented merely because it is documented —
+check `firmware/main/` and the live `/health`.
 
 ## Documentation split
 
@@ -39,7 +39,7 @@ An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, statel
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
 one bearer gate. Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t`
 of up to 8 typed rows), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an
-`esp_http_client` poller and service caller against HA's REST API) and `store/` (a two-slot SPIFFS
+`esp_http_client` poller and service caller against HA's REST API) and `store/` (a single-slot SPIFFS
 cache of the screen). LVGL renders rows, a modal for `ask`, a banner for `alert`, and a status strip;
 touch resolves a tap to a row or an option. The panel renders the cached screen on boot **before the
 network starts**, so it is a working dashboard with no agent and no WiFi.
@@ -57,6 +57,7 @@ network starts**, so it is a working dashboard with no agent and no WiFi.
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |
 | Anything involving the network surface or secrets | [`SECURITY.md`](SECURITY.md) and [`docs/threat-models/device.md`](docs/threat-models/device.md) |
 | Module boundaries, data flow, pin map, resource budget | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| Panel variant, washed-out colours, LVGL stack overflow on tap | [`docs/DISPLAY-HARDWARE.md`](docs/DISPLAY-HARDWARE.md) |
 
 ## Hardware traps
 
@@ -82,24 +83,34 @@ network starts**, so it is a working dashboard with no agent and no WiFi.
 - **Panel variant is identified by behaviour, not silkscreen.** The original micro-USB board is
   **ILI9341**; dual-USB CYD2USB boards ship ST7789/ILI9342 and stay **white** with the wrong panel
   init. Do not chase a white screen in the theme.
+- **Washed-out/grey blacks are panel init, not the theme.** IDF's default ILI9341 power/VCOM/gamma
+  table leaves this panel's blacks lifted. `display.c` overrides it with the classic CYD/Adafruit
+  vendor table (`0xCF, 0xED, 0xE8, 0xCB, 0xC0, 0xC1, 0xC5 3E 28, 0xC7 86, 0xE0, 0xE1`). Do not
+  lighten the theme to compensate; it only looks right on one board.
+- **The LVGL task stack is 10 KB for a reason.** Tap handlers build a `cyd_screen_t` (~2 KB) on the
+  LVGL task; a 6 KB stack overflowed and rebooted the board right after the tap event. If you add a
+  large local to a tap/flush handler, raise `port_config.task_stack` in `display.c`.
 
 ## Build and verify
 
-No script exists yet; these are the M0 targets and their exact meanings. Build firmware in Docker,
-flash on the host.
-
 ```sh
-npm run fw:build    # docker run espressif/idf:release-v6.2 → build/cyd4agents.bin
-npm run fw:flash    # host esptool: bootloader/table/app at 0x0/0x8000/0x10000
-npm run fw:test     # host clang tests of the pure modules (model JSON, ring, prompt, HA builder)
-npm run sim         # host LVGL render of a fixture screen to PNG
-npm run sim:check   # CI: render fixture, diff against the committed reference
-npm run provision   # serial console: CYDWIFI / CYDHA / CYDTOKEN lines into NVS
+npm run fw:build      # docker run espressif/idf:release-v6.2 -> firmware/build/cyd4agents.bin
+npm run fw:flash      # host esptool: bootloader/table/app at 0x1000/0x8000/0x10000
+npm run fw:test       # host clang tests of the pure modules (JSON, model, events, args)
+npm run check:secrets # credential/secret scan over the tree
+npm run check:docs    # local Markdown links and heading anchors
 ```
 
-- **A UI change is verified by the screen model plus the panel.** There is no on-device PNG (D10):
-  `screen_get` proves what the device holds, `device_status` proves it is healthy, the simulator
-  catches layout regressions in CI, and a human confirms the glass. "It compiles" is not a verdict.
+`provision`, `sim` and `sim:check` do **not** exist yet. To provision, type the lines on the serial
+console (115200): `CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`,
+`CYDTOKEN <device-token>`. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on first
+boot, a generated `api token: <32 hex>` once. The accepted reference unit is at
+`http://192.168.101.220`; use `Authorization: Bearer <device-token>` on `/mcp` and `/api/*`.
+
+- **A UI change is verified by the screen model plus the panel.** There is no on-device PNG (D10) and
+  **no simulator yet**, so `screen_get` proves what the device holds, `device_status` proves it is
+  healthy, `/debug/screen.ppm` shows the framebuffer, and a human confirms the glass. "It compiles"
+  is not a verdict.
 - **A server change is verified over WiFi**, with `curl http://<ip>/health`, then a real MCP client
   (`npx -y mcp-remote http://<ip>/mcp`) or scripted JSON-RPC. If the check needs the board, run it on
   the board.
@@ -111,8 +122,11 @@ npm run provision   # serial console: CYDWIFI / CYDHA / CYDTOKEN lines into NVS
 
 - **Screens carry geometry and values, never pixels.** A screen document is a title and up to 8 rows;
   the firmware owns every rectangle. An agent cannot place anything at absolute coordinates (I2).
-- **The model and protocol path never malloc.** `cyd_screen_t` is fixed arrays, JSON is parsed in
-  place with a bounded cursor, and responses go into a static 4 KB buffer (I3).
+- **The model is fixed arrays and JSON is parsed in place.** `cyd_screen_t` is fixed arrays and the
+  parser is a bounded cursor (I3). **Known gap:** the HTTP/MCP layer currently takes *bounded*
+  transient heap buffers (`malloc` of the ≤4 KB body and ≤8 KB response) rather than a static
+  buffer; no allocation is unbounded and nothing allocates per model row, but this does not yet meet
+  the "no malloc in the protocol path" wording of I3. See `docs/AUDIT.md`.
 - **The device is the single state owner.** There is no host daemon, no shadow copy and no
   authoritative file outside NVS/SPIFFS (I14). If a doc or a tool implies a host process at runtime,
   it is wrong.
@@ -121,8 +135,9 @@ npm run provision   # serial console: CYDWIFI / CYDHA / CYDTOKEN lines into NVS
   NVS pointer (I6).
 - **One pending prompt, one shared screen.** A new `ask` replaces the pending one; concurrent writers
   are last-writer-wins. Multi-agent sessions are deferred (D06).
-- **Blocking is async, never blocking the worker.** `ask` and `wait_for_answer` use
-  `httpd_req_async_handler_begin()` and a semaphore; the HTTP task keeps serving (I10).
+- **Blocking `ask` must not wedge the server.** `ask` and `wait_for_answer` park on a semaphore for
+  ≤25 s. **Known gap (I10):** v1 holds one HTTP worker rather than using
+  `httpd_req_async_handler_begin()`; other workers keep serving. See `docs/AUDIT.md`.
 - **HA reads are per-entity.** `GET /api/states/<entity>` only — never the full `/api/states` dump,
   which does not fit the 2 KB response buffer (I11).
 - **Tool names, row types, limits and partition sizes are one contract.** Change
@@ -130,8 +145,9 @@ npm run provision   # serial console: CYDWIFI / CYDHA / CYDTOKEN lines into NVS
 
 ## Non-negotiable safety
 
-- **Every route except `GET /health` passes the bearer gate.** A new route registered outside the one
-  gate is a security defect, not a shortcut. `GET /mcp` is `405`, not an unauthenticated listing.
+- **Every `/api/*`, `/mcp` POST and `/debug/*` route passes the bearer gate.** A new route registered
+  outside the one gate is a security defect, not a shortcut. `GET /mcp` is `405`. **Known gaps:** `GET
+  /` returns the health body publicly, and unknown paths return an unauthenticated `404` (AUDIT).
 - **The HA long-lived token and the device API token live only in NVS.** They never appear in the
   repo, a screen document, an event, a log line or an agent prompt.
 - **Nothing widens access implicitly.** A tool acts on exactly the entity/service the request names;

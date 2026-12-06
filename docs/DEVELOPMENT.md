@@ -1,7 +1,8 @@
 # Development
 
-Toolchain, build, flash, provision, and how to test the device over the LAN. **Status: target (M0).**
-The scripts below do not exist yet; this is the workflow they must implement.
+Toolchain, build, flash, provision, and how to test the device over the LAN. **Status: implemented
+for `fw:build`, `fw:flash`, `fw:test`, `check:secrets` and `check:docs`. `provision`, `sim` and
+`sim:check` do not exist yet.** The commands below are the ones that actually run.
 
 ## What runs where
 
@@ -18,8 +19,8 @@ The scripts below do not exist yet; this is the workflow they must implement.
 - **Docker** (Desktop or equivalent) with the pinned image pulled.
 - **Node ≥ 22** for the dev scripts. The prior project ran on Node 26.7; the scripts should target the
   oldest supported LTS, not a feature of the newest.
-- **`esptool`** on the host (`pipx install esptool`), not inside the container.
-- **`clang`** for the host module tests; **`cmake`** only for the simulator.
+- **`esptool.py`** on the host (`pipx install esptool`), not inside the container.
+- **`clang`** for the host module tests; **`cmake`** only for the (not-yet-built) simulator.
 - A CYD board on USB, and a **2.4 GHz** WiFi network.
 - For M5: Home Assistant on the LAN, reachable over **plain HTTP** on `:8123`, and a long-lived
   token.
@@ -60,24 +61,24 @@ DTR/RTS combination is the usual cause, not the image.
 
 ## Provision
 
-```sh
-npm run provision
-```
-
-At 115200, the device accepts three console lines and stores them in NVS:
+There is **no `provision` script yet.** Open the console at 115200 (one process only; opening the
+port resets the board) and type the lines:
 
 ```
 CYDWIFI <ssid> <password>
-CYDHA http://homeassistant.local:8123 <ha-token>
-CYDTOKEN <device-token>
+CYDHA http://homeassistant.local:8123 <ha-token>     # optional
+CYDTOKEN <device-token>                              # optional; 16..64 chars
 ```
 
-The script waits for the board to boot (opening the port resets it), sends the lines, and prints the
-address the device reports on the next boot:
+The device stores them in NVS and prints the address it reports on the next boot:
 
 ```
-joined "<ssid>" ip=192.168.1.50 http://192.168.1.50/mcp
+joined "<ssid>" ip=192.168.101.220 http://192.168.101.220/mcp
 ```
+
+If no token was ever set, the firmware generates a 32-hex-character token and prints
+`generated api token: …` once; use that as `<device-token>`. A `CYDTOKEN` line shorter than 16 or
+longer than 64 chars is rejected with a warning.
 
 Use a DHCP reservation so that URL is stable — there is no mDNS in v1 (D08). Re-provisioning is the
 fix for a typo; there is no captive portal.
@@ -91,34 +92,24 @@ only ever contains `<ssid>`, `<ha-token>`, `<device-token>`.
 npm run fw:test
 ```
 
-Pure modules compiled with `clang`, no ESP-IDF, no board:
+The tests compile the real firmware sources with `clang` and tiny host stubs for the ESP-IDF /
+FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 
-- bounded JSON parse/write (`model_json.c`) — truncated, oversized, wrong-typed and unknown-field
-  documents must all produce a `400` and no model change;
-- `cyd_screen_t` limits (8 rows, title/label/value lengths, id slugs, uniqueness);
-- event ring (order, overflow, dropped count);
-- prompt state machine (ask → answer, ask → timeout → wait, ask → ask → replaced, cancel, 5-minute
-  expiry);
-- HA request building (`GET /api/states/<entity>`, `POST /api/services/<domain>/<service>`, body
-  shape) and response-size rejection.
+- bounded JSON parse/write (`json.c`) — escapes, truncation, saturated ints, malformed containers;
+- screen-model validation and limits (`model_json.c`) — 8 rows, title/label/value caps, id slugs,
+  duplicate ids, unknown fields, bytes over 3072, round-trip write;
+- event ring (`events.c`) — order, the 16-entry wrap, `dropped` counting, `events_get` JSON and
+  `afterSeq` filtering;
+- argument / provision-line lookups (`args.c`) — string/int/bool/number lookups, missing keys,
+  malformed bodies.
 
-These are the modules where a bug is invisible on hardware until it corrupts state; they are the
-reason the protocol path is written to be testable off-device.
+These are the modules where a bug is invisible on hardware until it corrupts state.
 
 ## Simulator
 
-```sh
-npm run sim -- tests/fixtures/home.json /tmp/home.png
-npm run sim:check
-```
-
-`sim/` builds LVGL from the pinned tag with `clang`, compiles the firmware's **own** `ui/` and
-`model/` code against it, and writes the same RGB565 frame the panel would receive. `sim:check`
-renders the fixture and diffs against the committed reference; CI fails on drift. It is the only
-automated visual gate, because there is no on-device screenshot (D10).
-
-The panel remains the visual authority. A simulator pass means “the layout did not regress”, not
-“the glass looks right” — confirm a UI change on the board or with a human.
+**Not implemented.** There is no `sim/` tree and no `sim`/`sim:check` script. CI therefore has no
+automated visual gate; a UI change is confirmed on the panel (and with `GET /debug/screen.ppm`). The
+panel remains the visual authority. This is a stated gap, not a hidden one.
 
 ## Test MCP over the LAN
 
@@ -144,18 +135,18 @@ the client HTTP timeout to **≥30 s** — the response is a normal POST body he
 
 ## CI
 
-From M0, the jobs are:
+`.github/workflows/ci.yml` runs the fast jobs on every push/PR, and keeps the firmware build in a
+**separate, clearly-marked job** that needs Docker and network:
 
-| Job | Command |
-|---|---|
-| Firmware build | `npm run fw:build` in the pinned image |
-| Host module tests | `npm run fw:test` |
-| Simulator | `npm run sim:check` (from M6) |
-| Docs | `npm run check:docs` — links, anchors, decision index |
-| Secrets | `npm run check:secrets` |
+| Job | Command | Needs |
+|---|---|---|
+| `host-tests` | `npm run fw:test` (clang) | clang only |
+| `secrets` | `npm run check:secrets` | `git`/`grep` only |
+| `docs` | `npm run check:docs` | `python3` only |
+| `firmware-build` (separate) | `npm run fw:build` in `espressif/idf:release-v6.2` | Docker + network |
 
-The docs job exists because this repository is mostly documentation: a broken link or a decision that
-is not in the index is a real defect here, not a nicety.
+The docs job exists because this repository is mostly documentation: a broken link or a missing
+anchor is a real defect here, not a nicety. The fast jobs must not depend on the firmware-build job.
 
 ## Adding a firmware module
 

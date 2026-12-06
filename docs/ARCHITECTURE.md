@@ -13,16 +13,17 @@ Node toolchain is build, flash and provision only.
  │  esp_http_server :80                                                                  │
  │   ├─ /mcp          mcp.c      JSON-RPC: initialize, tools/list (static), tools/call   │
  │   ├─ /api/*        routes     screen, events, alert, ask, presence, ha, device        │
- │   ├─ /health       public     minimal liveness                                        │
+ │   ├─ /debug/*      bearer     screen.ppm (PPM capture), click (replay a tap)          │
+ │   ├─ /health (and /) public   minimal liveness                                        │
  │   └─ (no /ws)      deleted    host protocol removed → frees DRAM                      │
  │  handlers → model / events / ha / store                                               │
- │   ├─ model.c       cyd_screen_t (8 rows, fixed arrays, no malloc) + JSON read/write;  │
- │   │                cyd_row_update() patches one row in place                          │
+ │   ├─ model.c       cyd_screen_t (8 rows, fixed arrays) + JSON read/write;             │
+ │   │                cyd_model_patch_row() patches one row in place                     │
  │   ├─ events.c      ring[16], prompt (1 pending), alerts; semaphores for waiters       │
  │   ├─ ha.c          esp_http_client → HA REST; poller task (5 s, ≤8 entities)           │
- │   ├─ store         screen model → SPIFFS (restore at boot)                            │
+ │   ├─ store         screen model → SPIFFS single slot (restore at boot)                │
  │   ├─ ui/           LVGL renderer: rows, modal, banner, status strip                    │
- │   └─ status/       RGB LED, backlight, heap heartbeat                                  │
+ │   └─ status/       RGB LED; heartbeat lives in app_main.c                              │
  └───────────────────────────────────────────────────────────────────────────────────────┘
         │  HTTP  GET /api/states/<entity>,  POST /api/services/<domain>/<service>
         ▼
@@ -59,17 +60,19 @@ the last screen before the network even starts.
 
 | Path | Responsibility |
 |---|---|
-| `main/app_main.c` | Init order: NVS → SPIFFS → display → touch → LVGL → restore cached screen → WiFi → HTTP server → HA poller. The panel is alive before the network. |
+| `main/app_main.c` | Init order as built: NVS → display → touch → capture → status LED → token → model → events → HA config → SPIFFS store mount → LVGL UI → serial provisioning task → restore cached screen (or compiled welcome) → WiFi → HTTP server → HA poller task → heartbeat task. The panel restores before the network. |
+| `main/app.c` | Compiled welcome and ready screens; row actions (action/toggle/stepper/status); `POST /debug/click` deferred tap; "agent replaced the screen" flag. |
 | `main/include/board.h` | Pin definitions, panel geometry, buffer bounds. One place for every hardware constant. |
-| `main/display/` | HSPI bus, ILI9341 init, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB. |
-| `main/touch/` | XPT2046 on the separate VSPI bus, NVS calibration, debounce, tap/long-press timing, panel-relative coordinates. |
-| `main/ui/` | `ui.c` screen lifecycle; `rows.c` the five row renderers; `modal.c` the `ask` overlay; `banner.c` alerts; `strip.c` status line (IP, HA health, presence, alert badge). Owns every rectangle. |
+| `main/display/` | HSPI bus, ILI9341 init with the CYD/Adafruit power/VCOM/gamma table, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB, **10 KB LVGL task stack**. |
+| `main/touch/` | XPT2046 on the separate VSPI bus, compile-time raw ranges (per-board; never copy another board's), debounce, panel-relative coordinates, no X mirror. |
+| `main/ui/` | `ui.c` screen lifecycle and the five row renderers, `ask` modal, alert banner, status strip, and status-line updates; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
 | `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
-| `main/events/` | `events.c` 16-entry ring with monotonic `seq` and a `dropped` counter; `prompt.c` the one-pending-prompt state machine and its semaphores; `alerts.c` banner/alerts and LED escalation. |
-| `main/net/` | `wifi.c` NVS credentials and reconnect; `httpd.c` `esp_http_server`, the bearer gate and REST routes; `mcp.c` JSON-RPC dispatch and the 15 tools; `ha.c` `esp_http_client`, per-entity poller, service calls. |
-| `main/store/` | `screen_store.c` two-slot SPIFFS cache, read-back verify, atomic NVS slot-pointer commit. |
-| `main/status/` | `led.c` RGB status (green idle / amber prompt / red error / blue agent call); `status.c` five-second heartbeat (`heap=`, `free_block=`, `layout=rev`, `wifi=`, `ha=`). |
-| `partitions.csv` | `factory` app **2.0 MB** + `storage` SPIFFS **~1.94 MB**, no OTA (D11). |
+| `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
+| `main/net/` | `wifi.c` NVS credentials and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes and `/debug/*`; `mcp.c` JSON-RPC dispatch and the 15 tools; `ha.c` `esp_http_client`, per-entity poller, service calls; `provision.c` serial NVS lines and the device token. |
+| `main/store/` | `screen_store.c` **single-slot** SPIFFS cache (`/spiffs/screen.json`); restored at boot, written on every accepted screen. (The plan's two-slot/read-back design is not implemented — see PLAN's known gaps.) |
+| `main/status/` | `status.c` RGB status LED (active-low). |
+| `json.c`, `args.c` | The bounded JSON cursor and top-level argument lookups shared by the model, MCP and REST paths. |
+| `partitions.csv` | `factory` app **2.0 MB** + `storage` SPIFFS **~1.94 MB** (0x1F0000), no OTA (D11). |
 
 There is no `proto/` directory: the host wire protocol was deleted, not ported. There is no
 `screenshot.c`: the device does not produce images (D10).
@@ -80,8 +83,8 @@ There is no `proto/` directory: the host wire protocol was deleted, not ported. 
 2. The bearer gate accepts it; `mcp.c`/`httpd.c` hands the body to `model_json.c`.
 3. The parser walks the body **in place** with a bounded cursor: ≤ 4 KB body, ≤ 3 KB screen, ≤ 8 rows,
    field lengths enforced, unknown fields rejected with a `400` naming the field (I3).
-4. `model.c` fills `cyd_screen_t`, assigns `rev = previous + 1`, and `store/screen_store.c` writes the
-   inactive SPIFFS slot, reads it back, then commits the NVS slot pointer (I6).
+4. `model.c` fills `cyd_screen_t`, assigns `rev = previous + 1`, and `store/screen_store.c` overwrites
+   `/spiffs/screen.json` with the serialised model (a single slot; see I6's known gap).
 5. `ui/` rebuilds the row widgets. `screen_set` may rebuild the screen; `row_update` patches one row's
    value/tone/label in place, so a polled sensor does not flicker (I2).
 6. The handler returns `{rev}`. A reboot after this point restores and renders the same screen.
@@ -90,14 +93,15 @@ Steps 1–6 are the whole feature, and none of them involves a second machine.
 
 ## Data flow: "a touch answers an ask"
 
-1. An agent calls `ask` with a question and options. `prompt.c` records the single pending prompt and
-   `ui/modal.c` draws it over the current screen.
-2. The request handler called `httpd_req_async_handler_begin()` and is parked on a semaphore, so the
-   HTTP worker is free for other requests (I10).
+1. An agent calls `ask` with a question and options. `events.c` records the single pending prompt and
+   `ui/ui.c` draws the modal over the current screen.
+2. The request handler parks on a semaphore for up to 25 s. **Known gap:** v1 does *not* use
+   `httpd_req_async_handler_begin()` (I10); it holds one `esp_http_server` worker for the wait, so
+   other requests are served by the remaining workers. The response still returns in the same call.
 3. XPT2046 interrupt → `touch/` debounces and maps the point to an option rectangle in the modal.
-4. On a tap, `prompt.c` resolves the waiter with the option id, appends an `answer` event to the ring,
-   and `ui/modal.c` removes the modal.
-5. The async handler writes `{promptId, option}` and returns it **in the same tool call**. If the
+4. On a tap, `events.c` resolves the waiter with the option id, appends an `answer` event to the ring,
+   and `ui/ui.c` removes the modal.
+5. The handler writes `{promptId, option}` and returns it **in the same tool call**. If the
    25 s call window expires first, it returns `{promptId, timeout:true}` and the prompt stays pending
    for `wait_for_answer` or `cancel_prompt`.
 
@@ -109,8 +113,9 @@ The prompt has a 5-minute lifetime after which it auto-cancels and the panel ret
 1. `ha.c` starts after WiFi is up and staggers its first poll; it never blocks the LVGL task.
 2. Every 5 s it calls `GET /api/states/<entity>` for each bound row — never the full `/api/states`
    dump, which is too large for the 2 KB response buffer (I11). At most 8 bound entities.
-3. The state string (and unit/attributes the row needs) is copied into the row via
-   `cyd_row_update()`; LVGL redraws only that row.
+3. The state string is copied into the row via `cyd_model_set_row_value()` (status rows) or
+   `cyd_model_set_row_on()` (toggle rows); LVGL redraws only that row. The poller reads the
+   per-entity `state` string only — attributes are not parsed in v1.
 4. A tap on a `toggle`/`stepper`/HA `action` sends `POST /api/services/<domain>/<service>` with
    `{"entity_id": …}` and optional data, then emits an event.
 5. A failed poll marks HA `down`; bound rows render `—` with a red dot and retries back off. Recovery
@@ -185,12 +190,38 @@ the display during init; see [`DEBUGGING.md`](DEBUGGING.md#display-initialises-t
 GPIO22/27 free (plus input-only 35), v1 adds no buttons, no key matrix and no audio — the speaker is
 deferred even though the amplifier is wired.
 
+## Display hardware (bring-up findings)
+
+The panel is **ILI9341**, not ST7789: the ESPHome build for this board also compiles the ST7789
+driver, which is not evidence of the controller. Driving it as ST7789 produced portrait, corrupted
+output. Full write-up: [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md). The two findings that cost real
+time:
+
+- **IDF's default ILI9341 VCOM/gamma table washes this panel grey.** `display.c` passes the classic
+  CYD/Adafruit vendor init sequence through `ili9341_vendor_config_t.init_cmds`; the dark theme's
+  blacks are correct with it and lifted without it. Fix the panel init, never the theme.
+- **A 2 KB local in an LVGL tap handler overflowed a 6 KB task stack and rebooted the board.** The
+  LVGL task stack is **10 KB** (`port_config.task_stack`). The symptom is a tap event in the ring
+  with no following `model: screen set` line and then a fresh boot.
+
+Also unchanged: MADCTL is inert on this unit, so orientation is corrected by flipping **pixels** in
+`mirror_flush()`; colour order is **RGB**; there is no hardware reset pin.
+
+### Development endpoints
+
+Two bearer-gated routes exist for bring-up only, not as product API:
+
+- `GET /debug/screen.ppm` — streams the LVGL framebuffer as a 320×240 PPM (`P6`) via the flush hook;
+  no full framebuffer is allocated.
+- `POST /debug/click {"id":"<row>"}` — replays a row action from the LVGL task without a physical tap
+  (used to reproduce the stack overflow above).
+
 ## Storage and state
 
 | Location | Holds | Authority |
 |---|---|---|
-| NVS | WiFi credentials, HA base URL, HA long-lived token, device API token, touch calibration, screen-slot pointer | device-local, **authoritative** |
-| SPIFFS `storage` | screen record in two slots (inactive slot written, read back, then pointer committed) | **cache**, always replaceable |
+| NVS | WiFi credentials, HA base URL, HA long-lived token, device API token (`cyd` namespace) | device-local, **authoritative** |
+| SPIFFS `storage` | the screen JSON in **one file** (`/spiffs/screen.json`), overwritten on each accepted screen | **cache**, always replaceable |
 | RAM | `cyd_screen_t`, event ring[16], pending prompt, alerts, presence, HA state | live state; ring lost on reboot |
 | Flash (image) | firmware, default boot screen, static `tools/list` JSON | read-only |
 
@@ -205,7 +236,7 @@ secrets are not serialised into SPIFFS (I9).
 | Serial host link + press queue | There is no host to queue presses for. A tap resolves locally or emits into the device ring. ~2 KB returned. |
 | `HELLO` / `HELLO_ACK` / `LAYOUT` / `PRESS` / `SET_PAGE` | The host protocol's whole vocabulary. `screen_set`/`row_update` and the event ring replace it with fewer states. |
 | Host daemon, profiles, action executor | State and action semantics moved to the device (D01); the host no longer exists at runtime. |
-| `screenshot.c` / framebuffer dump | No on-device PNG (D10); verification is the screen model + simulator + human. |
+| `screenshot.c` / framebuffer dump | No on-device PNG (D10); verification is the screen model + panel (and the `/debug/screen.ppm` dev hook). There is no simulator yet. |
 | mDNS responder | Did not fit on the prior board (944-byte DRAM overflow) and has no consumer here; the device prints its IP (D08). |
 | Layout grid / theme tokens / icon pipeline | Replaced by the row model (D02). Icons are deferred; v1 rows are text and controls only. |
 

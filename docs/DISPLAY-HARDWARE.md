@@ -4,8 +4,11 @@
 **Panel:** ILI9341-class, 320×240 landscape, RGB element order, inversion off.
 **Touch:** XPT2046 on its own SPI bus (SPI3).
 
-This note records a real bring-up finding so it is not rediscovered: the panel needs the CYD's
-vendor power/VCOM/gamma table, and the IDF component default is not enough.
+This note records real bring-up findings so they are not rediscovered. **Verified on hardware** on the
+accepted unit. It is the detail behind the panel entries in
+[`ARCHITECTURE.md`](ARCHITECTURE.md#display-hardware-bring-up-findings) and
+[`DEBUGGING.md`](DEBUGGING.md), and it covers both findings: the washed-out VCOM/gamma and the
+LVGL-stack tap reboot.
 
 ## Symptom
 

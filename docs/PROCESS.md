@@ -44,15 +44,15 @@ Run this before the final report or PR. Each row is concrete; a row that does no
 
 | # | Check | Pass condition | How to verify |
 |---|---|---|---|
-| 1 | **No secrets** | No credential, token, key, SSID or password in the diff, docs, logs or fixtures. Placeholders only: `<ssid>`, `<ha-token>`, `<device-token>`. | `npm run check:secrets` (planned) or `git diff` plus a targeted grep |
+| 1 | **No secrets** | No credential, token, key, SSID or password in the diff, docs, logs or fixtures. Placeholders only: `<ssid>`, `<ha-token>`, `<device-token>`. | `npm run check:secrets` |
 | 2 | **Bearer gate** | Every route except `GET /health` passes the one gate; `GET /mcp` is `405`. | Route-table review or the test that enumerates routes and asserts `401` without a token |
 | 3 | **Secrets only in NVS** | HA long-lived token and device API token are read from NVS at use time; never in the repo, a screen document, an event, a log line or a prompt. | Grep the diff; review every log statement that touches config |
 | 4 | **Bounded JSON** | Request body ≤ 4 KB, screen ≤ 3 KB, in-place parse, no `malloc` in the model or protocol path; malformed input is rejected whole. | `npm run fw:test`; code review of the parser |
 | 5 | **No full framebuffer** | Partial draw buffers only, ≤ 15 KB; no 320×240×2 allocation. | Code review; build-time assert where available |
 | 6 | **Async asks** | `ask` and `wait_for_answer` use `httpd_req_async_handler_begin()` and a semaphore; the HTTP worker is never stalled. | Code review; concurrent `ask` + `device_status` check at M4 |
 | 7 | **Per-entity HA** | Polls use `GET /api/states/<entity>` only, ≤ 8 entities, 5 s, staggered; never the full dump. | `net/ha.c` review; request-line test |
-| 8 | **Tests and simulator** | `npm run fw:test` green; `npm run sim:check` green for UI changes. | The commands, or an explicit N/A for a docs-only session |
-| 9 | **Docs integrity** | `npm run check:docs` green: links, anchors, decision index, README script coverage. | The command, or the link/anchor check used before M0 |
+| 8 | **Tests and simulator** | `npm run fw:test` green. There is no simulator yet, so a UI change is confirmed on the panel (and `/debug/screen.ppm`), not by a pixel diff. | `npm run fw:test`; an explicit N/A for a docs-only session |
+| 9 | **Docs integrity** | `npm run check:docs` green: local links and heading anchors resolve. | `npm run check:docs` |
 | 10 | **Threat model current** | New route, asset, credential or trust boundary is reflected in the threat model. | Diff review against [`threat-models/device.md`](threat-models/device.md) |
 
 ### Static checks are always in scope

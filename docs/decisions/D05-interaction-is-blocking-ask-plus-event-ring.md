@@ -57,8 +57,9 @@ Interaction has three pieces:
 - Out-of-turn `alert` and `user_call` reach an agent **only when something polls**. This is an honest
   limit, documented in [`MCP-API.md`](../MCP-API.md) and [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 - Clients must allow ≥ 30 s for a call that can block 25 s.
-- Replacing a pending prompt must resolve the old call with a distinct outcome; the exact shape is
-  still open (see [`MCP-API.md`](../MCP-API.md#open-contract-questions)).
+- Replacing a pending prompt must resolve the old call with a distinct outcome; v1 uses
+  `{"promptId":<id>,"replaced":true}` (see
+  [`MCP-API.md`](../MCP-API.md#resolved-contract-questions-as-implemented)).
 - The plan uses the word “durable” for the ring; it is durable within a boot only. Event persistence
   across reboot is deferred.
 </content>

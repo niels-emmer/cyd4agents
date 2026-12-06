@@ -24,15 +24,23 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 ---
 
-## Open questions
+## Resolved during implementation
 
-Recorded so they are not silently decided:
+The v1 firmware decided these; the contract in [`MCP-API.md`](MCP-API.md) records the actual shapes:
 
-- **`rev` ownership** when a client posts a screen that carries a `rev` (see
-  [`MCP-API.md`](MCP-API.md#open-contract-questions)).
-- **The replaced-`ask` result shape** and the `events/wait` timeout.
-- **Whether an always-on subscriber** (for out-of-turn alerts and `user_call`) will exist, and on
-  which host. The event ring is designed so it can be added without a protocol change (D05).
+- **`rev` ownership** — the device owns it; an incoming `rev` is ignored.
+- **Replaced `ask`** — `{"promptId":<id>,"replaced":true}`; options are 1–4.
+- **`events/wait` timeout** — 25 000 ms default/max.
+- **`alert.tone`** — a tone name (`ok`/`warn`/`err`/`muted`), default `warn`; not `info`/`urgent`.
+
+## Still open
+
+- **An always-on subscriber** (for out-of-turn alerts and `user_call`) — will it exist, and on which
+  host? The event ring is designed so it can be added without a protocol change (D05).
 - **Icons** — deferred until a PSRAM (ESP32-S3) board is on the table (D12 is about text input, but
   the same panel and DRAM constrain icons).
+- **The I6/I10/I3 deviations** recorded in [`PLAN.md`](PLAN.md#known-gaps) — implement the target or
+  supersede it with a decision; do not leave them implicit.
+
+No entry here is rewritten once accepted; a changed choice is a new `D<n>` that supersedes it.
 </content>

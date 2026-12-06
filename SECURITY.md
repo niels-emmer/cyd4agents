@@ -26,7 +26,7 @@ and — through HA — do anything that particular HA token is allowed to do.
 
 | Control | What it does |
 |---|---|
-| **Bearer token on every route except `/health`** | One gate in front of the whole HTTP surface (I8). A route registered outside it is a defect. |
+| **Bearer token on every `/api/*`, `/mcp` POST and `/debug/*` route** | One gate in front of the HTTP surface (I8). A route registered outside it is a defect. `GET /health` (and its `GET /` alias) is public; unknown paths return an unauth `404`. |
 | **Plain HTTP on a trusted LAN** | Deliberate; TLS is absent because the ESP32 has no PSRAM and a server handshake does not fit (D07). Not safe on an untrusted network. |
 | **Secrets only in NVS** | WiFi password, HA long-lived token and device API token are written over the serial console, never compiled in, never in the repo, never in a screen document (I9). |
 | **Bounded parsing** | Fixed buffers, in-place JSON cursor, 4 KB request cap, 3 KB screen cap, 8 rows. Malformed or oversized input is rejected with `400`, not partially applied (I3). |
@@ -76,7 +76,7 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
   Both land in NVS. Do not echo them into shell history if you can avoid it, and never paste them into
   an agent prompt.
 - The repository contains **placeholders only**: `<ssid>`, `<ha-token>`, `<device-token>`.
-- CI runs a secret scan from M0. If it flags anything, treat it as a real finding.
+- CI runs `npm run check:secrets`. If it flags anything, treat it as a real finding.
 - To rotate: re-provision the line, then revoke the old HA token in Home Assistant. There is no
   remote rotation endpoint, deliberately.
 

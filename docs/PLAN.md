@@ -7,9 +7,12 @@ Milestone order for v1. Design lives in [`ARCHITECTURE.md`](ARCHITECTURE.md), ru
 Every milestone ends on a check an agent can run itself. A milestone is not done because the code
 compiles; it is done when its check passes on the real device where the check requires one.
 
-**Repository state:** documentation only. This commit seeds the docs and decisions; no milestone is
-implemented, and no `package.json`, firmware, simulator or tests exist yet. Each status line says so
-explicitly rather than implying progress.
+**Repository state (v1):** firmware + docs + host tests exist and the firmware is accepted on
+hardware (board live at `http://192.168.101.220`, `/health` returns live heap). M0–M5 are essentially
+delivered. Known gaps are called out per milestone and collected under [Known gaps](#known-gaps):
+**Home Assistant is unconfigured** on the accepted unit, there is **no simulator**, the screen store
+is **single-slot**, and blocking `ask` holds an HTTP worker rather than using the async API. Do not
+read a target as already true.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -21,7 +24,7 @@ build, host tests, docs link check, secret check.
 **Done when:** `npm run fw:build` emits `cyd4agents.bin`; `npm run fw:test` is green; CI is green;
 the secret scan finds nothing.
 
-**Status: not started.** The governance docs (this commit) are the only content.
+**Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `check:secrets`, `check:docs` and CI's fast jobs exist; the firmware builds and flashes. The firmware-build job is the separate Docker/network job. **No simulator**, so the visual-gate half of M0/M6 is still absent.
 
 ## M1 — on-device server bring-up
 
@@ -34,7 +37,7 @@ bearer gate around everything else, and a five-second heartbeat logging `heap=`,
 re-provisioning works; a boot with no WiFi still renders the default screen; a request without the
 token gets `401` on every non-`/health` route.
 
-**Status: not started.**
+**Status: delivered.** `/health` returns live heap; serial provisioning stores `CYDWIFI`/`CYDHA`/`CYDTOKEN`; no-WiFi boot renders the welcome screen; every gated route returns `401` without the token. `GET /` also returns the health body (a public alias) — see Known gaps.
 
 ## M2 — screen model + renderer
 
@@ -46,7 +49,7 @@ default boot screen, and REST `/api/screen` + `/api/screen/row/{id}`.
 flicker; a reboot restores the screen; the simulator diff is within tolerance; malformed/oversized
 documents return `400` and change nothing.
 
-**Status: not started.**
+**Status: delivered, with a store gap.** All five row types render, `row_update` patches in place, `screen_set` bumps `rev`, and `/api/screen` + `/api/screen/row/{id}` work. **The store is single-slot**, not two-slot + NVS pointer, so a torn write can lose the cache (I6 gap). The simulator diff in the done-when line did not happen (no simulator).
 
 ## M3 — MCP layer
 
@@ -57,7 +60,7 @@ JSON-RPC test).
 **Done when:** an MCP client lists 15 tools and runs `screen_set` then `screen_get` over WiFi; a
 missing token is `401`; an unknown method is `-32601`.
 
-**Status: not started.**
+**Status: delivered.** An MCP client lists 15 tools, `screen_set`/`screen_get` work over WiFi, an unknown method is `-32601`, and a missing token is `401`.
 
 ## M4 — events, prompts, alerts (the interaction heart)
 
@@ -68,7 +71,7 @@ via `httpd_req_async_handler_begin()`; `presence`; `user_call`; LED and 30 s esc
 timeout leaves the prompt and `wait_for_answer` continues; `alert` shows and dismisses; concurrent
 requests do not deadlock; ring overflow is counted; a second `ask` replaces the first with an event.
 
-**Status: not started.**
+**Status: delivered, with an async gap.** Ring/`events_get`, alerts/banner, `ask`/`wait_for_answer`/`cancel_prompt`, presence, `user_call` and LED escalation work on hardware. **`ask` does not use `httpd_req_async_handler_begin()`**; it holds one HTTP worker for ≤25 s (I10 gap). Ring overflow is host-tested and `dropped` is returned by `events_get`.
 
 ## M5 — Home Assistant
 
@@ -79,8 +82,8 @@ requests do not deadlock; ring overflow is counted; a second `ask` replaces the 
 light; a scene button works; HA down shows `—` and recovers; a TLS-only HA is documented as a blocker,
 not worked around.
 
-**Status: not started.** Blocked on the plan's open items 1–2 (HA base URL confirmed plain HTTP, and
-a token), which are human-provided.
+**Status: client delivered; HA unconfigured on the accepted unit.** `esp_http_client`, `ha_states`/`ha_call`/`ha_scenes`, the 5 s ≤8-entity poller and toggle/stepper service calls are implemented, but **no `CYDHA` line has been stored**, so testing a real light change has not been run here. `domain`/`service` are length-bounded, not charset-validated. `ha_states` returns `state` only (no attrs).
+
 
 ## M6 — hardware polish, persistence, docs
 
@@ -90,7 +93,7 @@ brought up to date against the built behaviour; secret check green.
 
 **Done when:** the full acceptance matrix passes on device and CI is green.
 
-**Status: not started.**
+**Status: partial.** Brightness, RGB status, WiFi backoff, offline render and the two `/debug` endpoints exist. **Brightness is not persisted** across reboot; **the simulator is not implemented**, so CI's visual gate is missing. Docs are reconciled to the built behaviour; the secret scan and docs check are green.
 
 ## M7 — agent ergonomics
 
@@ -100,7 +103,7 @@ Cursor, `mcp-remote`); the optional dev CLI; a default-experience write-up; the 
 **Done when:** an agent given only `http://<ip>/mcp` and the token can show a screen, ask a question,
 and control an HA light without reading this repository.
 
-**Status: not started.**
+**Status: partial.** `AGENTS.md`, `README.md`, `mcp-remote` client guidance and the MCP/REST contract exist. No dev CLI and no full client-config sample set yet.
 
 ## Acceptance matrix (run at M6)
 
@@ -120,6 +123,25 @@ and control an HA light without reading this repository.
 | 12 | Boot with no WiFi renders the cached screen | device |
 | 13 | Ring overflow is counted and ordered | host test + device |
 | 14 | `sim:check` passes in CI | host |
+
+## Known gaps
+
+Recorded so the delivered milestones are not overclaimed. Each is a defect/follow-up, not a hidden
+caveat; the audit in [`AUDIT.md`](AUDIT.md) cross-references them.
+
+| # | Gap | Plan target |
+|---|---|---|
+| G1 | Screen store is **single-slot** `/spiffs/screen.json`; no read-back, no NVS slot pointer | two-slot atomic store (I6) |
+| G2 | HTTP/MCP use bounded per-request `malloc` for body/response | static fixed buffers (I3) |
+| G3 | `ask` blocks one HTTP worker; no `httpd_req_async_handler_begin()` | async handler (I10) |
+| G4 | `ha_call` `domain`/`service`/`entity_id` not charset-validated | validated before URL/body |
+| G5 | `set_brightness` is applied but not persisted | persisted in NVS |
+| G6 | `GET /` is public (health body) and unknown paths return unauth `404` | `/health` the only public route |
+| G7 | Bearer compare is `strcmp` (non-constant-time) | constant-time compare |
+| G8 | No simulator; no automated visual gate | `sim:check` in CI |
+| G9 | Event ring is RAM-only | durable history (deferred anyway) |
+| G10 | HA `attrs`/`attr` unused; `ha_states` only returns bound entities | attributes/any-entity read |
+| G11 | HA unconfigured on the accepted unit (no URL/token stored) | M5 hardware check |
 
 ## Risks
 
@@ -151,7 +173,8 @@ rows in v1 — revisit on a PSRAM board).
 2. **HA long-lived token** — provisioned over serial, never committed.
 3. **Always-on subscriber?** If urgent alerts/`user_call` should wake an agent out of turn, name the
    host it runs on. Otherwise interaction stays in-turn, which is fully functional via `ask`.
-4. **Contract questions in [`MCP-API.md`](MCP-API.md#open-contract-questions)** — `rev` ownership, the
-   replaced-`ask` shape, `events/wait` timeout, alert tones and modal limits. Decide them at the
-   milestone that first needs them; do not let an implementation decide silently.
+4. **Contract questions** — the `rev` ownership, replaced-`ask` shape, `events/wait` timeout, alert
+   tones and modal limits were decided during implementation; see
+   [`MCP-API.md`](MCP-API.md#resolved-contract-questions-as-implemented). The remaining deviations
+   are listed at [`MCP-API.md`](MCP-API.md#known-implementation-deviations).
 </content>
