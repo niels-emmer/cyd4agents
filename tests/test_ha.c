@@ -133,9 +133,68 @@ static void check_format(void) {
     CHECK_EQ_INT(cyd_ha_format_state_entry("light.kitchen", "on", NULL, tiny, sizeof(tiny)), -1);
 }
 
+static void check_config(void) {
+    // URL must be plain HTTP and include a host.
+    CHECK(cyd_ha_url_problem("http://192.168.101.10:8123") == NULL);
+    CHECK(cyd_ha_url_problem("http://homeassistant.local:8123") == NULL);
+    CHECK(cyd_ha_url_problem("http://ha:8123/") == NULL);
+    CHECK(cyd_ha_url_problem(NULL) != NULL);
+    CHECK(cyd_ha_url_problem("") != NULL);
+    CHECK(cyd_ha_url_problem("http://") != NULL);
+    CHECK(cyd_ha_url_problem("ftp://ha:8123") != NULL);
+    CHECK(cyd_ha_url_problem("HTTP://ha:8123") != NULL);
+    CHECK(cyd_ha_url_problem("http://ha 8123") != NULL);
+    const char *https_problem = cyd_ha_url_problem("https://ha:8123");
+    CHECK(https_problem != NULL);
+    CHECK(https_problem != NULL && strstr(https_problem, "plain-HTTP") != NULL);
+
+    // Token: non-empty and within the NVS field size.
+    CHECK(cyd_ha_token_problem("abc123") == NULL);
+    CHECK(cyd_ha_token_problem(NULL) != NULL);
+    CHECK(cyd_ha_token_problem("") != NULL);
+    char long_token[300];
+    memset(long_token, 'a', sizeof(long_token) - 1);
+    long_token[sizeof(long_token) - 1] = '\0';
+    CHECK(cyd_ha_token_problem(long_token) != NULL);
+
+    char long_url[120];
+    memset(long_url, 'a', sizeof(long_url) - 1);
+    long_url[sizeof(long_url) - 1] = '\0';
+    CHECK(cyd_ha_url_problem(long_url) != NULL);
+
+    // The read side never exposes a token, only whether one is set.
+    cyd_ha_config_t current = cyd_ha_config_get();
+    CHECK(!current.configured);
+    CHECK(!current.has_token);
+    CHECK_STR(current.url, "");
+
+    // An https:// config is refused before any NVS write, with the plain-HTTP message.
+    cyd_ha_config_result_t result = cyd_ha_config_set("https://ha:8123", "token");
+    CHECK(!result.ok);
+    CHECK_CONTAINS(result.error, "plain-HTTP");
+    CHECK(!result.has_token);
+
+    // An empty token is refused too.
+    result = cyd_ha_config_set("http://ha:8123", "");
+    CHECK(!result.ok);
+    CHECK_CONTAINS(result.error, "token");
+
+    // A valid URL passes validation and reaches the store (which fails in the host stub).
+    result = cyd_ha_config_set("http://ha:8123", NULL);
+    CHECK(!result.ok);
+    CHECK_CONTAINS(result.error, "store");
+
+    // With neither field there is nothing to change: the effective config is returned.
+    result = cyd_ha_config_set(NULL, NULL);
+    CHECK(result.ok);
+    CHECK_STR(result.url, "");
+    CHECK(!result.has_token);
+}
+
 int main(void) {
     check_request_charset();
     check_parse();
     check_format();
+    check_config();
     TEST_SUMMARY();
 }

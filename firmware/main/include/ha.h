@@ -15,6 +15,34 @@ bool cyd_ha_connected(void);
 bool cyd_ha_valid_name(const char *text);
 bool cyd_ha_valid_entity(const char *text);
 
+// Runtime-configurable HA endpoint. The token is accepted and stored but never returned or logged.
+typedef struct {
+    char url[97];
+    bool configured;
+    bool has_token;
+} cyd_ha_config_t;
+
+typedef struct {
+    bool ok;
+    char url[97];
+    bool has_token;
+    char error[128];  // client-safe reason, empty on success
+} cyd_ha_config_result_t;
+
+// Pure validation: NULL when the value is acceptable, otherwise a client-safe reason. A URL must be
+// plain http:// (this MCU has no TLS client); an https:// URL gets a "use the LAN plain-HTTP
+// endpoint" message.
+const char *cyd_ha_url_problem(const char *url);
+const char *cyd_ha_token_problem(const char *token);
+
+// Returns the effective configuration; never includes the token, only whether one is set.
+cyd_ha_config_t cyd_ha_config_get(void);
+
+// Applies a new url and/or token (NULL keeps the current value), persists to the same NVS keys the
+// serial `CYDHA` line uses (namespace `cyd`: `ha_url`, `ha_token`), re-initialises the client and
+// starts polling if it was not running. Never logs the token.
+cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token);
+
 // The fixed, bounded attribute subset ha_states returns. HA's full attributes object does not fit
 // the device's response buffers, so only these five keys are kept (documented in MCP-API).
 typedef struct {

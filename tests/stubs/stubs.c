@@ -206,6 +206,18 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, siz
     return ESP_FAIL;
 }
 
+esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value) {
+    (void)handle;
+    (void)key;
+    (void)value;
+    return ESP_FAIL;
+}
+
+esp_err_t nvs_commit(nvs_handle_t handle) {
+    (void)handle;
+    return ESP_FAIL;
+}
+
 void nvs_close(nvs_handle_t handle) {
     (void)handle;
 }

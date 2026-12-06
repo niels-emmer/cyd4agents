@@ -28,6 +28,8 @@ static volatile bool s_up;
 static SemaphoreHandle_t s_lock;
 
 static bool load_config(void) {
+    s_base_url[0] = '\0';
+    s_token[0] = '\0';
     nvs_handle_t handle;
     if (nvs_open(HA_NS, NVS_READONLY, &handle) != ESP_OK) {
         return false;
@@ -40,6 +42,26 @@ static bool load_config(void) {
                             s_token[0] != '\0';
     nvs_close(handle);
     return have_url && have_token;
+}
+
+// Writes only the keys the caller supplied, to the same namespace/key pair provision.c uses.
+static bool save_config(const char *url, const char *token) {
+    nvs_handle_t handle;
+    if (nvs_open(HA_NS, NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    bool ok = true;
+    if (url != NULL && nvs_set_str(handle, HA_KEY_URL, url) != ESP_OK) {
+        ok = false;
+    }
+    if (ok && token != NULL && nvs_set_str(handle, HA_KEY_TOKEN, token) != ESP_OK) {
+        ok = false;
+    }
+    if (ok && nvs_commit(handle) != ESP_OK) {
+        ok = false;
+    }
+    nvs_close(handle);
+    return ok;
 }
 
 void cyd_ha_start(void) {
@@ -80,6 +102,28 @@ bool cyd_ha_valid_entity(const char *text) {
         return false;
     }
     return true;
+}
+
+const char *cyd_ha_url_problem(const char *url) {
+    if (url == NULL || url[0] == '\0') return "url is required";
+    if (strlen(url) >= sizeof(s_base_url)) return "url is too long";
+    if (strncmp(url, "https://", 8) == 0) {
+        return "https is not supported; use the LAN plain-HTTP endpoint";
+    }
+    if (strncmp(url, "http://", 7) != 0) return "url must start with http://";
+    if (url[7] == '\0') return "url must include a host";
+    for (const char *p = url; *p != '\0'; p++) {
+        if ((unsigned char)*p <= 0x20) {
+            return "url must not contain spaces or control characters";
+        }
+    }
+    return NULL;
+}
+
+const char *cyd_ha_token_problem(const char *token) {
+    if (token == NULL || token[0] == '\0') return "token is required";
+    if (strlen(token) >= sizeof(s_token)) return "token is too long";
+    return NULL;
 }
 
 static esp_err_t request(const char *method, const char *path, const char *body, char *out,
@@ -477,7 +521,72 @@ static void poll_task(void *arg) {
     }
 }
 
+static bool s_poll_started;
+
+static void poll_start_once(void) {
+    if (!s_configured || s_poll_started) return;
+    s_poll_started = xTaskCreate(poll_task, "ha_poll", 6144, NULL, 2, NULL) != 0;
+}
+
 void cyd_ha_poll_start(void) {
-    if (!s_configured) return;
-    xTaskCreate(poll_task, "ha_poll", 6144, NULL, 2, NULL);
+    poll_start_once();
+}
+
+cyd_ha_config_t cyd_ha_config_get(void) {
+    cyd_ha_config_t config;
+    memset(&config, 0, sizeof(config));
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    snprintf(config.url, sizeof(config.url), "%s", s_base_url);
+    config.configured = s_configured;
+    config.has_token = s_token[0] != '\0';
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    return config;
+}
+
+cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token) {
+    cyd_ha_config_result_t result;
+    memset(&result, 0, sizeof(result));
+
+    if (url == NULL && token == NULL) {
+        // Nothing to change: report the effective configuration.
+        const cyd_ha_config_t current = cyd_ha_config_get();
+        result.ok = true;
+        snprintf(result.url, sizeof(result.url), "%s", current.url);
+        result.has_token = current.has_token;
+        return result;
+    }
+
+    if (url != NULL) {
+        const char *problem = cyd_ha_url_problem(url);
+        if (problem != NULL) {
+            snprintf(result.error, sizeof(result.error), "%s", problem);
+            return result;
+        }
+    }
+    if (token != NULL) {
+        const char *problem = cyd_ha_token_problem(token);
+        if (problem != NULL) {
+            snprintf(result.error, sizeof(result.error), "%s", problem);
+            return result;
+        }
+    }
+
+    if (!save_config(url, token)) {
+        snprintf(result.error, sizeof(result.error),
+                 "could not store home assistant configuration");
+        return result;
+    }
+
+    if (s_lock == NULL) s_lock = xSemaphoreCreateMutex();
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_configured = load_config();
+    s_up = false;
+    snprintf(result.url, sizeof(result.url), "%s", s_base_url);
+    result.has_token = s_token[0] != '\0';
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+
+    result.ok = true;
+    // A device that was unconfigured at boot starts polling now that it has credentials.
+    poll_start_once();
+    return result;
 }
