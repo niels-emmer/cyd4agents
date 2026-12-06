@@ -155,6 +155,15 @@ and the section matches `tools/list` (18 tools).
 
 **Status: done.**
 
+## M10 — Interface polish (LVGL 9.6)
+
+**TODO (planned, not implemented):** design system (spacing, typography from the baked Montserrat
+fonts, tone colours), pressed/toggle/stepper animations, modal + banner motion, status strip, theme
+presets, and icons via LVGL's built-in symbol font (no bitmaps). **Slate is the default theme; Paper
+is a runtime preset; adopt Contrast's type scale and touch targets within Slate (larger values,
+≥ 32 px rows, ≥ 40 px in contrast); all three (slate / paper / contrast) are runtime-selectable theme
+presets.** Constraints: 320×240, no PSRAM, partial draw buffers only, ~79 KB heap.
+
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
 | # | Check | Needs |

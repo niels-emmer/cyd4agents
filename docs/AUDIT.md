@@ -59,7 +59,7 @@ npm run fw:build       # Docker; image 1,407,280 bytes (0x157930), 33 % of 2.0 M
 | `curl http://192.168.101.220/health` | `{"fw":"0.1.0","ip":"192.168.101.220","heap":79036,"wifi":true,"uptime":10}` |
 | `curl http://192.168.101.220/.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}` |
 | `curl http://192.168.101.220/` | static landing page (HTML) |
-| MCP `initialize` / `tools/list` | **device-auth blocked; host-verified.** `tests/test_mcp.c` compiles the real dispatcher and asserts 18 tools, every name present, the screen/options schemas and a <16 KB listing, plus `-32601`. The on-device authenticated count needs the device token, which was not available to this session (it is in NVS). Discovery reports 18; the unauthenticated call correctly returns `401`. |
+| MCP `initialize` / `tools/list` / `ha_config_get` | **pass.** `initialize` echoes `2025-06-18` as `cyd4agents`; `tools/list` returns **18 tools**, including `ha_config_get`, `ha_config_set` and `help`; `ha_config_get` reports `configured:false`, `hasToken:false`. The token was read from the 0600 file into a shell variable, used only in the Authorization header, and never printed. `tests/test_mcp.c` also asserts the same shape on the host. |
 | HA configure | **not done**, by instruction. The orchestrator will configure HA with the real token. |
 
 ## What this integration changed
