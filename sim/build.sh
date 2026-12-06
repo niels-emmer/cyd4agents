@@ -34,10 +34,12 @@ CFLAGS="-std=c11 -O1 -g -Wall -Wno-unused-parameter -Wno-unused-function \
   -I $LVGL \
   -DLV_CONF_INCLUDE_SIMPLE=1"
 
+# lv_conf.h selects which fonts exist, so a change there invalidates every object (the cache does
+# not track headers). Without this an added LV_FONT_MONTSERRAT_* links the new font as undefined.
 compile() {
   src=$1
   obj=$2
-  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ "$SIM/lv_conf.h" -nt "$obj" ]; then
     $CC $CFLAGS -c "$src" -o "$obj"
   fi
 }

@@ -225,8 +225,14 @@ no waiter for 10 s it is dismissed, the modal clears, and a `prompt_expired` eve
 `replaced` event. The prompt is also auto-cancelled after 5 minutes. If a waiter loses a race to a
 cancellation, the tool returns an `isError` result with `"prompt was cancelled"`.
 
-The handler runs off the HTTP worker (`httpd_req_async_handler_begin()`), so the wait does not tie up
-the worker pool (I10). The **client's** HTTP timeout must still be ≥ 30 s.
+The **client's** HTTP timeout must still be ≥ 30 s.
+
+> **Known gap.** Only the REST mirrors (`POST /api/ask`, `POST /api/ask/{id}/wait`) run the wait off
+> the HTTP worker (`httpd_req_async_handler_begin()`). An MCP `tools/call` `ask` is dispatched
+> synchronously by `mcp_post()`, so it parks the single `esp_http_server` worker for the whole window
+> and every other route — `/health`, `/debug/screen.ppm`, `/debug/click`, a second `ask` — is
+> unreachable until it returns. Use the REST mirror when another call has to overlap. See
+> [PLAN.md](PLAN.md) G13 and [AUDIT.md](AUDIT.md) F16.
 
 #### `wait_for_answer`
 
@@ -439,8 +445,8 @@ itself**, not `{"screen": …}`.
 | `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated); a pending prompt's option id answers it |
 
 `GET /api/events?after=0` and `POST /api/events/wait` exist so a script can follow taps without an
-MCP client. `POST /api/events/wait` uses the same async-handler pattern as `ask`, so it does not hold
-a worker for its ≤ 25 s window.
+MCP client. `POST /api/events/wait` uses the same async-handler pattern as the REST `ask` mirror, so
+it does not hold a worker for its ≤ 25 s window.
 
 Unknown paths are gated: unauthenticated → `401`, authenticated → `404`. `GET /mcp` is `405` with
 `Allow: POST`.

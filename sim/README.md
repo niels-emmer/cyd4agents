@@ -78,7 +78,7 @@ reference. `sim:check` picks up every `*.json` automatically; there is no list t
 
 **Covers:** row layout and sizing (1–8 rows, dividers), every row type (`status`, `toggle`, `stepper`,
 `action`, `divider`), tone colours, title and rule, the status strip (`wifi`/`offline`, IP, heap,
-alert count), the alert banner, and the ask modal (short and wrapped questions, the three-line clamp with an ellipsis, options, cancel). Geometry, colours
+alert count), the alert banner, and the ask modal (short and wrapped questions, the two-line clamp with an ellipsis, options, cancel). Geometry, colours
 and text come from `ui.c` itself.
 
 **Does not cover:** the physical panel (colour calibration, MADCTL/mirror behaviour, gamma), touch
