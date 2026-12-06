@@ -1,0 +1,174 @@
+# Development
+
+Toolchain, build, flash, provision, and how to test the device over the LAN. **Status: target (M0).**
+The scripts below do not exist yet; this is the workflow they must implement.
+
+## What runs where
+
+| Task | Runs on | Why |
+|---|---|---|
+| Compile firmware | Docker container `espressif/idf:release-v6.2` | ESP-IDF is a ~2 GB toolchain; pinning the image pins the compiler |
+| Flash firmware | Host, with `esptool` | Docker cannot see `/dev/cu.usbserial-*` on macOS |
+| Provision WiFi/HA/token | Host, over the serial console | One-time NVS writes |
+| Host module tests | Host, `clang` | Pure logic must be testable without hardware |
+| Simulator | Host, LVGL + clang | Visual diff in CI, no board |
+
+## Prerequisites
+
+- **Docker** (Desktop or equivalent) with the pinned image pulled.
+- **Node ≥ 22** for the dev scripts. The prior project ran on Node 26.7; the scripts should target the
+  oldest supported LTS, not a feature of the newest.
+- **`esptool`** on the host (`pipx install esptool`), not inside the container.
+- **`clang`** for the host module tests; **`cmake`** only for the simulator.
+- A CYD board on USB, and a **2.4 GHz** WiFi network.
+- For M5: Home Assistant on the LAN, reachable over **plain HTTP** on `:8123`, and a long-lived
+  token.
+
+## Build the firmware
+
+```sh
+npm run fw:build
+```
+
+`scripts/fw-build.sh` copies the sources into a **container volume** (not a bind mount), deletes any
+stale `sdkconfig` before and after the copy, runs `idf.py build`, and copies the artifacts back to
+`firmware/build/`. The bind-mount ban is not style: Docker Desktop on macOS truncates files written
+in parallel to a bind mount, and the symptom is `ranlib: file truncated` on a source tree that is
+fine on the host.
+
+The build regenerates `sdkconfig` from `sdkconfig.defaults` every run, because a persisted
+`sdkconfig` silently ignores the defaults. Commit the defaults; never commit `sdkconfig`.
+
+## Flash
+
+```sh
+npm run fw:flash                 # autodetect /dev/cu.usbserial-*
+npm run fw:flash -- /dev/cu.usbserial-1420
+```
+
+The script flashes, at the offsets `partitions.csv` implies:
+
+| Image | Offset |
+|---|---|
+| `bootloader.bin` | `0x0` |
+| `partition-table.bin` | `0x8000` |
+| `cyd4agents.bin` | `0x10000` |
+
+There is no OTA partition; a USB flash is the only update path (I12). If the board is silent after
+flashing, read [`DEBUGGING.md`](DEBUGGING.md#the-device-is-silent-no-serial-output-at-all) — the CH340
+DTR/RTS combination is the usual cause, not the image.
+
+## Provision
+
+```sh
+npm run provision
+```
+
+At 115200, the device accepts three console lines and stores them in NVS:
+
+```
+CYDWIFI <ssid> <password>
+CYDHA http://homeassistant.local:8123 <ha-token>
+CYDTOKEN <device-token>
+```
+
+The script waits for the board to boot (opening the port resets it), sends the lines, and prints the
+address the device reports on the next boot:
+
+```
+joined "<ssid>" ip=192.168.1.50 http://192.168.1.50/mcp
+```
+
+Use a DHCP reservation so that URL is stable — there is no mDNS in v1 (D08). Re-provisioning is the
+fix for a typo; there is no captive portal.
+
+Never paste real credentials into a shell you record, a commit, or an agent prompt. The repository
+only ever contains `<ssid>`, `<ha-token>`, `<device-token>`.
+
+## Host module tests
+
+```sh
+npm run fw:test
+```
+
+Pure modules compiled with `clang`, no ESP-IDF, no board:
+
+- bounded JSON parse/write (`model_json.c`) — truncated, oversized, wrong-typed and unknown-field
+  documents must all produce a `400` and no model change;
+- `cyd_screen_t` limits (8 rows, title/label/value lengths, id slugs, uniqueness);
+- event ring (order, overflow, dropped count);
+- prompt state machine (ask → answer, ask → timeout → wait, ask → ask → replaced, cancel, 5-minute
+  expiry);
+- HA request building (`GET /api/states/<entity>`, `POST /api/services/<domain>/<service>`, body
+  shape) and response-size rejection.
+
+These are the modules where a bug is invisible on hardware until it corrupts state; they are the
+reason the protocol path is written to be testable off-device.
+
+## Simulator
+
+```sh
+npm run sim -- tests/fixtures/home.json /tmp/home.png
+npm run sim:check
+```
+
+`sim/` builds LVGL from the pinned tag with `clang`, compiles the firmware's **own** `ui/` and
+`model/` code against it, and writes the same RGB565 frame the panel would receive. `sim:check`
+renders the fixture and diffs against the committed reference; CI fails on drift. It is the only
+automated visual gate, because there is no on-device screenshot (D10).
+
+The panel remains the visual authority. A simulator pass means “the layout did not regress”, not
+“the glass looks right” — confirm a UI change on the board or with a human.
+
+## Test MCP over the LAN
+
+From any machine on the same network:
+
+```sh
+# 1. The server is alive and the token gate works
+curl -i http://<ip>/health
+curl -i http://<ip>/api/device                      # 401
+curl -s http://<ip>/api/device -H "Authorization: Bearer <device-token>"
+
+# 2. A real MCP client
+npx -y mcp-remote http://<ip>/mcp --header "Authorization: Bearer <device-token>"
+
+# 3. Or scripted JSON-RPC
+curl -s -X POST http://<ip>/mcp \
+  -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+`GET /mcp` answers `405` on purpose; a client that needs SSE is not supported (D03). For `ask`, set
+the client HTTP timeout to **≥30 s** — the response is a normal POST body held for up to 25 s.
+
+## CI
+
+From M0, the jobs are:
+
+| Job | Command |
+|---|---|
+| Firmware build | `npm run fw:build` in the pinned image |
+| Host module tests | `npm run fw:test` |
+| Simulator | `npm run sim:check` (from M6) |
+| Docs | `npm run check:docs` — links, anchors, decision index |
+| Secrets | `npm run check:secrets` |
+
+The docs job exists because this repository is mostly documentation: a broken link or a decision that
+is not in the index is a real defect here, not a nicety.
+
+## Adding a firmware module
+
+1. Put pure logic (parsing, state machines, request building) in a file that compiles without
+   ESP-IDF, and add a host test in the same commit.
+2. Keep buffers static and bounded; no malloc in the model or protocol path (I3).
+3. If it touches display, touch, WiFi, storage or the HTTP surface, re-read
+   [`INVARIANTS.md`](INVARIANTS.md) and the relevant section of [`ARCHITECTURE.md`](ARCHITECTURE.md).
+4. Update [`MCP-API.md`](MCP-API.md) and the tests in the same change if the contract moves.
+
+## Troubleshooting the toolchain
+
+[`DEBUGGING.md`](DEBUGGING.md) has the build entries: truncated files on a bind mount, ignored
+`sdkconfig.defaults`, stale `build/` after an IDF minor bump, and a locked-down container failing at
+component resolution. Those four cover almost every “the build is broken” report.
+</content>

@@ -1,0 +1,25 @@
+# Dev tooling (build/flash/provision only — nothing here runs on the device)
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+# Environment — real values never enter the repo
+.env
+.env.*
+!.env.example
+
+# Firmware build (ESP-IDF generates sdkconfig from sdkconfig.defaults; commit only the defaults)
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock.bak
+
+# Host simulator build
+sim/build/
+
+# Local scratch
+*.log
+.DS_Store
+</content>
