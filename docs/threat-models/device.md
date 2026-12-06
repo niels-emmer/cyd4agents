@@ -49,7 +49,7 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | 2 | Spoofing | A rogue device answers at the expected IP and receives screen data | Device token; worst case is screen disclosure, no HA capability | accepted (residual) |
 | 3 | Tampering | A screen document carries pixels, coordinates or a credential-like field to alter behaviour | Parser rejects unknown fields with `400`; model has no such fields (I2/I3) | mitigated |
 | 4 | Tampering | A request or response is altered in transit | None — plain HTTP | accepted (LAN) |
-| 5 | Repudiation | “Who changed the screen / toggled the light?” | No audit log on device; events carry `rowId`/kind but no authenticated identity | accepted (single user) |
+| 5 | Repudiation | “Who changed the screen / toggled the light?” | No audit log on device; events carry `row`/kind but no authenticated identity | accepted (single user) |
 | 6 | Info disclosure | A LAN sniffer reads screen data, events or the bearer token | None at transport; token is the main exposure | accepted (D07) |
 | 7 | Info disclosure | A stolen/lost device leaks the HA token from NVS | No flash encryption; HA-side token scoping and revocation is the mitigation | accepted (residual) |
 | 8 | Info disclosure | Tokens appear in logs, a screen document or an agent prompt | Tokens read from NVS at use time; never serialised; secret scan in CI; no credential field in the schema (I9) | mitigated |

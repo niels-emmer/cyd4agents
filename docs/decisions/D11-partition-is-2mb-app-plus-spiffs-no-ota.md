@@ -19,7 +19,7 @@ OTA was never part of the plan: updates are USB-only (I12).
 | Partition | Size | Purpose |
 |---|---|---|
 | `factory` (app) | **2.0 MB** | firmware image |
-| `storage` (SPIFFS) | **~1.94 MB** | two-slot screen cache, calibration backup |
+| `storage` (SPIFFS) | **~1.94 MB** | screen cache (single-slot in v1), calibration backup |
 | (no `ota_0` / `ota_1`) | — | no OTA |
 
 Flash offsets: bootloader `0x0`, partition table `0x8000`, app `0x10000`.

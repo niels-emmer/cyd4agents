@@ -14,7 +14,7 @@ The alternatives were an on-screen keyboard, a numeric spinner, or restricting a
 
 v1 has **no free-text input**. The human answers through:
 
-- `ask` with 2–5 predefined options (tap one),
+- `ask` with 1–4 predefined options (tap one),
 - `stepper` rows with `min`/`max`/`step` (tap `−`/`+`),
 - `toggle` rows (tap to flip),
 - `action` rows (tap to run a scene/event).
