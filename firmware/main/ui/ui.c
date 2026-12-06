@@ -943,10 +943,10 @@ static void build_modal(void) {
     lv_obj_set_style_text_letter_space(agent, 1, 0);
     lv_label_set_long_mode(agent, LV_LABEL_LONG_DOT);
 
-    // The question is half the 14 px agent name and spans the full card content width. WRAP grows
-    // the label to its content; a two-line cap keeps the buttons on screen and DOTS adds an ellipsis
-    // only when the text is clamped.
-    const lv_font_t *question_font = &lv_font_montserrat_10;
+    // The question is three-quarters the 14 px agent name and spans the full card content width.
+    // WRAP grows the label to its content; a two-line cap keeps the buttons on screen and DOTS adds
+    // an ellipsis only when the text is clamped.
+    const lv_font_t *question_font = &lv_font_montserrat_12;
     const int question_line_h = lv_font_get_line_height(question_font);
     lv_obj_t *question = make_label(card, prompt.question, &s_st_value);
     lv_obj_set_width(question, LV_PCT(100));

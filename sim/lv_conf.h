@@ -14,10 +14,11 @@
 #define LV_COLOR_DEPTH 16
 #define LV_USE_OS LV_OS_NONE
 
-/* The fonts the firmware bakes in (sdkconfig: MONTSERRAT 10 / 14 / 20 / 28). 10 is the ask-modal
+/* The fonts the firmware bakes in (sdkconfig: MONTSERRAT 10 / 12 / 14 / 20 / 28). 12 is the ask-modal
  * question, 14 the labels, 20/28 the row values. All are enabled so the simulator matches the image
  * the device can draw. */
 #define LV_FONT_MONTSERRAT_10 1
+#define LV_FONT_MONTSERRAT_12 1
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_MONTSERRAT_20 1
 #define LV_FONT_MONTSERRAT_28 1
