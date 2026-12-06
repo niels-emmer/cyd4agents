@@ -1,0 +1,38 @@
+# Decision log
+
+One file per decision in [`decisions/`](decisions/), listed newest first. Each entry:
+**Date / Status / Context / Decision / Why / Rejected alternatives / Consequences**. Never rewrite an
+accepted entry — supersede it with a new one and mark the old one `superseded by Dn`.
+
+`decisions/` is a directory rather than one growing file so parallel branches each add a file instead
+of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one row below.
+
+| # | Date | Decision |
+|---|---|---|
+| [D12](decisions/D12-no-free-text-input-in-v1.md) | 2026-12-06 | No free-text input in v1: options, steppers and toggles only |
+| [D11](decisions/D11-partition-is-2mb-app-plus-spiffs-no-ota.md) | 2026-12-06 | Re-partition to 2.0 MB app + ~1.94 MB SPIFFS, no OTA |
+| [D10](decisions/D10-verification-is-the-screen-model-not-a-screenshot.md) | 2026-12-06 | No on-device screenshots; verify via model, simulator and human |
+| [D09](decisions/D09-fresh-repo-copying-reusable-firmware.md) | 2026-12-06 | Fresh repo, copying reusable firmware; Node tooling is build-time only |
+| [D08](decisions/D08-provision-over-serial-no-captive-portal-no-mdns.md) | 2026-12-06 | Provision over the serial console; no captive portal, no mDNS in v1 |
+| [D07](decisions/D07-plain-http-and-bearer-no-tls.md) | 2026-12-06 | Plain HTTP + bearer token; no TLS |
+| [D06](decisions/D06-one-shared-screen-last-writer-wins.md) | 2026-12-06 | One shared screen, last-writer-wins; no multi-agent sessions |
+| [D05](decisions/D05-interaction-is-blocking-ask-plus-event-ring.md) | 2026-12-06 | Interaction is a blocking `ask` + `wait_for_answer` + an event ring |
+| [D04](decisions/D04-home-assistant-via-device-side-rest.md) | 2026-12-06 | Home Assistant via a device-side REST proxy |
+| [D03](decisions/D03-mcp-streamable-http-stateless-plus-rest-mirror.md) | 2026-12-06 | MCP Streamable HTTP, stateless, no SSE, plus a REST mirror |
+| [D02](decisions/D02-hybrid-row-based-screen-model.md) | 2026-12-06 | Hybrid row-based screen model, not a grid or free-form canvas |
+| [D01](decisions/D01-the-device-is-the-server.md) | 2026-12-06 | The device is the server; the host daemon is deleted |
+
+---
+
+## Open questions
+
+Recorded so they are not silently decided:
+
+- **`rev` ownership** when a client posts a screen that carries a `rev` (see
+  [`MCP-API.md`](MCP-API.md#open-contract-questions)).
+- **The replaced-`ask` result shape** and the `events/wait` timeout.
+- **Whether an always-on subscriber** (for out-of-turn alerts and `user_call`) will exist, and on
+  which host. The event ring is designed so it can be added without a protocol change (D05).
+- **Icons** — deferred until a PSRAM (ESP32-S3) board is on the table (D12 is about text input, but
+  the same panel and DRAM constrain icons).
+</content>

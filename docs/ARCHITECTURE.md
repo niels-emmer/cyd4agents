@@ -1,0 +1,204 @@
+# Architecture
+
+One part: **the device is the server.** It owns the state, serves the protocol, renders the screen
+and talks to Home Assistant. There is no daemon, no host process and no shadow copy at runtime; the
+Node toolchain is build, flash and provision only.
+
+```
+ agent (Claude Code / OpenCode / Cursor / any MCP client)
+        │  HTTP  POST http://<cyd-ip>/mcp       JSON-RPC 2.0, Bearer token
+        │  HTTP  GET/POST http://<cyd-ip>/api/*  humans, curl, scripts
+        ▼
+ ┌──────────────────────── CYD firmware (ESP-IDF 6.2 + LVGL 9.6) ───────────────────────┐
+ │  esp_http_server :80                                                                  │
+ │   ├─ /mcp          mcp.c      JSON-RPC: initialize, tools/list (static), tools/call   │
+ │   ├─ /api/*        routes     screen, events, alert, ask, presence, ha, device        │
+ │   ├─ /health       public     minimal liveness                                        │
+ │   └─ (no /ws)      deleted    host protocol removed → frees DRAM                      │
+ │  handlers → model / events / ha / store                                               │
+ │   ├─ model.c       cyd_screen_t (8 rows, fixed arrays, no malloc) + JSON read/write;  │
+ │   │                cyd_row_update() patches one row in place                          │
+ │   ├─ events.c      ring[16], prompt (1 pending), alerts; semaphores for waiters       │
+ │   ├─ ha.c          esp_http_client → HA REST; poller task (5 s, ≤8 entities)           │
+ │   ├─ store         screen model → SPIFFS (restore at boot)                            │
+ │   ├─ ui/           LVGL renderer: rows, modal, banner, status strip                    │
+ │   └─ status/       RGB LED, backlight, heap heartbeat                                  │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
+        │  HTTP  GET /api/states/<entity>,  POST /api/services/<domain>/<service>
+        ▼
+ Home Assistant (LAN, long-lived token in NVS)
+```
+
+## Why the device is the server
+
+The prior project (`cyd-macropad`) put state and logic in a TypeScript daemon and made the device a
+dumb renderer. That split was right for a *macropad*: it executes shell commands and synthesises
+keystrokes, which a €15 board cannot do, and it needs a host anyway.
+
+This product has the opposite requirement. The whole value is that an agent can reach a display in a
+room with **no laptop awake, no service running, no account**. A host daemon would reintroduce
+exactly the thing we are removing: another process that must stay up, be updated, and be found on
+the network.
+
+So the inversion is the product. It is affordable because the host-facing protocol is gone:
+
+- **The screen model is small.** Eight fixed rows, a title, a revision: ~2 KB of static DRAM, not an
+  arbitrary document tree.
+- **MCP is a thin dispatcher.** `tools/list` is a `const char[]` in flash; `tools/call` parses the
+  envelope and a per-tool handler writes a bounded response. There is no schema engine, no session
+  state and no SSE stream to keep open.
+- **Deleting WebSocket frees more than the server needs.** The prior firmware spent ~27 KB of static
+  DRAM on a WS frame reader, four WS send buffers and the serial host link. The on-device server adds
+  ~14 KB static plus ~5 KB of LVGL heap (see the budget below).
+
+What we lose: arbitrary plug-ins, shell actions, and the ability to change behaviour without a
+reflash. Those are deliberate (D01). What we keep: the device renders offline, and a reboot restores
+the last screen before the network even starts.
+
+## Module map — firmware (`firmware/`)
+
+| Path | Responsibility |
+|---|---|
+| `main/app_main.c` | Init order: NVS → SPIFFS → display → touch → LVGL → restore cached screen → WiFi → HTTP server → HA poller. The panel is alive before the network. |
+| `main/include/board.h` | Pin definitions, panel geometry, buffer bounds. One place for every hardware constant. |
+| `main/display/` | HSPI bus, ILI9341 init, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB. |
+| `main/touch/` | XPT2046 on the separate VSPI bus, NVS calibration, debounce, tap/long-press timing, panel-relative coordinates. |
+| `main/ui/` | `ui.c` screen lifecycle; `rows.c` the five row renderers; `modal.c` the `ask` overlay; `banner.c` alerts; `strip.c` status line (IP, HA health, presence, alert badge). Owns every rectangle. |
+| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
+| `main/events/` | `events.c` 16-entry ring with monotonic `seq` and a `dropped` counter; `prompt.c` the one-pending-prompt state machine and its semaphores; `alerts.c` banner/alerts and LED escalation. |
+| `main/net/` | `wifi.c` NVS credentials and reconnect; `httpd.c` `esp_http_server`, the bearer gate and REST routes; `mcp.c` JSON-RPC dispatch and the 15 tools; `ha.c` `esp_http_client`, per-entity poller, service calls. |
+| `main/store/` | `screen_store.c` two-slot SPIFFS cache, read-back verify, atomic NVS slot-pointer commit. |
+| `main/status/` | `led.c` RGB status (green idle / amber prompt / red error / blue agent call); `status.c` five-second heartbeat (`heap=`, `free_block=`, `layout=rev`, `wifi=`, `ha=`). |
+| `partitions.csv` | `factory` app **2.0 MB** + `storage` SPIFFS **~1.94 MB**, no OTA (D11). |
+
+There is no `proto/` directory: the host wire protocol was deleted, not ported. There is no
+`screenshot.c`: the device does not produce images (D10).
+
+## Data flow: "an agent sets a screen"
+
+1. The agent sends `tools/call` `screen_set` (or `POST /api/screen`) with `{title, rows[]}`.
+2. The bearer gate accepts it; `mcp.c`/`httpd.c` hands the body to `model_json.c`.
+3. The parser walks the body **in place** with a bounded cursor: ≤ 4 KB body, ≤ 3 KB screen, ≤ 8 rows,
+   field lengths enforced, unknown fields rejected with a `400` naming the field (I3).
+4. `model.c` fills `cyd_screen_t`, assigns `rev = previous + 1`, and `store/screen_store.c` writes the
+   inactive SPIFFS slot, reads it back, then commits the NVS slot pointer (I6).
+5. `ui/` rebuilds the row widgets. `screen_set` may rebuild the screen; `row_update` patches one row's
+   value/tone/label in place, so a polled sensor does not flicker (I2).
+6. The handler returns `{rev}`. A reboot after this point restores and renders the same screen.
+
+Steps 1–6 are the whole feature, and none of them involves a second machine.
+
+## Data flow: "a touch answers an ask"
+
+1. An agent calls `ask` with a question and options. `prompt.c` records the single pending prompt and
+   `ui/modal.c` draws it over the current screen.
+2. The request handler called `httpd_req_async_handler_begin()` and is parked on a semaphore, so the
+   HTTP worker is free for other requests (I10).
+3. XPT2046 interrupt → `touch/` debounces and maps the point to an option rectangle in the modal.
+4. On a tap, `prompt.c` resolves the waiter with the option id, appends an `answer` event to the ring,
+   and `ui/modal.c` removes the modal.
+5. The async handler writes `{promptId, option}` and returns it **in the same tool call**. If the
+   25 s call window expires first, it returns `{promptId, timeout:true}` and the prompt stays pending
+   for `wait_for_answer` or `cancel_prompt`.
+
+A new `ask` replaces a pending one (the old call resolves with a `replaced` outcome and an event).
+The prompt has a 5-minute lifetime after which it auto-cancels and the panel returns to the screen.
+
+## Data flow: "a bound row follows Home Assistant"
+
+1. `ha.c` starts after WiFi is up and staggers its first poll; it never blocks the LVGL task.
+2. Every 5 s it calls `GET /api/states/<entity>` for each bound row — never the full `/api/states`
+   dump, which is too large for the 2 KB response buffer (I11). At most 8 bound entities.
+3. The state string (and unit/attributes the row needs) is copied into the row via
+   `cyd_row_update()`; LVGL redraws only that row.
+4. A tap on a `toggle`/`stepper`/HA `action` sends `POST /api/services/<domain>/<service>` with
+   `{"entity_id": …}` and optional data, then emits an event.
+5. A failed poll marks HA `down`; bound rows render `—` with a red dot and retries back off. Recovery
+   is automatic and visible in `device_status.ha`.
+
+## Resource budget (the real constraint)
+
+Baseline measured on the prior firmware (WiFi + WebSocket + LVGL + store): **~35 KB free heap,
+~24 KB largest free block, 1.33 MB of a 1.5 MB app partition used.** The server has to fit where the
+host protocol was, because there is no PSRAM to borrow from.
+
+**Removed — the host-facing protocol:**
+
+| Item | Bytes (static DRAM) |
+|---|---|
+| WS frame reader (`FRAME_OVERHEAD + 8192`) | ~8.2 KB |
+| 4 × WS send buffers (`4 × (7 + 4200)`) | ~16.8 KB |
+| Serial protocol link + press queue (host path) | ~2 KB |
+| **Freed** | **~27 KB** |
+
+**Added — the on-device server:**
+
+| Item | Bytes |
+|---|---|
+| HTTP request body buffer (4 KB) | 4 KB static |
+| JSON-RPC / REST response buffer (4 KB) | 4 KB static |
+| HA response buffer (2 KB, reused per request) | 2 KB static |
+| Screen model (`cyd_screen_t`, 8 rows) | ~2 KB static |
+| Event ring (16) + prompt + alerts | ~2 KB static |
+| Parsed JSON scratch (in-place, no extra allocation) | 0 |
+| LVGL row objects (~8 rows × ~3 objects × ~200 B) | ~5 KB heap |
+| **Added** | **~14 KB static + ~5 KB heap** |
+
+Net expectation: **roughly break-even to +8 KB** free heap, which is thin. Every buffer is fixed and
+static; the boot log prints `heap=… free_block=…`; a heap guard fails a request gracefully rather
+than crashing. If it does not fit on hardware, the fallbacks are, in order: reduce rows from 8 to 6,
+slow the HA poll, or move to the ESP32-S3 (PSRAM) variant. The budget is a design input, not a
+post-hoc excuse.
+
+**Flash:** re-partition to `factory` **2.0 MB** + `storage` SPIFFS **~1.94 MB** (D11). Removed
+protocol code offsets the added JSON/MCP/HTTP-client code; the image size is measured on every build.
+
+## Hardware map
+
+| Function | Pins | Bus |
+|---|---|---|
+| Display ILI9341, landscape 320×240 | CLK 14, MOSI 13, MISO 12, CS 15, DC 2, BL 21 | HSPI (SPI2) |
+| Touch XPT2046 | CLK 25, MOSI 32, MISO 39, CS 33, IRQ 36 | VSPI (SPI3) |
+| SD card (unused in v1) | CS 5, CLK 18, MISO 19, MOSI 23 | VSPI (shared, separate CS) |
+| RGB LED (active low) | R 4, G 16, B 17 | `ledc` |
+| LDR / speaker | 34 / 26 | — |
+| Free | 35 (input only), 22, 27 | — |
+
+Two buses exist because the board wires them that way. Treating display and touch as one bus hangs
+the display during init; see [`DEBUGGING.md`](DEBUGGING.md#display-initialises-then-hangs). There are
+only three free GPIOs, so v1 adds no buttons, no key matrix and no audio (speaker deferred).
+
+## Storage and state
+
+| Location | Holds | Authority |
+|---|---|---|
+| NVS | WiFi credentials, HA base URL, HA long-lived token, device API token, touch calibration, screen-slot pointer | device-local, **authoritative** |
+| SPIFFS `storage` | screen record in two slots (inactive slot written, read back, then pointer committed) | **cache**, always replaceable |
+| RAM | `cyd_screen_t`, event ring[16], pending prompt, alerts, presence, HA state | live state; ring lost on reboot |
+| Flash (image) | firmware, default boot screen, static `tools/list` JSON | read-only |
+
+There is no database and no file outside the device. A screen document never contains a credential;
+secrets are not serialised into SPIFFS (I9).
+
+## What was deleted from the prior host protocol, and why
+
+| Deleted | Why |
+|---|---|
+| `WS` frame reader + 4 × send buffers | The device no longer receives a pushed layout from a host; agents write the model directly. ~25 KB of DRAM returned. |
+| Serial host link + press queue | There is no host to queue presses for. A tap resolves locally or emits into the device ring. ~2 KB returned. |
+| `HELLO` / `HELLO_ACK` / `LAYOUT` / `PRESS` / `SET_PAGE` | The host protocol's whole vocabulary. `screen_set`/`row_update` and the event ring replace it with fewer states. |
+| Host daemon, profiles, action executor | State and action semantics moved to the device (D01); the host no longer exists at runtime. |
+| `screenshot.c` / framebuffer dump | No on-device PNG (D10); verification is the screen model + simulator + human. |
+| mDNS responder | Did not fit on the prior board (944-byte DRAM overflow) and has no consumer here; the device prints its IP (D08). |
+| Layout grid / theme tokens / icon pipeline | Replaced by the row model (D02). Icons are deferred; v1 rows are text and controls only. |
+
+Keeping any of these would have cost DRAM the server needs, or preserved a host-shaped concept that
+no longer has a host.
+
+## Related
+
+- [`INVARIANTS.md`](INVARIANTS.md) — the properties above, stated as testable rules.
+- [`MCP-API.md`](MCP-API.md) — routes, tools, screen JSON, limits and errors.
+- [`PLAN.md`](PLAN.md) — milestone order and acceptance checks.
+- [`DECISIONS.md`](DECISIONS.md) — why each choice beat its alternative.
+</content>
