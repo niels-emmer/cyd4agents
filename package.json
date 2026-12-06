@@ -10,6 +10,9 @@
   },
   "scripts": {
     "fw:build": "sh scripts/fw-build.sh",
-    "fw:flash": "sh scripts/fw-flash.sh"
+    "fw:flash": "sh scripts/fw-flash.sh",
+    "fw:test": "sh scripts/fw-test.sh",
+    "check:secrets": "sh scripts/check-secrets.sh",
+    "check:docs": "python3 scripts/check-docs.py"
   }
 }

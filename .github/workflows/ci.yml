@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: host tests (clang)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Run pure-module host tests
+        run: npm run fw:test
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan tracked files for credentials
+        run: npm run check:secrets
+
+  docs:
+    name: docs links and anchors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check local links, anchors and the decision index
+        run: npm run check:docs
+
+  # Separate and clearly marked: this needs Docker, network access and a ~2 GB image, so the fast
+  # jobs above must never depend on it. Run it on demand (or wire it to a release) rather than on
+  # every push.
+  firmware-build:
+    name: firmware build (Docker, on-demand)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in espressif/idf:release-v6.2
+        run: sh scripts/fw-build.sh
