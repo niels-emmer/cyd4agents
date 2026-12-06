@@ -1,0 +1,15 @@
+{
+  "name": "cyd4agents",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-contained agent display and touch surface on a CYD (ESP32-2432S028R)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "fw:build": "sh scripts/fw-build.sh",
+    "fw:flash": "sh scripts/fw-flash.sh"
+  }
+}

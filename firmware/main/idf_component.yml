@@ -1,0 +1,6 @@
+# Pinned exactly: LVGL API churn between minors is real.
+dependencies:
+  idf: ">=6.0.0"
+  lvgl/lvgl: "9.6.0"
+  espressif/esp_lvgl_port: "2.9.0"
+  espressif/esp_lcd_ili9341: "2.1.0"

@@ -11,6 +11,9 @@ coverage/
 
 # Firmware build (ESP-IDF generates sdkconfig from sdkconfig.defaults; commit only the defaults)
 firmware/build/
+firmware/build/*.bin
+firmware/build/*.elf
+firmware/build/*.map
 firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/managed_components/
@@ -19,7 +22,10 @@ firmware/dependencies.lock.bak
 # Host simulator build
 sim/build/
 
-# Local scratch
+# Editor / OS scratch
+.vscode/
+.idea/
+*.swp
+*~
 *.log
 .DS_Store
-</content>

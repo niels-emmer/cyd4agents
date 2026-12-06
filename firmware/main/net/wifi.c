@@ -1,0 +1,191 @@
+#include "wifi.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+
+static const char *TAG = "wifi";
+
+#define NVS_NAMESPACE "cyd"
+#define KEY_SSID "ssid"
+#define KEY_PASS "pass"
+
+static volatile bool s_connected;
+static esp_timer_handle_t s_retry_timer;
+
+static void retry_connect(void *arg) {
+    (void)arg;
+    esp_wifi_connect();
+}
+static uint32_t s_backoff_ms;
+static volatile bool s_started;
+static char s_ssid[33];
+static char s_ip[16] = "0.0.0.0";
+static char s_password[65];
+
+bool cyd_wifi_connected(void) {
+    return s_connected;
+}
+
+const char *cyd_wifi_ip_string(void) {
+    return s_connected ? s_ip : NULL;
+}
+
+static void apply_config(void) {
+    wifi_config_t config = {0};
+    // A 32-character SSID is legal and must survive intact: clamping to size-1 silently renamed it.
+    const size_t ssid_len = strlen(s_ssid) <= sizeof(config.sta.ssid) ? strlen(s_ssid) : sizeof(config.sta.ssid);
+    const size_t pass_len = strlen(s_password) <= sizeof(config.sta.password) ? strlen(s_password) : sizeof(config.sta.password);
+    memcpy(config.sta.ssid, s_ssid, ssid_len);
+    memcpy(config.sta.password, s_password, pass_len);
+    // Permissive on purpose: pinning WPA2_PSK makes a WPA3-only or open AP fail with the same reason
+    // code as a wrong password, which is exactly the ambiguity that cost time here.
+    config.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    // Announce WPA3/PMF support rather than only WPA2-PSK: a mixed-mode AP that requires PMF drops a
+    // plain WPA2 station with reason 2, the same code as a bad password.
+    config.sta.pmf_cfg.capable = true;
+    config.sta.pmf_cfg.required = false;
+    config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg;
+    (void)data;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+        return;
+    }
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_connected = false;
+        const wifi_event_sta_disconnected_t *event = (const wifi_event_sta_disconnected_t *)data;
+        // The reason code is the whole diagnosis: 15 = 4-way handshake timeout (wrong password),
+        // 201 = no AP with that SSID (5 GHz-only APs look identical), 205 = AP refuses us.
+        ESP_LOGW(TAG, "disconnect reason=%d ssid=\"%s\"", event->reason, s_ssid);
+        // Back off: retrying every 2 s makes many APs treat us as an attack and reject auth again,
+        // which is indistinguishable from a wrong password. Cap at 30 s, and schedule rather than
+        // vTaskDelay here — this runs on the system event task, where a 30 s sleep stalls every
+        // other event including the IP assignment we need next.
+        s_backoff_ms = s_backoff_ms == 0 ? 2000 : (s_backoff_ms * 2 > 30000 ? 30000 : s_backoff_ms * 2);
+        esp_timer_stop(s_retry_timer);
+        esp_timer_start_once(s_retry_timer, (uint64_t)s_backoff_ms * 1000);
+        return;
+    }
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *event = (const ip_event_got_ip_t *)data;
+        s_connected = true;
+        s_backoff_ms = 0;
+        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "joined \"%s\" ip=" IPSTR " http://" IPSTR "/mcp", s_ssid,
+                 IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.ip));
+    }
+}
+
+static esp_err_t load_credentials(void) {
+    nvs_handle_t handle;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_t ssid_len = sizeof(s_ssid);
+    size_t pass_len = sizeof(s_password);
+    const bool have_ssid = nvs_get_str(handle, KEY_SSID, s_ssid, &ssid_len) == ESP_OK && s_ssid[0] != '\0';
+    const bool have_pass = nvs_get_str(handle, KEY_PASS, s_password, &pass_len) == ESP_OK;
+    nvs_close(handle);
+    // Length, never the password: enough to spot a credential mangled by the lossy serial link, which
+    // is the failure this line exists to make visible.
+    if (have_ssid && have_pass) {
+        ESP_LOGI(TAG, "credentials loaded: ssid=\"%s\" passlen=%u", s_ssid,
+                 (unsigned)strlen(s_password));
+    }
+    return have_ssid && have_pass ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+static esp_err_t store_credentials(const char *ssid, const char *password) {
+    nvs_handle_t handle;
+    esp_err_t result = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (result != ESP_OK) {
+        return result;
+    }
+    result = nvs_set_str(handle, KEY_SSID, ssid);
+    if (result == ESP_OK) {
+        result = nvs_set_str(handle, KEY_PASS, password);
+    }
+    if (result == ESP_OK) {
+        result = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return result;
+}
+
+esp_err_t cyd_wifi_start(void) {
+    if (load_credentials() != ESP_OK) {
+        ESP_LOGW(TAG, "no credentials in NVS");
+        ESP_LOGW(TAG, "no credentials stored; provision over serial: CYDWIFI <ssid> <password>");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    ESP_ERROR_CHECK(esp_netif_init());
+    static bool loop_ready;
+    if (!loop_ready) {
+        ESP_ERROR_CHECK(esp_event_loop_create_default());
+        loop_ready = true;
+    }
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    if (s_retry_timer == NULL) {
+        const esp_timer_create_args_t timer_args = {
+            .callback = retry_connect,
+            .name = "wifi-retry",
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_retry_timer));
+    }
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    apply_config();
+    ESP_ERROR_CHECK(esp_wifi_start());
+    s_started = true;
+    ESP_LOGI(TAG, "station started for \"%s\" (%u chars of password)", s_ssid,
+             (unsigned)strlen(s_password));
+    return ESP_OK;
+}
+
+bool cyd_wifi_handle_line(const char *line) {
+    if (strncmp(line, "CYDWIFI ", 8) != 0) {
+        return false;
+    }
+    const char *ssid = line + 8;
+    const char *space = strchr(ssid, ' ');
+    if (space == NULL || space == ssid) {
+        ESP_LOGW(TAG, "usage: CYDWIFI <ssid> <password>");
+        return true;
+    }
+    const size_t ssid_len = (size_t)(space - ssid);
+    const char *password = space + 1;
+    char ssid_copy[33] = {0};
+    if (ssid_len >= sizeof(ssid_copy)) {
+        ESP_LOGW(TAG, "ssid too long");
+        return true;
+    }
+    memcpy(ssid_copy, ssid, ssid_len);
+    if (store_credentials(ssid_copy, password) != ESP_OK) {
+        ESP_LOGE(TAG, "could not store credentials");
+        return true;
+    }
+    ESP_LOGI(TAG, "credentials stored for \"%s\" (reboot to join)", ssid_copy);
+    // Deliberately no immediate reconnect: a reboot is predictable and the caller can retry the line.
+    if (!s_started) {
+        snprintf(s_ssid, sizeof(s_ssid), "%s", ssid_copy);
+        snprintf(s_password, sizeof(s_password), "%s", password);
+    }
+    return true;
+}

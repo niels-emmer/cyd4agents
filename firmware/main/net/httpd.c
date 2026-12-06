@@ -1,0 +1,500 @@
+#include "httpd.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "api.h"
+#include "app.h"
+#include "args.h"
+#include "board.h"
+#include "capture.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "events.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "mcp.h"
+#include "net/wifi.h"
+#include "provision.h"
+
+static const char *TAG = "httpd";
+#define BODY_MAX 4096
+#define RESP_MAX 8192
+
+static bool authorised(httpd_req_t *req) {
+    char header[160];
+    if (httpd_req_get_hdr_value_str(req, "Authorization", header, sizeof(header)) != ESP_OK) {
+        return false;
+    }
+    char expected[80];
+    snprintf(expected, sizeof(expected), "Bearer %s", cyd_token_get());
+    return strcmp(header, expected) == 0;
+}
+
+static esp_err_t send_json(httpd_req_t *req, const char *status, const char *body) {
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, body);
+}
+
+static esp_err_t send_error(httpd_req_t *req, const char *status, const char *message) {
+    char body[192];
+    snprintf(body, sizeof(body), "{\"error\":\"%s\"}", message);
+    return send_json(req, status, body);
+}
+
+static const char *status_for(cyd_api_result_t result) {
+    switch (result) {
+        case CYD_API_OK: return "200 OK";
+        case CYD_API_BAD_REQUEST: return "400 Bad Request";
+        case CYD_API_UNAVAILABLE: return "503 Service Unavailable";
+        case CYD_API_INTERNAL:
+        default: return "500 Internal Server Error";
+    }
+}
+
+static char *read_body(httpd_req_t *req, size_t *out_len) {
+    *out_len = 0;
+    const int length = req->content_len;
+    if (length < 0 || length > BODY_MAX) {
+        return NULL;
+    }
+    char *buffer = malloc((size_t)length + 1);
+    if (buffer == NULL) {
+        return NULL;
+    }
+    size_t received = 0;
+    while (received < (size_t)length) {
+        const int chunk = httpd_req_recv(req, buffer + received, (size_t)length - received);
+        if (chunk <= 0) {
+            free(buffer);
+            return NULL;
+        }
+        received += (size_t)chunk;
+    }
+    buffer[received] = '\0';
+    *out_len = received;
+    return buffer;
+}
+
+// Runs an API tool and sends its JSON result. `args` may be NULL (empty object).
+static esp_err_t run_tool(httpd_req_t *req, const char *tool, const char *args, size_t len) {
+    char *out = malloc(RESP_MAX);
+    if (out == NULL) {
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    char err[160] = "";
+    const cyd_api_result_t result = cyd_api_call(tool, args != NULL ? args : "{}",
+                                                 args != NULL ? len : 2, out, RESP_MAX, err,
+                                                 sizeof(err));
+    esp_err_t sent;
+    if (result == CYD_API_OK) {
+        sent = send_json(req, "200 OK", out);
+    } else {
+        sent = send_error(req, status_for(result), err[0] != '\0' ? err : "request failed");
+    }
+    free(out);
+    return sent;
+}
+
+static bool query_value(httpd_req_t *req, const char *key, char *out, size_t cap) {
+    const char *query = strchr(req->uri, '?');
+    if (query == NULL) {
+        return false;
+    }
+    query++;
+    const size_t key_len = strlen(key);
+    while (*query != '\0') {
+        if (strncmp(query, key, key_len) == 0 && query[key_len] == '=') {
+            const char *value = query + key_len + 1;
+            size_t n = 0;
+            while (value[n] != '\0' && value[n] != '&' && n + 1 < cap) {
+                out[n] = value[n];
+                n++;
+            }
+            out[n] = '\0';
+            return true;
+        }
+        const char *next = strchr(query, '&');
+        if (next == NULL) break;
+        query = next + 1;
+    }
+    return false;
+}
+
+// --- health ------------------------------------------------------------------------------------
+
+static esp_err_t health_get(httpd_req_t *req) {
+    char body[256];
+    snprintf(body, sizeof(body),
+             "{\"fw\":\"%s\",\"ip\":\"%s\",\"heap\":%u,\"wifi\":%s,\"uptime\":%lu}",
+             CYD_FW_VERSION, cyd_wifi_ip_string() != NULL ? cyd_wifi_ip_string() : "",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             cyd_wifi_ip_string() != NULL ? "true" : "false",
+             (unsigned long)(esp_timer_get_time() / 1000000));
+    return send_json(req, "200 OK", body);
+}
+
+// --- MCP ---------------------------------------------------------------------------------------
+
+static esp_err_t mcp_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) {
+        return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    }
+    char *out = malloc(RESP_MAX);
+    if (out == NULL) {
+        free(body);
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    const int status = cyd_mcp_handle(body, len, out, RESP_MAX);
+    free(body);
+    esp_err_t sent;
+    if (status == 202) {
+        httpd_resp_set_status(req, "202 Accepted");
+        sent = httpd_resp_send(req, NULL, 0);
+    } else {
+        sent = send_json(req, status == 200 ? "200 OK" : "400 Bad Request", out);
+    }
+    free(out);
+    return sent;
+}
+
+static esp_err_t mcp_get(httpd_req_t *req) {
+    httpd_resp_set_status(req, "405 Method Not Allowed");
+    httpd_resp_set_hdr(req, "Allow", "POST");
+    return httpd_resp_sendstr(req, "");
+}
+
+// --- screen ------------------------------------------------------------------------------------
+
+static esp_err_t screen_get(httpd_req_t *req) {
+    return run_tool(req, "screen_get", NULL, 0);
+}
+
+static esp_err_t screen_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) {
+        return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    }
+    char *args = NULL;
+    size_t args_len = 0;
+    const char *screen = NULL;
+    size_t screen_len = 0;
+    esp_err_t sent;
+    // Accept both the raw screen document and {"screen":{...}}.
+    if (len >= 2 && body[0] == '{') {
+        // A top-level "screen" member is detected by a cheap prefix scan via args_find.
+        if (args_find(body, len, "screen", &screen, &screen_len)) {
+            args = body;
+            args_len = len;
+        } else {
+            args = malloc(len + 16);
+            if (args != NULL) {
+                args_len = (size_t)snprintf(args, len + 16, "{\"screen\":%s}", body);
+            }
+        }
+    }
+    if (args != NULL) {
+        sent = run_tool(req, "screen_set", args, args_len);
+        if (args != body) free(args);
+    } else {
+        sent = send_error(req, "400 Bad Request", "body must be a screen object");
+    }
+    free(body);
+    return sent;
+}
+
+static esp_err_t row_patch(httpd_req_t *req) {
+    const char *prefix = "/api/screen/row/";
+    const char *id = req->uri + strlen(prefix);
+    char id_copy[CYD_ID_LEN];
+    size_t id_len = 0;
+    while (id[id_len] != '\0' && id[id_len] != '?' && id_len + 1 < sizeof(id_copy)) {
+        id_copy[id_len] = id[id_len];
+        id_len++;
+    }
+    id_copy[id_len] = '\0';
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) {
+        return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    }
+    char *args = malloc(len + strlen(id_copy) + 32);
+    if (args == NULL) {
+        free(body);
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    if (len >= 2 && body[0] == '{' && body[len - 1] == '}') {
+        snprintf(args, len + strlen(id_copy) + 32, "{\"id\":\"%s\",%.*s", id_copy, (int)(len - 1), body + 1);
+    } else {
+        snprintf(args, len + strlen(id_copy) + 32, "{\"id\":\"%s\"}", id_copy);
+    }
+    esp_err_t sent = run_tool(req, "row_update", args, strlen(args));
+    free(args);
+    free(body);
+    return sent;
+}
+
+// --- events ------------------------------------------------------------------------------------
+
+static esp_err_t events_get(httpd_req_t *req) {
+    char after[16] = "0";
+    query_value(req, "after", after, sizeof(after));
+    char args[48];
+    snprintf(args, sizeof(args), "{\"afterSeq\":%s}", after);
+    return run_tool(req, "events_get", args, strlen(args));
+}
+
+static esp_err_t events_wait(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) {
+        return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    }
+    long after = (long)(cyd_events_next_seq() - 1);
+    long timeout = 25000;
+    {
+        args_int(body, len, "afterSeq", &after);
+        args_int(body, len, "timeoutMs", &timeout);
+    }
+    free(body);
+    if (timeout <= 0 || timeout > 25000) timeout = 25000;
+    const TickType_t start = xTaskGetTickCount();
+    while (cyd_events_next_seq() <= (uint32_t)after &&
+           (xTaskGetTickCount() - start) < pdMS_TO_TICKS(timeout)) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    char args[64];
+    snprintf(args, sizeof(args), "{\"afterSeq\":%ld}", after);
+    return run_tool(req, "events_get", args, strlen(args));
+}
+
+// --- alerts / ask / presence -------------------------------------------------------------------
+
+static esp_err_t alert_get(httpd_req_t *req) {
+    char body[1024];
+    cyd_alerts_to_json(body, sizeof(body));
+    return send_json(req, "200 OK", body);
+}
+
+static esp_err_t alert_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "alert", body, len);
+    free(body);
+    return sent;
+}
+
+static esp_err_t alert_delete(httpd_req_t *req) {
+    const char *prefix = "/api/alert/";
+    const long id = strtol(req->uri + strlen(prefix), NULL, 10);
+    char args[48];
+    snprintf(args, sizeof(args), "{\"id\":%ld}", id);
+    return run_tool(req, "dismiss", args, strlen(args));
+}
+
+static esp_err_t ask_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "ask", body, len);
+    free(body);
+    return sent;
+}
+
+static esp_err_t ask_sub(httpd_req_t *req) {
+    const char *prefix = "/api/ask/";
+    char *rest = (char *)(req->uri + strlen(prefix));
+    const long id = strtol(rest, NULL, 10);
+    const bool is_wait = strstr(rest, "/wait") != NULL;
+    long timeout = 25000;
+    if (is_wait && req->content_len > 0) {
+        size_t len = 0;
+        char *body = read_body(req, &len);
+        if (body != NULL) {
+                args_int(body, len, "timeoutMs", &timeout);
+            free(body);
+        }
+    }
+    if (timeout <= 0 || timeout > 25000) timeout = 25000;
+    char args[64];
+    if (is_wait && req->method == HTTP_POST) {
+        snprintf(args, sizeof(args), "{\"promptId\":%ld,\"timeoutMs\":%ld}", id, timeout);
+        return run_tool(req, "wait_for_answer", args, strlen(args));
+    }
+    snprintf(args, sizeof(args), "{\"promptId\":%ld}", id);
+    return run_tool(req, "cancel_prompt", args, strlen(args));
+}
+
+static esp_err_t presence_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "presence", body, len);
+    free(body);
+    return sent;
+}
+
+// --- Home Assistant ----------------------------------------------------------------------------
+
+static esp_err_t ha_states_get(httpd_req_t *req) {
+    char entity[64] = "";
+    char domain[24] = "";
+    query_value(req, "entity", entity, sizeof(entity));
+    query_value(req, "domain", domain, sizeof(domain));
+    char args[128];
+    snprintf(args, sizeof(args), "{\"entity\":\"%s\",\"domain\":\"%s\"}", entity, domain);
+    return run_tool(req, "ha_states", args, strlen(args));
+}
+
+static esp_err_t ha_call_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "ha_call", body, len);
+    free(body);
+    return sent;
+}
+
+static esp_err_t scenes_get(httpd_req_t *req) {
+    return run_tool(req, "ha_scenes", NULL, 0);
+}
+
+// --- development capture -----------------------------------------------------------------------
+
+static httpd_req_t *s_capture_req;
+
+static void ppm_chunk(const uint8_t *data, size_t len) {
+    if (s_capture_req != NULL) {
+        httpd_resp_send_chunk(s_capture_req, (const char *)data, len);
+    }
+}
+
+static esp_err_t screen_ppm(httpd_req_t *req) {
+    httpd_resp_set_status(req, "200 OK");
+    httpd_resp_set_type(req, "image/x-portable-pixmap");
+    char header[32];
+    snprintf(header, sizeof(header), "P6\n%d %d\n255\n", BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    httpd_resp_send_chunk(req, header, (ssize_t)strlen(header));
+    s_capture_req = req;
+    const esp_err_t result = cyd_capture_stream(ppm_chunk);
+    s_capture_req = NULL;
+    httpd_resp_send_chunk(req, NULL, 0);
+    return result == ESP_OK ? ESP_OK : ESP_FAIL;
+}
+
+// --- system ------------------------------------------------------------------------------------
+
+static esp_err_t device_get(httpd_req_t *req) {
+    return run_tool(req, "device_status", NULL, 0);
+}
+
+// Development/test hook: behave as if the human tapped a row (executed on the LVGL task).
+static esp_err_t debug_click(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    char id[CYD_ID_LEN];
+    const bool have_id = args_string(body, len, "id", id, sizeof(id));
+    free(body);
+    if (!have_id || !cyd_app_click_deferred(id)) {
+        return send_error(req, "400 Bad Request", "id is required");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+static esp_err_t brightness_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "set_brightness", body, len);
+    free(body);
+    return sent;
+}
+
+static esp_err_t not_found(httpd_req_t *req) {
+    return send_error(req, "404 Not Found", "no such route");
+}
+
+// Every /api and /mcp handler passes through here; /health is registered without the gate.
+#define GATED(handler)                                                                             \
+    static esp_err_t handler##_gated(httpd_req_t *req) {                                           \
+        if (!authorised(req)) {                                                                    \
+            return send_error(req, "401 Unauthorized", "missing or invalid bearer token");         \
+        }                                                                                          \
+        return handler(req);                                                                       \
+    }
+
+GATED(mcp_post)
+GATED(screen_get)
+GATED(screen_post)
+GATED(row_patch)
+GATED(events_get)
+GATED(events_wait)
+GATED(alert_get)
+GATED(alert_post)
+GATED(alert_delete)
+GATED(ask_post)
+GATED(ask_sub)
+GATED(presence_post)
+GATED(ha_states_get)
+GATED(ha_call_post)
+GATED(scenes_get)
+GATED(device_get)
+GATED(brightness_post)
+GATED(screen_ppm)
+GATED(debug_click)
+
+static const httpd_uri_t routes[] = {
+    {.uri = "/health", .method = HTTP_GET, .handler = health_get},
+    {.uri = "/", .method = HTTP_GET, .handler = health_get},
+    {.uri = "/mcp", .method = HTTP_POST, .handler = mcp_post_gated},
+    {.uri = "/mcp", .method = HTTP_GET, .handler = mcp_get},
+    {.uri = "/api/screen", .method = HTTP_GET, .handler = screen_get_gated},
+    {.uri = "/api/screen", .method = HTTP_POST, .handler = screen_post_gated},
+    {.uri = "/api/screen/row/*", .method = HTTP_PATCH, .handler = row_patch_gated},
+    {.uri = "/api/events", .method = HTTP_GET, .handler = events_get_gated},
+    {.uri = "/api/events/wait", .method = HTTP_POST, .handler = events_wait_gated},
+    {.uri = "/api/alert", .method = HTTP_GET, .handler = alert_get_gated},
+    {.uri = "/api/alert", .method = HTTP_POST, .handler = alert_post_gated},
+    {.uri = "/api/alert/*", .method = HTTP_DELETE, .handler = alert_delete_gated},
+    {.uri = "/api/ask", .method = HTTP_POST, .handler = ask_post_gated},
+    {.uri = "/api/ask/*", .method = HTTP_POST, .handler = ask_sub_gated},
+    {.uri = "/api/ask/*", .method = HTTP_DELETE, .handler = ask_sub_gated},
+    {.uri = "/api/presence", .method = HTTP_POST, .handler = presence_post_gated},
+    {.uri = "/api/ha/states", .method = HTTP_GET, .handler = ha_states_get_gated},
+    {.uri = "/api/ha/call", .method = HTTP_POST, .handler = ha_call_post_gated},
+    {.uri = "/api/scenes", .method = HTTP_GET, .handler = scenes_get_gated},
+    {.uri = "/api/device", .method = HTTP_GET, .handler = device_get_gated},
+    {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
+    {.uri = "/debug/screen.ppm", .method = HTTP_GET, .handler = screen_ppm_gated},
+    {.uri = "/debug/click", .method = HTTP_POST, .handler = debug_click_gated},
+    {.uri = "/*", .method = HTTP_ANY, .handler = not_found},
+};
+
+esp_err_t cyd_httpd_start(void) {
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.max_uri_handlers = 24;
+    config.stack_size = 6144;
+    config.lru_purge_enable = true;
+    config.uri_match_fn = httpd_uri_match_wildcard;
+
+    httpd_handle_t server = NULL;
+    const esp_err_t result = httpd_start(&server, &config);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(result));
+        return result;
+    }
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        httpd_register_uri_handler(server, &routes[i]);
+    }
+    ESP_LOGI(TAG, "HTTP + MCP listening on :80 (%u routes)", (unsigned)(sizeof(routes) / sizeof(routes[0])));
+    return ESP_OK;
+}
