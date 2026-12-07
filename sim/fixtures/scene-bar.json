@@ -1,0 +1,19 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 76, "ssid": "office" },
+  "screen": {
+    "title": "Office",
+    "theme": "slate",
+    "rows": [
+      { "id": "scenes", "type": "scene_bar", "label": "Scenes", "items": [
+        { "label": "Work", "entity": "scene.office_work" },
+        { "label": "Focus", "entity": "scene.office_focus" },
+        { "label": "Relax", "entity": "scene.office_relax" },
+        { "label": "Night", "entity": "scene.office_night" }
+      ] },
+      { "id": "quick", "type": "scene_bar", "label": "Quick", "items": [
+        { "label": "All on", "entity": "scene.all_on" },
+        { "label": "All off", "entity": "scene.all_off" }
+      ] }
+    ]
+  }
+}

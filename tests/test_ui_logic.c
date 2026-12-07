@@ -1,0 +1,131 @@
+// Pure UI rules: thermostat clamping/stepping, modal geometry, scene-bar slot splitting, message
+// line/ellipsis limits and the status-modal uptime/temperature formatters. No LVGL: ui_logic.h is
+// header-only by design, so these are the parts a wrong edit can break invisibly on the panel.
+#include <stdio.h>
+#include <string.h>
+
+#include "test.h"
+#include "ui/ui_logic.h"
+
+static void test_clamp(void) {
+    // Inside the range, already on the grid.
+    CHECK_EQ_INT(cyd_ui_clamp_milli(22000, 16000, 28000, 500), 22000);
+    // Below the minimum and above the maximum clamp first.
+    CHECK_EQ_INT(cyd_ui_clamp_milli(10000, 16000, 28000, 500), 16000);
+    CHECK_EQ_INT(cyd_ui_clamp_milli(40000, 16000, 28000, 500), 28000);
+    // Between steps snaps to the nearest 0.5 degree from the anchored minimum.
+    CHECK_EQ_INT(cyd_ui_clamp_milli(21370, 16000, 28000, 500), 21500);
+    CHECK_EQ_INT(cyd_ui_clamp_milli(21240, 16000, 28000, 500), 21000);
+    // A zero step is a plain clamp.
+    CHECK_EQ_INT(cyd_ui_clamp_milli(22222, 16000, 28000, 0), 22222);
+    // A reversed range is normalised rather than producing nonsense.
+    CHECK_EQ_INT(cyd_ui_clamp_milli(22000, 28000, 16000, 500), 22000);
+    CHECK_EQ_INT(cyd_ui_clamp_milli(50000, 28000, 16000, 500), 28000);
+}
+
+static void test_step(void) {
+    CHECK_EQ_INT(cyd_ui_step_milli(22000, +1, 16000, 28000, 500), 22500);
+    CHECK_EQ_INT(cyd_ui_step_milli(22000, -1, 16000, 28000, 500), 21500);
+    // Step presses never leave the range.
+    CHECK_EQ_INT(cyd_ui_step_milli(28000, +1, 16000, 28000, 500), 28000);
+    CHECK_EQ_INT(cyd_ui_step_milli(16000, -1, 16000, 28000, 500), 16000);
+    // An off-grid value snaps onto the grid on the next press.
+    CHECK_EQ_INT(cyd_ui_step_milli(21370, +1, 16000, 28000, 500), 22000);
+}
+
+static void test_geometry(void) {
+    const cyd_ui_rect_t rect = cyd_ui_modal_card(320, 240, 10, 12);
+    CHECK_EQ_INT(rect.x, 10);
+    CHECK_EQ_INT(rect.y, 12);
+    CHECK_EQ_INT(rect.w, 300);
+    CHECK_EQ_INT(rect.h, 216);
+    // Negative margins collapse to the screen edge; the card never leaves the panel.
+    const cyd_ui_rect_t edge = cyd_ui_modal_card(320, 240, -5, -5);
+    CHECK_EQ_INT(edge.x, 0);
+    CHECK_EQ_INT(edge.y, 0);
+    CHECK_EQ_INT(edge.w, 320);
+    CHECK_EQ_INT(edge.h, 240);
+    // A card larger than the screen is trimmed to the screen.
+    const cyd_ui_rect_t over = cyd_ui_modal_card(100, 80, 60, 50);
+    CHECK_EQ_INT(over.w, 0);
+    CHECK_EQ_INT(over.h, 0);
+}
+
+static void test_scene_slots(void) {
+    int x = -1;
+    int w = -1;
+    // Three equal slots with 4 px gaps fill 304 px exactly.
+    cyd_ui_scene_slot(304, 3, 4, 0, &x, &w);
+    CHECK_EQ_INT(x, 0);
+    CHECK_EQ_INT(w, 99);
+    cyd_ui_scene_slot(304, 3, 4, 1, &x, &w);
+    CHECK_EQ_INT(x, 103);
+    CHECK_EQ_INT(w, 99);
+    cyd_ui_scene_slot(304, 3, 4, 2, &x, &w);
+    CHECK_EQ_INT(x, 206);
+    CHECK_EQ_INT(w, 98);
+    CHECK_EQ_INT(x + w, 304);
+
+    // A single slot takes the whole width.
+    cyd_ui_scene_slot(300, 1, 4, 0, &x, &w);
+    CHECK_EQ_INT(x, 0);
+    CHECK_EQ_INT(w, 300);
+
+    // Four slots leave three gaps.
+    cyd_ui_scene_slot(304, 4, 4, 3, &x, &w);
+    CHECK_EQ_INT(x + w, 304);
+
+    // Out-of-range input is safe.
+    cyd_ui_scene_slot(300, 0, 4, 0, &x, &w);
+    CHECK_EQ_INT(w, 0);
+    cyd_ui_scene_slot(300, 2, 4, 99, &x, &w);
+    CHECK_EQ_INT(x + w, 300);
+}
+
+static void test_message(void) {
+    // A short note is one line, no ellipsis.
+    CHECK_EQ_INT(cyd_ui_message_lines(20, 40, 2), 1);
+    CHECK(!cyd_ui_message_needs_ellipsis(20, 40, 2));
+    // Boundary: exactly two lines' worth still fits.
+    CHECK_EQ_INT(cyd_ui_message_lines(80, 40, 2), 2);
+    CHECK(!cyd_ui_message_needs_ellipsis(80, 40, 2));
+    // One character past the two-line budget needs the ellipsis and clamps to two lines.
+    CHECK_EQ_INT(cyd_ui_message_lines(81, 40, 2), 2);
+    CHECK(cyd_ui_message_needs_ellipsis(81, 40, 2));
+    // Empty input is zero lines.
+    CHECK_EQ_INT(cyd_ui_message_lines(0, 40, 2), 0);
+    CHECK(!cyd_ui_message_needs_ellipsis(0, 40, 2));
+}
+
+static void test_formatters(void) {
+    char out[32];
+    cyd_ui_format_milli(22000, out, sizeof(out));
+    CHECK_STR(out, "22");
+    cyd_ui_format_milli(21500, out, sizeof(out));
+    CHECK_STR(out, "21.5");
+    cyd_ui_format_milli(21370, out, sizeof(out));
+    CHECK_STR(out, "21.37");
+    cyd_ui_format_milli(-3250, out, sizeof(out));
+    CHECK_STR(out, "-3.25");
+    cyd_ui_format_milli(0, out, sizeof(out));
+    CHECK_STR(out, "0");
+
+    cyd_ui_format_uptime(59, out, sizeof(out));
+    CHECK_STR(out, "59s");
+    cyd_ui_format_uptime(65, out, sizeof(out));
+    CHECK_STR(out, "1m 5s");
+    cyd_ui_format_uptime(3725, out, sizeof(out));
+    CHECK_STR(out, "1h 2m");
+    cyd_ui_format_uptime(90061, out, sizeof(out));
+    CHECK_STR(out, "1d 1h 1m");
+}
+
+int main(void) {
+    test_clamp();
+    test_step();
+    test_geometry();
+    test_scene_slots();
+    test_message();
+    test_formatters();
+    TEST_SUMMARY();
+}

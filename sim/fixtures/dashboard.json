@@ -1,0 +1,20 @@
+{
+  "status": { "wifi": true, "ip": "192.168.101.220", "ha": true, "heap": 74, "ssid": "home" },
+  "screen": {
+    "title": "Dashboard",
+    "theme": "slate",
+    "rows": [
+      { "id": "thermo", "type": "climate", "label": "Living", "entity": "climate.living_room", "current_value": 21.5, "current_unit": "°C", "target_value": 22, "unit": "°C", "min": 16, "max": 28, "step": 0.5 },
+      { "id": "car", "type": "multi_status", "label": "Car", "items": [
+        { "label": "Battery", "value": "82", "unit": "%", "tone": "ok" },
+        { "label": "Range", "value": "241", "unit": "km", "tone": "warn" }
+      ] },
+      { "id": "scenes", "type": "scene_bar", "label": "Scenes", "items": [
+        { "label": "Work", "entity": "scene.office_work" },
+        { "label": "Focus", "entity": "scene.office_focus" },
+        { "label": "Relax", "entity": "scene.office_relax" }
+      ] },
+      { "id": "note", "type": "message", "sender": "marvin", "text": "All quiet. Deploy finished cleanly." }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "status": { "wifi": true, "ip": "10.0.0.42", "ha": true, "heap": 71, "ssid": "home" },
+  "screen": {
+    "title": "Car",
+    "theme": "paper",
+    "rows": [
+      { "id": "car", "type": "multi_status", "label": "Car", "items": [
+        { "label": "Battery", "value": "82", "unit": "%", "tone": "ok" },
+        { "label": "Range", "value": "241", "unit": "km", "tone": "warn" },
+        { "label": "Cabin", "value": "18", "unit": "°C" }
+      ] },
+      { "id": "home", "type": "multi_status", "label": "Home", "items": [
+        { "label": "Solar", "value": "3.1", "unit": "kW", "tone": "ok" },
+        { "label": "Grid", "value": "-0.4", "unit": "kW", "tone": "err" }
+      ] }
+    ]
+  }
+}

@@ -54,6 +54,11 @@ $CC $CFLAGS tests/test_status_wifi.c -o "$OUT/test_status_wifi"
 echo "--- test_status_wifi ---"
 "$OUT/test_status_wifi" || status=1
 
+# Pure UI layout/value rules (thermostat clamp, modal geometry, scene slots, message lines).
+$CC $CFLAGS tests/test_ui_logic.c -o "$OUT/test_ui_logic"
+echo "--- test_ui_logic ---"
+"$OUT/test_ui_logic" || status=1
+
 if [ "$status" -ne 0 ]; then
   echo "HOST TESTS FAILED" >&2
 fi

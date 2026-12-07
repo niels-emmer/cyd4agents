@@ -13,6 +13,7 @@
 #include "lvgl.h"
 #include "net/wifi.h"
 #include "ui.h"
+#include "ui/ui_logic.h"
 
 static const char *TAG = "app";
 
@@ -142,10 +143,55 @@ static void step_row(const cyd_row_t *row, int direction) {
     }
 }
 
+// Thermostat Apply: optimistically write the chosen target, then ask HA to set it. The poller
+// reconciles the displayed value on its next pass. A transport failure raises a brief toast.
+static void climate_set_cb(const cyd_row_t *row, int32_t target_m, bool from_lvgl) {
+    if (row == NULL) return;
+    cyd_model_set_row_climate(row->id, row->climate.current_value_m, row->climate.current_unit,
+                              target_m, row->unit, row->min_m, row->max_m, row->step_m);
+    cyd_ui_sync(from_lvgl);
+    if (row->entity[0] != '\0' && cyd_ha_configured()) {
+        char temp[24];
+        char body[48];
+        cyd_ui_format_milli(target_m, temp, sizeof(temp));
+        snprintf(body, sizeof(body), "{\"temperature\":%s}", temp);
+        if (cyd_ha_call("climate", "set_temperature", row->entity, body) != ESP_OK) {
+            cyd_ui_toast("Set failed", CYD_TONE_ERR);
+        }
+        cyd_ui_sync(from_lvgl);
+    }
+}
+
+// Scene button: run scene.turn_on for the named entity; toast on an HA transport failure.
+static void scene_cb(const char *entity, bool from_lvgl) {
+    if (entity == NULL || entity[0] == '\0') return;
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    if (cyd_ha_configured()) {
+        result = cyd_ha_call("scene", "turn_on", entity, NULL);
+    }
+    cyd_events_add("scene", "tap", "");
+    if (result != ESP_OK) {
+        cyd_ui_toast("Scene failed", CYD_TONE_ERR);
+    }
+    cyd_ui_sync(from_lvgl);
+}
+
+void cyd_app_register_ui(void) {
+    cyd_ui_set_action_cb(cyd_app_action);
+    cyd_ui_set_climate_cb(climate_set_cb);
+    cyd_ui_set_scene_cb(scene_cb);
+}
+
 void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
     if (row == NULL) return;
 
     switch (row->type) {
+        case CYD_ROW_CLIMATE:
+            // The thermostat sheet is UI-owned; the action layer only opens it. Apply comes back
+            // through climate_set_cb().
+            cyd_ui_open_climate_modal(row);
+            return;
+
         case CYD_ROW_ACTION:
             emit_event(row, row->action.kind == CYD_ACTION_EVENT ? row->action.event : "");
             if (row->action.kind == CYD_ACTION_EVENT) {
@@ -206,8 +252,11 @@ static char s_deferred_id[CYD_ID_LEN];
 
 static void deferred_click_cb(void *arg) {
     (void)arg;
-    // The dev tap hook also answers a pending prompt when the id names an option, so a blocking
-    // `ask` can be exercised end to end without a physical finger — same LVGL-task context as a tap.
+    // The dev tap hook also drives the UI-owned sheets (thermostat steps/apply, status toggle) and
+    // answers a pending prompt when the id names an option.
+    if (cyd_ui_debug_control(s_deferred_id)) {
+        return;
+    }
     cyd_prompt_t prompt;
     if (cyd_prompt_snapshot(&prompt) && prompt.active && !prompt.answered) {
         for (int i = 0; i < prompt.option_count; i++) {

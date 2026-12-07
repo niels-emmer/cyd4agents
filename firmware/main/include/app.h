@@ -12,6 +12,9 @@ void cyd_app_show_ready(bool already_locked);
 // Executed from the UI's tap handlers (from_lvgl=true) and from REST/MCP actions.
 void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl);
 
+// Registers the action, thermostat and scene callbacks with the renderer. Call after cyd_ui_init().
+void cyd_app_register_ui(void);
+
 // True while the welcome screen (as opposed to a ready or agent-pushed screen) is showing.
 bool cyd_app_showing_welcome(void);
 

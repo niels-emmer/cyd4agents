@@ -1,0 +1,22 @@
+{
+  "status": {
+    "wifi": true,
+    "ip": "192.168.101.220",
+    "ha": true,
+    "heap": 78,
+    "ssid": "home",
+    "uptimeSec": 3725,
+    "freeBlock": 57,
+    "fw": "0.1.0",
+    "haUrl": "http://192.168.101.252:8123"
+  },
+  "statusModal": true,
+  "screen": {
+    "title": "Home",
+    "theme": "slate",
+    "rows": [
+      { "id": "living", "type": "status", "label": "Living", "value": "21.5", "unit": "°C", "tone": "ok" },
+      { "id": "klight", "type": "toggle", "label": "Kitchen light", "on": true, "entity": "light.kitchen" }
+    ]
+  }
+}

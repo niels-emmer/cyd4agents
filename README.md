@@ -14,17 +14,21 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 ## What your agent can do with it
 
-- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, and −/+ steppers. Update one value in place with no flicker.
+- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar and a message card. Update one value in place with no flicker.
+- **Set the temperature from the panel.** Tap a climate row for an on-device thermostat sheet: current and target temperature, −/+ steps clamped to the entity's range, then Apply calls `climate.set_temperature`.
+- **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
 - **Ask a question and get the tap.** Yes/no, or up to 4 choices, shown as a modal; the tap returns inside the same tool call. If the call runs out of time first, the question stays up for about 10 s so the agent can keep waiting for it, then clears itself.
 - **Send an alert.** A banner that grabs attention, sticky until dismissed or auto-dismissing after a timeout.
 - **Read taps and control events.** Every tap, toggle, step and answer lands in a small event ring your agent can read from a cursor.
 - **Control Home Assistant.** Read any entity's state, call services, list and trigger scenes. Bound rows follow live state, so the panel stays current with no agent attached.
 - **Switch theme and set brightness.** Three look-and-feel presets and a persisted backlight level.
-- **Show presence and health.** A status strip can show "Claude · thinking…", and the agent can read the device's IP, free memory, WiFi/HA state and any pending question.
+- **Show presence and health.** A status strip can show "Claude · thinking…", and the agent can read the device's IP, free memory, WiFi/HA state and any pending question. Tap the bottom-right WiFi/HA cluster for an on-device status sheet (SSID, IP, firmware, uptime, heap, HA status/URL, screen rev and pending prompt — never a token).
 
 ### Things you can say to your agent
 
 - "Put a dashboard on the CYD: living-room temperature, the kitchen light as a toggle, and a Good night scene button."
+- "Show the car battery and range, the three office scene buttons, and a note from marvin."
+- "Let me set the bedroom thermostat from the CYD and put it back afterwards."
 - "Ask me on the CYD whether to deploy to production — big Yes and No buttons."
 - "Show a red alert that says the build failed, and leave it until I dismiss it."
 - "Show the office scenes on the CYD and run whichever one I tap."
@@ -44,6 +48,16 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 |---|---|
 | ![The paper (light) theme showing the same ask modal on a white background](sim/reference/theme-paper.png) | ![The contrast theme: large type on black, with a WiFi-offline banner and bigger touch targets](sim/reference/theme-contrast.png) |
 | A light theme for bright rooms. | Black background, larger type and bigger touch targets. |
+
+| Dashboard | Thermostat |
+|---|---|
+| ![A dashboard with a climate row, a two-cell status row, three scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
+| All four dashboard rows on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
+
+| Device status | Scenes |
+|---|---|
+| ![Device status sheet listing SSID, IP, firmware, uptime, heap, HA URL, rev and prompt](sim/reference/status-modal.png) | ![Two scene bars with Work, Focus, Relax, Night and All on/off](sim/reference/scene-bar.png) |
+| Tap the WiFi/HA cluster; no token is ever shown. | Up to four equal scene buttons, each a single tap. |
 
 The default **slate** theme is the dashboard at the top of this page. These images are rendered from the firmware's own UI code, so they are the real layout.
 
@@ -150,8 +164,8 @@ Point the board at your Home Assistant once — over serial with `CYDHA <base-ur
 
 After that:
 
-- **Bound rows stay live.** A status row with an `entity` polls it every 5 s; a toggle row shows its on/off state. No agent needed.
-- **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene.
+- **Bound rows stay live.** A status row with an `entity` polls it every 5 s; a toggle row shows its on/off state; a climate row follows the thermostat's current and target temperature and its range; entity-bound `multi_status` cells update too. No agent needed.
+- **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`.
 - **Scenes are discoverable.** `ha_scenes` lists every scene so your agent can offer them without guessing entity ids; `ha_call` invokes any service.
 
 Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-18-tools).

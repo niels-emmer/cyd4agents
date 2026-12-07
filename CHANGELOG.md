@@ -17,12 +17,31 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `multi_status` items within the same ≤ 8-entity budget, without bumping `rev` on unchanged values.
   `cyd_ha_connected()` reflects the most recent HA HTTP call (states, service call, scenes or poll).
 - **`device_status` fields.** `ssid`, `uptimeSec` and `haUrl` (the HA token is still never returned).
+- **Dashboard rendering.** The four dashboard rows now render with the existing themes and the symbol
+  font: `climate` (label, current and target temperature, a ▶ affordance), `multi_status` (up to three
+  label-above-value cells with thin dividers and tone colours), `scene_bar` (up to four equal
+  short-label buttons with pressed feedback) and `message` (12 px sender-accent + text, two lines with
+  ellipsis). Tapping a climate row opens a thermostat sheet (−/＋ clamped to the entity range,
+  Cancel/Apply); Apply calls `climate.set_temperature` and updates the target optimistically.
+- **Device status sheet.** Tapping the bottom-right status-strip cluster opens a sheet with SSID, IP,
+  firmware, uptime, free heap/largest block, HA status and URL, screen revision and pending prompt.
+  Close and a backdrop tap dismiss it; the HA token is never shown.
+- **Transient toast.** A short bottom toast reports a failed scene or thermostat call.
 
 ### Changed
 
 - **`screen_set` is idempotent.** Posting a document equal to the current screen (ignoring `rev`) no
   longer bumps `rev` or rebuilds the UI.
 - **HA attribute subset.** `ha_states` now also returns `min_temp`, `max_temp` and `target_temp_step`.
+
+### Fixed
+
+- **The 2 s heartbeat no longer redraws a static screen.** `cyd_ui_sync()` is gated by a change
+  signature covering the model revision, the status strip, prompt/alert/presence and open sheets, so a
+  static screen (including a message row) does not flicker while the periodic heap/WiFi update still
+  lands whenever a value actually changes.
+- **`row_update` on a message row** changes the displayed text in place, with no rebuild and no row
+  height change.
 
 ## [0.1.0]
 

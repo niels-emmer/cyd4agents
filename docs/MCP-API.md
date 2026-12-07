@@ -510,14 +510,20 @@ The dashboard row types are ordinary rows in the same document:
 | `toggle` | `id`, `label`, `on`, `entity`, `service?` | Calls the service (default `homeassistant.toggle`) and emits an event |
 | `stepper` | `id`, `label`, `value`, `min`, `max`, `step`, `unit?`, `entity`, `service`, `field` | `−`/`+` clamp to `min`/`max`, call the service, emit an event |
 | `divider` | no id, no fields | None; a visual separator |
-| `climate` | `id`, `label`, `entity` (`climate.*`), `current_value?`, `current_unit?`, `target_value?`, `unit?`, `min?`, `max?`, `step?` | None (a value display). The poller fills `current_value`/`current_unit` from `current_temperature` + `unit_of_measurement`, `target_value`/`unit` from `temperature`, and `min`/`max`/`step` from `min_temp`/`max_temp`/`target_temp_step`. Defaults until the first poll: 5–30, step 0.5. |
-| `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. |
-| `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity. Item labels are ≤ 10 chars; no runtime state. |
-| `message` | `id`, `sender`, `text` (`value` is a text alias) | None; a 2-line message card. `sender` ≤ 16 and `text` ≤ 120 chars. |
+| `climate` | `id`, `label`, `entity` (`climate.*`), `current_value?`, `current_unit?`, `target_value?`, `unit?`, `min?`, `max?`, `step?` | Whole-row tap opens the on-device thermostat sheet. Apply clamps the chosen target to `min`/`max`/`step`, calls `climate.set_temperature`, and updates the target optimistically; the poller reconciles it. The poller fills `current_value`/`current_unit` from `current_temperature` + `unit_of_measurement`, `target_value`/`unit` from `temperature`, and `min`/`max`/`step` from `min_temp`/`max_temp`/`target_temp_step`. Defaults until the first poll: 5–30, step 0.5. |
+| `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. Rendered as up to three cells with a small label above the value and thin dividers. |
+| `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity with pressed feedback; an HA failure raises a brief toast. Item labels are ≤ 10 chars; no runtime state. |
+| `message` | `id`, `sender`, `text` (`value` is a text alias) | None; a 12 px two-line message card (sender in the accent colour, text in the text colour, ellipsis beyond two lines). `sender` ≤ 16 and `text` ≤ 120 chars. A `row_update` with `value` replaces the displayed text in place with no rebuild and no height change. |
 
 `climate`, `multi_status`, `scene_bar` and `message` are the dashboard row types. Existing rows are
 unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime values are JSON
 numbers; the firmware stores them as thousandths internally (the same representation as `stepper`).
+
+Tapping the bottom-right status-strip cluster (the WiFi/HA/alert area) opens a device status sheet
+with SSID, IP, firmware, uptime, free heap/largest block, HA status and URL, the screen revision and
+the pending prompt. It reads the same facts as `device_status`; the HA token is never shown. Close
+and a backdrop tap both dismiss it. The panel redraws only when the model, the status strip or the
+interaction state changes, so a static screen (and a message row) does not flicker on the heartbeat.
 
 `tone` is `ok` (green), `warn` (amber), `err` (red) or `muted` (grey). Unknown `tone` is a `400`.
 `multi_status` items accept `tone` too.

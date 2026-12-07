@@ -1,0 +1,11 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 76, "ssid": "home" },
+  "climateModal": "thermo",
+  "screen": {
+    "title": "Living room",
+    "theme": "slate",
+    "rows": [
+      { "id": "thermo", "type": "climate", "label": "Living room", "entity": "climate.living_room", "current_value": 21.5, "current_unit": "°C", "target_value": 22, "unit": "°C", "min": 16, "max": 28, "step": 0.5 }
+    ]
+  }
+}

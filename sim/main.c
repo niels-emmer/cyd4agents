@@ -55,6 +55,13 @@ typedef struct {
     char ip[16];
     bool ha;
     int heap_kb;
+    char ssid[33];
+    long uptime_sec;
+    int free_block_kb;
+    char fw[16];
+    char ha_url[97];
+    bool status_modal;
+    char climate_modal[CYD_ID_LEN];
 
     // screen sub-document span, pointing into the fixture buffer
     const char *screen;
@@ -80,6 +87,8 @@ static void fixture_defaults(fixture_t *fx) {
     fx->wifi = true;
     snprintf(fx->ip, sizeof(fx->ip), "192.168.1.50");
     fx->heap_kb = 79;
+    fx->free_block_kb = 57;
+    snprintf(fx->fw, sizeof(fx->fw), "0.1.0");
     fx->alert_tone = CYD_TONE_WARN;
     fx->alert_ms = 6000;
 }
@@ -111,6 +120,18 @@ static bool parse_status(cyd_json_t *json, fixture_t *fx) {
         } else if (strcmp(name, "heap") == 0) {
             long value = 0;
             if (cyd_json_int(json, &value)) fx->heap_kb = (int)value;
+        } else if (strcmp(name, "ssid") == 0) {
+            cyd_json_string(json, fx->ssid, sizeof(fx->ssid));
+        } else if (strcmp(name, "uptimeSec") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->uptime_sec = value;
+        } else if (strcmp(name, "freeBlock") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->free_block_kb = (int)value;
+        } else if (strcmp(name, "fw") == 0) {
+            cyd_json_string(json, fx->fw, sizeof(fx->fw));
+        } else if (strcmp(name, "haUrl") == 0) {
+            cyd_json_string(json, fx->ha_url, sizeof(fx->ha_url));
         } else if (!cyd_json_skip(json)) {
             return false;
         }
@@ -210,6 +231,10 @@ static bool parse_fixture(cyd_json_t *json, fixture_t *fx) {
             if (!parse_alert(json, fx)) return false;
         } else if (strcmp(name, "prompt") == 0) {
             if (!parse_prompt(json, fx)) return false;
+        } else if (strcmp(name, "statusModal") == 0) {
+            cyd_json_bool(json, &fx->status_modal);
+        } else if (strcmp(name, "climateModal") == 0) {
+            cyd_json_string(json, fx->climate_modal, sizeof(fx->climate_modal));
         } else if (!cyd_json_skip(json)) {
             return false;
         }
@@ -271,10 +296,31 @@ int main(int argc, char **argv) {
 
     // The UI builds off the model, then the strip is painted from the reported status.
     cyd_ui_init();
-    cyd_ui_status_t status = {.wifi = fx.wifi, .ha = fx.ha, .heap_kb = fx.heap_kb};
+    cyd_ui_status_t status = {.wifi = fx.wifi,
+                              .ha = fx.ha,
+                              .heap_kb = fx.heap_kb,
+                              .uptime_sec = (uint32_t)fx.uptime_sec,
+                              .free_block_kb = fx.free_block_kb};
     snprintf(status.ip, sizeof(status.ip), "%s", fx.ip);
+    snprintf(status.ssid, sizeof(status.ssid), "%s", fx.ssid);
+    snprintf(status.fw, sizeof(status.fw), "%s", fx.fw);
+    snprintf(status.ha_url, sizeof(status.ha_url), "%s", fx.ha_url);
     cyd_ui_set_status(&status);
+    if (fx.status_modal) {
+        cyd_ui_open_status_modal();
+    }
     cyd_ui_sync(false);
+
+    if (fx.climate_modal[0] != '\0') {
+        static cyd_screen_t view;
+        cyd_model_snapshot(&view);
+        for (int i = 0; i < view.row_count; i++) {
+            if (strcmp(view.rows[i].id, fx.climate_modal) == 0) {
+                cyd_ui_open_climate_modal(&view.rows[i]);
+                break;
+            }
+        }
+    }
 
     // Run the deferred work (async deletes) and force one complete refresh.
     lv_timer_handler();

@@ -39,6 +39,15 @@ static void refresh_status(void) {
     }
     status.ha = cyd_ha_connected();
     status.heap_kb = (int)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024);
+    status.free_block_kb = (int)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024);
+    status.uptime_sec = (uint32_t)(esp_timer_get_time() / 1000000LL);
+    snprintf(status.fw, sizeof(status.fw), "%s", CYD_FW_VERSION);
+    const char *ssid = cyd_wifi_ssid();
+    if (ssid != NULL) {
+        snprintf(status.ssid, sizeof(status.ssid), "%s", ssid);
+    }
+    const cyd_ha_config_t ha_config = cyd_ha_config_get();
+    snprintf(status.ha_url, sizeof(status.ha_url), "%s", ha_config.url);
     cyd_ui_set_status(&status);
 }
 
@@ -98,7 +107,7 @@ void app_main(void) {
     cyd_screen_store_init();
 
     cyd_ui_init();
-    cyd_ui_set_action_cb(cyd_app_action);
+    cyd_app_register_ui();
     cyd_events_set_notify(events_notify);
     refresh_status();
     cyd_provision_start();

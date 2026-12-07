@@ -9,6 +9,7 @@
 #include "events.h"
 #include "lvgl.h"
 #include "ui/theme.h"
+#include "ui/ui_logic.h"
 
 static const char *TAG = "ui";
 
@@ -51,12 +52,48 @@ static lv_obj_t *s_modal;
 static char s_modal_sig[48];
 static char s_banner_sig[48];
 
+// New modal/overlay state (all static: the LVGL task stack is 10 KB and a cyd_screen_t is ~5.8 KB).
+static lv_obj_t *s_status_modal;
+static bool s_status_modal_open;
+static char s_status_modal_sig[320];
+static lv_obj_t *s_toast;
+static char s_toast_text[64];
+static cyd_tone_t s_toast_tone;
+static uint32_t s_toast_until_ms;
+
+// Thermostat sheet. Holds a row snapshot so Apply does not depend on the model still matching.
+struct thermo_state {
+    bool active;
+    char row_id[CYD_ID_LEN];
+    cyd_row_t row;
+    int32_t target_m;
+};
+static struct thermo_state s_thermo;
+static lv_obj_t *s_thermo_modal;
+static lv_obj_t *s_thermo_target_label;
+static lv_obj_t *s_thermo_minus;
+static lv_obj_t *s_thermo_plus;
+
+static cyd_ui_climate_cb_t s_climate_cb;
+static cyd_ui_scene_cb_t s_scene_cb;
+
+// Change gate for the 2 s heartbeat. Computed from the model revision, the status strip and the
+// interaction state; equal to the last built signature means "nothing to redraw".
+static uint32_t s_last_sig;
+static bool s_have_sig;
+
 static lv_obj_t *s_row_label[CYD_MAX_ROWS];
 static lv_obj_t *s_row_value[CYD_MAX_ROWS];
 static lv_obj_t *s_row_dot[CYD_MAX_ROWS];
 static lv_obj_t *s_row_pill[CYD_MAX_ROWS];
 static lv_obj_t *s_row_knob[CYD_MAX_ROWS];
 static lv_obj_t *s_row_knob_text[CYD_MAX_ROWS];
+static lv_obj_t *s_climate_cur[CYD_MAX_ROWS];
+static lv_obj_t *s_climate_target[CYD_MAX_ROWS];
+static lv_obj_t *s_multi_label[CYD_MAX_ROWS][CYD_MULTI_ITEMS_MAX];
+static lv_obj_t *s_multi_value[CYD_MAX_ROWS][CYD_MULTI_ITEMS_MAX];
+static lv_obj_t *s_msg_sender[CYD_MAX_ROWS];
+static lv_obj_t *s_msg_text[CYD_MAX_ROWS];
 
 // --- styles -------------------------------------------------------------------------------------
 //
@@ -70,6 +107,9 @@ static lv_style_t s_st_label;
 static lv_style_t s_st_value;
 static lv_style_t s_st_muted;
 static lv_style_t s_st_accent;
+static lv_style_t s_st_small;
+static lv_style_t s_st_muted_small;
+static lv_style_t s_st_accent_small;
 static lv_style_t s_st_button;
 static lv_style_t s_st_button_pressed;
 static lv_style_t s_st_strip;
@@ -133,6 +173,18 @@ static void styles_apply(cyd_theme_t theme) {
     lv_style_set_text_color(&s_st_accent, lv_color_hex(t->accent));
     lv_style_set_text_font(&s_st_accent, &lv_font_montserrat_14);
 
+    style_reset(&s_st_small);
+    lv_style_set_text_color(&s_st_small, lv_color_hex(t->text));
+    lv_style_set_text_font(&s_st_small, &lv_font_montserrat_12);
+
+    style_reset(&s_st_muted_small);
+    lv_style_set_text_color(&s_st_muted_small, lv_color_hex(t->text_muted));
+    lv_style_set_text_font(&s_st_muted_small, &lv_font_montserrat_12);
+
+    style_reset(&s_st_accent_small);
+    lv_style_set_text_color(&s_st_accent_small, lv_color_hex(t->accent));
+    lv_style_set_text_font(&s_st_accent_small, &lv_font_montserrat_12);
+
     style_reset(&s_st_button);
     lv_style_set_bg_color(&s_st_button, lv_color_hex(t->surface_alt));
     lv_style_set_bg_opa(&s_st_button, LV_OPA_COVER);
@@ -193,21 +245,7 @@ static uint32_t tone_color(cyd_tone_t tone) {
 }
 
 static void format_milli(int32_t milli, char *out, size_t cap) {
-    const int32_t abs_value = milli < 0 ? -milli : milli;
-    const int32_t whole = abs_value / 1000;
-    int32_t fraction = abs_value % 1000;
-    char frac[4] = "";
-    if (fraction != 0) {
-        frac[0] = (char)('0' + (fraction / 100));
-        frac[1] = (char)('0' + ((fraction / 10) % 10));
-        frac[2] = (char)('0' + (fraction % 10));
-        frac[3] = '\0';
-        for (int i = 2; i >= 0 && frac[i] == '0'; i--) {
-            frac[i] = '\0';
-        }
-    }
-    snprintf(out, cap, "%s%ld%s%s", milli < 0 ? "-" : "", (long)whole,
-             frac[0] != '\0' ? "." : "", frac);
+    cyd_ui_format_milli(milli, out, cap);
 }
 
 // --- animations ---------------------------------------------------------------------------------
@@ -336,6 +374,88 @@ static void call_event_cb(lv_event_t *event) {
     cyd_events_add("call", "user_call", "");
 }
 
+// Scene button: packed as (row_index << 8) | item_index so it cannot collide with row_event_cb.
+static void scene_event_cb(lv_event_t *event) {
+    const intptr_t code = (intptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+    const int index = (int)((code >> 8) & 0xff);
+    const int item = (int)(code & 0xff);
+    if (index < 0 || index >= s_view.row_count) {
+        return;
+    }
+    const cyd_row_t *row = &s_view.rows[index];
+    if (row->type != CYD_ROW_SCENE_BAR || item < 0 || item >= row->item_count) {
+        return;
+    }
+    if (s_scene_cb != NULL) {
+        s_scene_cb(row->scene_items[item].entity, true);
+    }
+}
+
+// The bottom-right cluster (WiFi / HA / badge) opens the device status sheet.
+static void status_modal_event_cb(lv_event_t *event) {
+    (void)event;
+    cyd_ui_open_status_modal();
+    cyd_ui_sync(true);
+}
+
+static void status_modal_close_cb(lv_event_t *event) {
+    (void)event;
+    s_status_modal_open = false;
+    cyd_ui_sync(true);
+}
+
+// Thermostat sheet callbacks.
+static void thermo_cancel_cb(lv_event_t *event) {
+    (void)event;
+    s_thermo.active = false;
+    cyd_ui_sync(true);
+}
+
+static void thermo_apply_cb(lv_event_t *event) {
+    (void)event;
+    s_thermo.active = false;
+    if (s_climate_cb != NULL) {
+        s_climate_cb(&s_thermo.row, s_thermo.target_m, true);
+    } else {
+        cyd_ui_sync(true);
+    }
+}
+
+static void thermo_refresh_target(void) {
+    if (s_thermo_target_label == NULL) {
+        return;
+    }
+    char text[48];
+    char temp[24];
+    cyd_ui_format_milli(s_thermo.target_m, temp, sizeof(temp));
+    snprintf(text, sizeof(text), "%s%s%s", temp, s_thermo.row.unit[0] != '\0' ? " " : "",
+             s_thermo.row.unit);
+    lv_label_set_text(s_thermo_target_label, text);
+    const bool at_min = s_thermo.target_m <= s_thermo.row.min_m;
+    const bool at_max = s_thermo.target_m >= s_thermo.row.max_m;
+    if (s_thermo_minus != NULL) {
+        if (at_min) {
+            lv_obj_add_state(s_thermo_minus, LV_STATE_DISABLED);
+        } else {
+            lv_obj_clear_state(s_thermo_minus, LV_STATE_DISABLED);
+        }
+    }
+    if (s_thermo_plus != NULL) {
+        if (at_max) {
+            lv_obj_add_state(s_thermo_plus, LV_STATE_DISABLED);
+        } else {
+            lv_obj_clear_state(s_thermo_plus, LV_STATE_DISABLED);
+        }
+    }
+}
+
+static void thermo_step_cb(lv_event_t *event) {
+    const intptr_t dir = (intptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+    s_thermo.target_m = cyd_ui_step_milli(s_thermo.target_m, (int)dir, s_thermo.row.min_m,
+                                          s_thermo.row.max_m, s_thermo.row.step_m);
+    thermo_refresh_target();
+}
+
 // --- rows ---------------------------------------------------------------------------------------
 static void set_row_text(lv_obj_t *label, const char *text, bool animate) {
     if (label == NULL) {
@@ -400,7 +520,6 @@ static void build_status_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
 }
 
 static void build_action_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
-    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
     lv_obj_t *label = make_label(panel, row->label, &s_st_label);
     lv_obj_set_flex_grow(label, 1);
     lv_obj_set_height(label, 18);
@@ -479,6 +598,113 @@ static void build_stepper_row(lv_obj_t *panel, int index, const cyd_row_t *row) 
     lv_obj_center(plus_label);
 }
 
+static void build_climate_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    lv_obj_t *label = make_label(panel, row->label, &s_st_label);
+    lv_obj_set_flex_grow(label, 1);
+    lv_obj_set_height(label, 18);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    s_row_label[index] = label;
+
+    lv_obj_t *group = make_group(panel);
+    lv_obj_set_style_pad_column(group, 6, 0);
+
+    lv_obj_t *current = make_label(group, "", &s_st_muted_small);
+    lv_obj_set_style_text_color(current, lv_color_hex(t->text_muted), 0);
+    s_climate_cur[index] = current;
+
+    lv_obj_t *target = make_label(group, "", &s_st_value);
+    lv_obj_set_style_text_color(target, lv_color_hex(t->accent), 0);
+    lv_obj_set_height(target, t->value_font_px >= 28 ? 34 : 26);
+    s_climate_target[index] = target;
+
+    lv_obj_t *arrow = make_label(panel, LV_SYMBOL_RIGHT, &s_st_accent);
+    lv_obj_set_style_text_font(arrow, &lv_font_montserrat_20, 0);
+}
+
+static void build_multi_status_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(panel, 0, 0);
+    const lv_font_t *value_font =
+        t->value_font_px >= 28 ? &lv_font_montserrat_20 : &lv_font_montserrat_14;
+    for (int i = 0; i < row->item_count && i < CYD_MULTI_ITEMS_MAX; i++) {
+        if (i > 0) {
+            lv_obj_t *divider = make_obj(panel);
+            lv_obj_set_width(divider, 1);
+            lv_obj_set_height(divider, LV_PCT(62));
+            lv_obj_add_style(divider, &s_st_divider, 0);
+            lv_obj_clear_flag(divider, LV_OBJ_FLAG_CLICKABLE);
+        }
+        lv_obj_t *segment = make_obj(panel);
+        lv_obj_set_flex_grow(segment, 1);
+        lv_obj_set_height(segment, LV_PCT(100));
+        lv_obj_set_flex_flow(segment, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(segment, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_all(segment, 0, 0);
+        lv_obj_set_style_bg_opa(segment, LV_OPA_TRANSP, 0);
+
+        lv_obj_t *cell_label = make_label(segment, row->multi_items[i].label, &s_st_muted_small);
+        lv_obj_set_width(cell_label, LV_PCT(100));
+        lv_obj_set_style_text_align(cell_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(cell_label, LV_LABEL_LONG_DOT);
+        s_multi_label[index][i] = cell_label;
+
+        lv_obj_t *cell_value = make_label(segment, "", &s_st_small);
+        lv_obj_set_style_text_font(cell_value, value_font, 0);
+        lv_obj_set_width(cell_value, LV_PCT(100));
+        lv_obj_set_style_text_align(cell_value, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(cell_value, LV_LABEL_LONG_DOT);
+        s_multi_value[index][i] = cell_value;
+    }
+}
+
+static void build_scene_bar_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(panel, 4, 0);
+    const int count = row->item_count > 0 ? row->item_count : 1;
+    for (int i = 0; i < row->item_count && i < CYD_SCENE_ITEMS_MAX; i++) {
+        lv_obj_t *button = make_obj(panel);
+        lv_obj_set_flex_grow(button, 1);
+        lv_obj_set_height(button, t->row_height - 6);
+        lv_obj_add_style(button, &s_st_button, 0);
+        lv_obj_add_style(button, &s_st_button_pressed, LV_STATE_PRESSED);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(button, (void *)(intptr_t)((index << 8) | i));
+        lv_obj_add_event_cb(button, scene_event_cb, LV_EVENT_CLICKED, NULL);
+
+        lv_obj_t *label = make_label(button, row->scene_items[i].label, &s_st_small);
+        lv_obj_set_width(label, LV_PCT(90));
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+        lv_obj_center(label);
+    }
+    (void)count;
+}
+
+static void build_message_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(panel, 8, 0);
+
+    lv_obj_t *sender = make_label(panel, row->message.sender, &s_st_accent_small);
+    lv_obj_set_style_max_width(sender, 96, 0);
+    lv_label_set_long_mode(sender, LV_LABEL_LONG_DOT);
+    s_msg_sender[index] = sender;
+
+    const lv_font_t *text_font = &lv_font_montserrat_12;
+    const int line_h = lv_font_get_line_height(text_font);
+    lv_obj_t *text = make_label(panel, "", &s_st_small);
+    lv_obj_set_flex_grow(text, 1);
+    lv_obj_set_height(text, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(text, line_h * 2, 0);
+    lv_obj_set_style_text_font(text, text_font, 0);
+    lv_obj_set_style_text_color(text, lv_color_hex(cyd_ui_tokens(s_theme)->text), 0);
+    lv_label_set_long_mode(text, LV_LABEL_LONG_DOT);
+    s_msg_text[index] = text;
+}
+
 static void build_row(lv_obj_t *parent, int index) {
     const cyd_row_t *row = &s_view.rows[index];
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
@@ -488,6 +714,14 @@ static void build_row(lv_obj_t *parent, int index) {
     s_row_pill[index] = NULL;
     s_row_knob[index] = NULL;
     s_row_knob_text[index] = NULL;
+    s_climate_cur[index] = NULL;
+    s_climate_target[index] = NULL;
+    s_msg_sender[index] = NULL;
+    s_msg_text[index] = NULL;
+    for (int i = 0; i < CYD_MULTI_ITEMS_MAX; i++) {
+        s_multi_label[index][i] = NULL;
+        s_multi_value[index][i] = NULL;
+    }
     if (row->type == CYD_ROW_DIVIDER) {
         lv_obj_t *line = make_obj(parent);
         lv_obj_set_width(line, LV_PCT(100));
@@ -504,7 +738,9 @@ static void build_row(lv_obj_t *parent, int index) {
     lv_obj_add_style(panel, &s_st_card_pressed, LV_STATE_PRESSED);
     make_row_flex(panel);
 
-    if (row->type != CYD_ROW_STEPPER) {
+    const bool row_clickable = row->type == CYD_ROW_STATUS || row->type == CYD_ROW_ACTION ||
+                               row->type == CYD_ROW_TOGGLE || row->type == CYD_ROW_CLIMATE;
+    if (row_clickable) {
         lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(panel, (void *)(intptr_t)(index << 2));
         lv_obj_add_event_cb(panel, row_event_cb, LV_EVENT_CLICKED, NULL);
@@ -522,6 +758,18 @@ static void build_row(lv_obj_t *parent, int index) {
             break;
         case CYD_ROW_STEPPER:
             build_stepper_row(panel, index, row);
+            break;
+        case CYD_ROW_CLIMATE:
+            build_climate_row(panel, index, row);
+            break;
+        case CYD_ROW_MULTI_STATUS:
+            build_multi_status_row(panel, index, row);
+            break;
+        case CYD_ROW_SCENE_BAR:
+            build_scene_bar_row(panel, index, row);
+            break;
+        case CYD_ROW_MESSAGE:
+            build_message_row(panel, index, row);
             break;
         case CYD_ROW_DIVIDER:
         default:
@@ -598,6 +846,53 @@ static void update_row_values(bool animate) {
                 set_row_text(s_row_value[i], with_unit, animate);
                 break;
             }
+            case CYD_ROW_CLIMATE: {
+                char current[40];
+                char target[40];
+                char num[24];
+                if (row->climate.current_unit[0] != '\0') {
+                    format_milli(row->climate.current_value_m, num, sizeof(num));
+                    snprintf(current, sizeof(current), "%s %s", num, row->climate.current_unit);
+                } else {
+                    format_milli(row->climate.current_value_m, current, sizeof(current));
+                }
+                format_milli(row->climate.target_value_m, num, sizeof(num));
+                snprintf(target, sizeof(target), "%s%s%s", num, row->unit[0] != '\0' ? " " : "",
+                         row->unit);
+                set_row_text(s_climate_cur[i], current, false);
+                set_row_text(s_climate_target[i], target, animate);
+                break;
+            }
+            case CYD_ROW_MULTI_STATUS: {
+                const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+                for (int item = 0; item < row->item_count && item < CYD_MULTI_ITEMS_MAX; item++) {
+                    char text[48];
+                    const cyd_multi_item_t *cell = &row->multi_items[item];
+                    if (cell->unit[0] != '\0') {
+                        snprintf(text, sizeof(text), "%s %s", cell->value, cell->unit);
+                    } else {
+                        snprintf(text, sizeof(text), "%s", cell->value);
+                    }
+                    set_row_text(s_multi_value[i][item], text, animate);
+                    if (s_multi_value[i][item] != NULL) {
+                        lv_obj_set_style_text_color(
+                            s_multi_value[i][item],
+                            lv_color_hex(cell->tone == CYD_TONE_DEFAULT ? t->text
+                                                                       : tone_color(cell->tone)),
+                            0);
+                    }
+                }
+                break;
+            }
+            case CYD_ROW_MESSAGE: {
+                // row_update patches `value` in place; the canonical document keeps `text`. Show the
+                // patched text when present so a note can change without a rebuild or height change.
+                const char *text =
+                    row->value[0] != '\0' ? row->value : row->message.text;
+                set_row_text(s_msg_text[i], text, false);
+                break;
+            }
+            case CYD_ROW_SCENE_BAR:
             default:
                 break;
         }
@@ -645,6 +940,9 @@ static void build_status_strip(void) {
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(right, 4, 0);
     lv_obj_set_height(right, LV_PCT(100));
+    // The whole WiFi/HA/badge cluster is the status-sheet target; the call glyph keeps its own tap.
+    lv_obj_add_flag(right, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(right, status_modal_event_cb, LV_EVENT_CLICKED, NULL);
 
     s_strip_spinner = lv_spinner_create(right);
     lv_obj_set_size(s_strip_spinner, 12, 12);
@@ -731,6 +1029,14 @@ static void build_screen(void) {
     s_modal = NULL;
     s_banner_sig[0] = '\0';
     s_modal_sig[0] = '\0';
+    // The old screen was deleted, so the sheets/toast that were its children are gone too.
+    s_status_modal = NULL;
+    s_status_modal_open = false;
+    s_status_modal_sig[0] = '\0';
+    s_thermo_modal = NULL;
+    s_thermo.active = false;
+    s_toast = NULL;
+    s_toast_text[0] = '\0';
 
     lv_screen_load(s_screen);
     if (old != NULL) {
@@ -1030,8 +1336,442 @@ static void build_modal(void) {
     }
 }
 
+// --- thermostat sheet ---------------------------------------------------------------------------
+static void build_thermo_modal(void) {
+    if (!s_thermo.active) {
+        if (s_thermo_modal != NULL) {
+            lv_obj_delete_async(s_thermo_modal);
+            s_thermo_modal = NULL;
+            s_thermo_target_label = NULL;
+            s_thermo_minus = NULL;
+            s_thermo_plus = NULL;
+        }
+        return;
+    }
+    if (s_thermo_modal != NULL) {
+        return; // the open sheet is updated in place by thermo_refresh_target()
+    }
+
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    s_thermo_modal = make_obj(s_screen);
+    lv_obj_set_pos(s_thermo_modal, 0, 0);
+    lv_obj_set_size(s_thermo_modal, BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_thermo_modal, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_thermo_modal, LV_OPA_40, 0);
+    lv_obj_add_flag(s_thermo_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_thermo_modal, thermo_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_clear_flag(s_thermo_modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    const cyd_ui_rect_t rect = cyd_ui_modal_card(BOARD_LCD_H_RES, BOARD_LCD_V_RES, 10, 18);
+    lv_obj_t *card = make_obj(s_thermo_modal);
+    lv_obj_set_pos(card, rect.x, rect.y);
+    lv_obj_set_size(card, rect.w, rect.h);
+    lv_obj_add_style(card, &s_st_card, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(t->accent), 0);
+    lv_obj_set_style_shadow_width(card, 16, 0);
+    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE); // swallow backdrop taps
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_pad_row(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = make_label(card, s_thermo.row.label, &s_st_value);
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+
+    char now_text[48];
+    char now_num[24];
+    format_milli(s_thermo.row.climate.current_value_m, now_num, sizeof(now_num));
+    snprintf(now_text, sizeof(now_text), "Now %s%s%s", now_num,
+             s_thermo.row.climate.current_unit[0] != '\0' ? " " : "",
+             s_thermo.row.climate.current_unit);
+    lv_obj_t *now = make_label(card, now_text, &s_st_muted);
+    lv_obj_set_width(now, LV_PCT(100));
+
+    lv_obj_t *target_row = make_obj(card);
+    lv_obj_set_width(target_row, LV_PCT(100));
+    lv_obj_set_flex_grow(target_row, 1);
+    lv_obj_set_flex_flow(target_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(target_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(target_row, 0, 0);
+    lv_obj_set_style_bg_opa(target_row, LV_OPA_TRANSP, 0);
+
+    s_thermo_minus = make_obj(target_row);
+    lv_obj_set_size(s_thermo_minus, 44, 40);
+    lv_obj_add_style(s_thermo_minus, &s_st_button, 0);
+    lv_obj_add_style(s_thermo_minus, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(s_thermo_minus, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(s_thermo_minus, (void *)(intptr_t)-1);
+    lv_obj_add_event_cb(s_thermo_minus, thermo_step_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *minus_label = make_label(s_thermo_minus, LV_SYMBOL_MINUS, &s_st_label);
+    lv_obj_set_style_text_font(minus_label, &lv_font_montserrat_20, 0);
+    lv_obj_center(minus_label);
+
+    s_thermo_target_label = make_label(target_row, "", &s_st_value);
+    lv_obj_set_style_text_color(s_thermo_target_label, lv_color_hex(t->accent), 0);
+    lv_obj_set_style_text_font(s_thermo_target_label,
+                               t->value_font_px >= 28 ? &lv_font_montserrat_28
+                                                      : &lv_font_montserrat_28, 0);
+
+    s_thermo_plus = make_obj(target_row);
+    lv_obj_set_size(s_thermo_plus, 44, 40);
+    lv_obj_add_style(s_thermo_plus, &s_st_button, 0);
+    lv_obj_add_style(s_thermo_plus, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(s_thermo_plus, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(s_thermo_plus, (void *)(intptr_t)+1);
+    lv_obj_add_event_cb(s_thermo_plus, thermo_step_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *plus_label = make_label(s_thermo_plus, LV_SYMBOL_PLUS, &s_st_label);
+    lv_obj_set_style_text_font(plus_label, &lv_font_montserrat_20, 0);
+    lv_obj_center(plus_label);
+
+    lv_obj_t *buttons = make_obj(card);
+    lv_obj_set_width(buttons, LV_PCT(100));
+    lv_obj_set_height(buttons, 34);
+    lv_obj_set_flex_flow(buttons, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(buttons, 0, 0);
+    lv_obj_set_style_pad_column(buttons, 8, 0);
+    lv_obj_set_style_bg_opa(buttons, LV_OPA_TRANSP, 0);
+
+    lv_obj_t *cancel = make_obj(buttons);
+    lv_obj_set_size(cancel, 84, 32);
+    lv_obj_add_style(cancel, &s_st_button, 0);
+    lv_obj_add_style(cancel, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(cancel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(cancel, thermo_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cancel_label = make_label(cancel, "Cancel", &s_st_muted);
+    lv_obj_center(cancel_label);
+
+    lv_obj_t *apply = make_obj(buttons);
+    lv_obj_set_size(apply, 96, 32);
+    lv_obj_add_style(apply, &s_st_button, 0);
+    lv_obj_add_style(apply, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(apply, lv_color_hex(t->accent), 0);
+    lv_obj_set_style_border_color(apply, lv_color_hex(t->accent), 0);
+    lv_obj_add_flag(apply, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(apply, thermo_apply_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *apply_label = make_label(apply, "Apply", &s_st_value);
+    lv_obj_set_style_text_color(apply_label, lv_color_hex(t->on_accent), 0);
+    lv_obj_center(apply_label);
+
+    thermo_refresh_target();
+    animate_y(card, 60, rect.y, MOTION(MS_MODAL));
+}
+
+// --- status sheet -------------------------------------------------------------------------------
+static void add_info_row(lv_obj_t *parent, const char *label, const char *value,
+                         uint32_t value_color) {
+    lv_obj_t *row = make_obj(parent);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_height(row, 18);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    make_label(row, label, &s_st_muted_small);
+    lv_obj_t *v = make_label(row, value, &s_st_small);
+    lv_obj_set_flex_grow(v, 1);
+    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_color(v, lv_color_hex(value_color), 0);
+    lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+}
+
+static void build_status_modal(void) {
+    if (!s_status_modal_open) {
+        if (s_status_modal != NULL) {
+            lv_obj_delete_async(s_status_modal);
+            s_status_modal = NULL;
+            s_status_modal_sig[0] = '\0';
+        }
+        return;
+    }
+
+    cyd_prompt_t prompt;
+    const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
+    char sig[320];
+    snprintf(sig, sizeof(sig), "%d|%s|%s|%d|%d|%s|%s|%lu|%d", s_status.wifi ? 1 : 0,
+             s_status.ip, s_status.ssid, s_status.ha ? 1 : 0, s_status.heap_kb, s_status.fw,
+             s_status.ha_url, (unsigned long)cyd_model_rev(), pending ? (int)prompt.id : 0);
+    if (s_status_modal != NULL && strcmp(sig, s_status_modal_sig) == 0) {
+        return;
+    }
+    snprintf(s_status_modal_sig, sizeof(s_status_modal_sig), "%s", sig);
+    if (s_status_modal != NULL) {
+        lv_obj_delete_async(s_status_modal);
+        s_status_modal = NULL;
+    }
+
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    s_status_modal = make_obj(s_screen);
+    lv_obj_set_pos(s_status_modal, 0, 0);
+    lv_obj_set_size(s_status_modal, BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_status_modal, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_status_modal, LV_OPA_40, 0);
+    lv_obj_add_flag(s_status_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_status_modal, status_modal_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_clear_flag(s_status_modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    const cyd_ui_rect_t rect = cyd_ui_modal_card(BOARD_LCD_H_RES, BOARD_LCD_V_RES, 8, 8);
+    lv_obj_t *card = make_obj(s_status_modal);
+    lv_obj_set_pos(card, rect.x, rect.y);
+    lv_obj_set_size(card, rect.w, rect.h);
+    lv_obj_add_style(card, &s_st_card, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(t->border), 0);
+    lv_obj_set_style_shadow_width(card, 16, 0);
+    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(card, 8, 0);
+    lv_obj_set_style_pad_row(card, 1, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = make_label(card, "DEVICE", &s_st_accent);
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_obj_set_style_text_letter_space(title, 1, 0);
+
+    char line[128];
+    add_info_row(card, "SSID", s_status.ssid[0] != '\0' ? s_status.ssid : "-", t->text);
+    add_info_row(card, "IP", s_status.ip[0] != '\0' ? s_status.ip : "offline",
+                 s_status.wifi ? t->text : t->err);
+    snprintf(line, sizeof(line), "%s  rev %lu", s_status.fw[0] != '\0' ? s_status.fw : "0",
+             (unsigned long)cyd_model_rev());
+    add_info_row(card, "Firmware", line, t->text);
+    char uptime[24];
+    cyd_ui_format_uptime(s_status.uptime_sec, uptime, sizeof(uptime));
+    add_info_row(card, "Uptime", uptime, t->text);
+    snprintf(line, sizeof(line), "%d KB / %d KB", s_status.heap_kb, s_status.free_block_kb);
+    add_info_row(card, "Heap free/block", line, t->text);
+    add_info_row(card, "Home Assistant", s_status.ha ? "up" : "down",
+                 s_status.ha ? t->ok : t->muted);
+    add_info_row(card, "HA URL", s_status.ha_url[0] != '\0' ? s_status.ha_url : "(not configured)",
+                 t->text_muted);
+    if (pending) {
+        snprintf(line, sizeof(line), "yes  (#%lu)", (unsigned long)prompt.id);
+    } else {
+        snprintf(line, sizeof(line), "none");
+    }
+    add_info_row(card, "Prompt", line, pending ? t->warn : t->text_muted);
+
+    lv_obj_t *close_row = make_obj(card);
+    lv_obj_set_width(close_row, LV_PCT(100));
+    lv_obj_set_flex_grow(close_row, 1);
+    lv_obj_set_flex_flow(close_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(close_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_all(close_row, 0, 0);
+    lv_obj_set_style_bg_opa(close_row, LV_OPA_TRANSP, 0);
+    lv_obj_t *close = make_obj(close_row);
+    lv_obj_set_size(close, LV_PCT(100), 28);
+    lv_obj_add_style(close, &s_st_button, 0);
+    lv_obj_add_style(close, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(close, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(close, status_modal_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *close_label = make_label(close, "Close", &s_st_muted);
+    lv_obj_center(close_label);
+}
+
+// --- toast --------------------------------------------------------------------------------------
+static bool toast_active(void) {
+    return s_toast_text[0] != '\0' && (int32_t)(s_toast_until_ms - cyd_events_now_ms()) > 0;
+}
+
+static void build_toast(void) {
+    if (!toast_active()) {
+        if (s_toast != NULL) {
+            lv_obj_delete_async(s_toast);
+            s_toast = NULL;
+        }
+        return;
+    }
+    if (s_toast != NULL) {
+        return;
+    }
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    const int text_w = (int)strlen(s_toast_text) * 7 + 28;
+    int width = text_w < 96 ? 96 : text_w;
+    const int max_w = BOARD_LCD_H_RES - 24;
+    if (width > max_w) {
+        width = max_w;
+    }
+    const int height = 28;
+    const int y = BOARD_LCD_V_RES - t->strip_height - height - 4;
+    s_toast = make_obj(s_screen);
+    lv_obj_set_pos(s_toast, (BOARD_LCD_H_RES - width) / 2, y);
+    lv_obj_set_size(s_toast, width, height);
+    lv_obj_add_style(s_toast, &s_st_card, 0);
+    lv_obj_clear_flag(s_toast, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *stripe = make_obj(s_toast);
+    lv_obj_set_pos(stripe, 0, 0);
+    lv_obj_set_size(stripe, 3, height);
+    lv_obj_set_style_bg_color(stripe, lv_color_hex(tone_color(s_toast_tone)), 0);
+    lv_obj_set_style_bg_opa(stripe, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(stripe, 0, 0);
+    lv_obj_clear_flag(stripe, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *label = make_label(s_toast, s_toast_text, &s_st_small);
+    lv_obj_set_width(label, width - 18);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_center(label);
+}
+
+// --- change signature ---------------------------------------------------------------------------
+static uint32_t sig_mix(uint32_t hash, uint32_t value) {
+    hash ^= value;
+    hash *= 16777619u;
+    return hash;
+}
+
+static uint32_t sig_str(uint32_t hash, const char *text) {
+    if (text == NULL) {
+        return sig_mix(hash, 0xffffffffu);
+    }
+    while (*text != '\0') {
+        hash = sig_mix(hash, (uint8_t)*text);
+        text++;
+    }
+    return sig_mix(hash, 0x9e3779b9u);
+}
+
+static uint32_t compute_sig(void) {
+    uint32_t hash = 2166136261u;
+    hash = sig_mix(hash, cyd_model_struct_gen());
+    hash = sig_mix(hash, cyd_model_rev());
+    hash = sig_mix(hash, (uint32_t)s_theme);
+    hash = sig_mix(hash, s_status.wifi ? 1u : 0u);
+    hash = sig_mix(hash, s_status.ha ? 1u : 0u);
+    hash = sig_mix(hash, (uint32_t)s_status.heap_kb);
+    hash = sig_str(hash, s_status.ip);
+    hash = sig_str(hash, s_status.ssid);
+    hash = sig_str(hash, s_status.ha_url);
+
+    cyd_prompt_t prompt;
+    const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
+    hash = sig_mix(hash, pending ? 1u : 0u);
+    if (pending) {
+        hash = sig_mix(hash, prompt.id);
+        hash = sig_mix(hash, prompt.answered ? 1u : 0u);
+        hash = sig_mix(hash, prompt.urgent ? 1u : 0u);
+        hash = sig_mix(hash, prompt.replaced ? 1u : 0u);
+    }
+
+    cyd_alert_t alerts[CYD_ALERTS_MAX];
+    const int alert_count = cyd_alerts_active(alerts, CYD_ALERTS_MAX);
+    hash = sig_mix(hash, (uint32_t)alert_count);
+    for (int i = 0; i < alert_count; i++) {
+        hash = sig_mix(hash, alerts[i].id);
+        hash = sig_mix(hash, (uint32_t)alerts[i].tone);
+        hash = sig_mix(hash, alerts[i].sticky ? 1u : 0u);
+    }
+
+    char presence[80];
+    if (cyd_presence_text(presence, sizeof(presence))) {
+        hash = sig_str(hash, presence);
+    } else {
+        hash = sig_mix(hash, 0x1234u);
+    }
+
+    hash = sig_mix(hash, s_status_modal_open ? 1u : 0u);
+    hash = sig_mix(hash, s_thermo.active ? 1u : 0u);
+    if (s_thermo.active) {
+        hash = sig_str(hash, s_thermo.row_id);
+        hash = sig_mix(hash, (uint32_t)s_thermo.target_m);
+    }
+    hash = sig_mix(hash, toast_active() ? 1u : 0u);
+    if (toast_active()) {
+        hash = sig_str(hash, s_toast_text);
+    }
+    return hash != 0 ? hash : 1u;
+}
+
+// --- public modal controls ----------------------------------------------------------------------
+void cyd_ui_open_climate_modal(const cyd_row_t *row) {
+    if (row == NULL || row->type != CYD_ROW_CLIMATE) {
+        return;
+    }
+    if (s_thermo_modal != NULL) {
+        lv_obj_delete_async(s_thermo_modal);
+        s_thermo_modal = NULL;
+        s_thermo_target_label = NULL;
+        s_thermo_minus = NULL;
+        s_thermo_plus = NULL;
+    }
+    s_thermo.active = true;
+    s_thermo.row = *row;
+    snprintf(s_thermo.row_id, sizeof(s_thermo.row_id), "%s", row->id);
+    s_thermo.target_m = cyd_ui_clamp_milli(row->climate.target_value_m, row->min_m, row->max_m,
+                                           row->step_m);
+    cyd_ui_sync(true);
+}
+
+void cyd_ui_open_status_modal(void) {
+    s_status_modal_open = true;
+}
+
+void cyd_ui_close_status_modal(void) {
+    s_status_modal_open = false;
+}
+
+void cyd_ui_toast(const char *text, cyd_tone_t tone) {
+    if (s_toast != NULL) {
+        lv_obj_delete_async(s_toast);
+        s_toast = NULL;
+    }
+    snprintf(s_toast_text, sizeof(s_toast_text), "%s", text != NULL ? text : "");
+    s_toast_tone = tone;
+    s_toast_until_ms = cyd_events_now_ms() + 2000u;
+}
+
+bool cyd_ui_debug_control(const char *action) {
+    if (action == NULL) {
+        return false;
+    }
+    if (strcmp(action, "status") == 0) {
+        s_status_modal_open = !s_status_modal_open;
+        cyd_ui_sync(true);
+        return true;
+    }
+    if (strcmp(action, "thermo-plus") == 0 || strcmp(action, "thermo-minus") == 0) {
+        if (!s_thermo.active) {
+            return true;
+        }
+        const int dir = action[7] == 'p' ? +1 : -1;
+        s_thermo.target_m = cyd_ui_step_milli(s_thermo.target_m, dir, s_thermo.row.min_m,
+                                              s_thermo.row.max_m, s_thermo.row.step_m);
+        thermo_refresh_target();
+        cyd_ui_sync(true);
+        return true;
+    }
+    if (strcmp(action, "thermo-apply") == 0) {
+        if (s_thermo.active) {
+            thermo_apply_cb(NULL);
+        }
+        return true;
+    }
+    if (strcmp(action, "thermo-cancel") == 0) {
+        if (s_thermo.active) {
+            thermo_cancel_cb(NULL);
+        }
+        return true;
+    }
+    return false;
+}
+
 // --- sync ---------------------------------------------------------------------------------------
 static void do_sync(void) {
+    const uint32_t sig = compute_sig();
+    // The 2 s heartbeat calls here unconditionally; when nothing that affects the pixels changed,
+    // skip the whole build so a static screen does not flicker.
+    if (s_screen != NULL && s_have_sig && sig == s_last_sig) {
+        return;
+    }
     const uint32_t gen = cyd_model_struct_gen();
     cyd_model_snapshot(&s_view);
     bool theme_changed = false;
@@ -1049,6 +1789,11 @@ static void do_sync(void) {
     update_strip();
     build_banner();
     build_modal();
+    build_thermo_modal();
+    build_status_modal();
+    build_toast();
+    s_last_sig = sig;
+    s_have_sig = true;
 }
 
 void cyd_ui_sync(bool already_locked) {
@@ -1068,6 +1813,14 @@ void cyd_ui_set_action_cb(cyd_ui_action_cb_t cb) {
     s_action_cb = cb;
 }
 
+void cyd_ui_set_climate_cb(cyd_ui_climate_cb_t cb) {
+    s_climate_cb = cb;
+}
+
+void cyd_ui_set_scene_cb(cyd_ui_scene_cb_t cb) {
+    s_scene_cb = cb;
+}
+
 void cyd_ui_set_status(const cyd_ui_status_t *status) {
     s_status = *status;
 }
@@ -1080,11 +1833,26 @@ void cyd_ui_init(void) {
     memset(s_row_pill, 0, sizeof(s_row_pill));
     memset(s_row_knob, 0, sizeof(s_row_knob));
     memset(s_row_knob_text, 0, sizeof(s_row_knob_text));
+    memset(s_climate_cur, 0, sizeof(s_climate_cur));
+    memset(s_climate_target, 0, sizeof(s_climate_target));
+    memset(s_multi_label, 0, sizeof(s_multi_label));
+    memset(s_multi_value, 0, sizeof(s_multi_value));
+    memset(s_msg_sender, 0, sizeof(s_msg_sender));
+    memset(s_msg_text, 0, sizeof(s_msg_text));
     s_screen = NULL;
     s_rows = NULL;
     s_strip = NULL;
     s_struct_gen = 0;
     s_theme = (cyd_theme_t)-1;
+    s_have_sig = false;
+    s_last_sig = 0;
+    s_status_modal = NULL;
+    s_status_modal_open = false;
+    s_status_modal_sig[0] = '\0';
+    s_toast = NULL;
+    s_toast_text[0] = '\0';
+    s_thermo_modal = NULL;
+    memset(&s_thermo, 0, sizeof(s_thermo));
     cyd_ui_sync(false);
     ESP_LOGI(TAG, "renderer ready (%dx%d, theme=%s)", BOARD_LCD_H_RES, BOARD_LCD_V_RES,
              cyd_theme_name(s_theme));

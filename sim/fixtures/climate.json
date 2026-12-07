@@ -1,0 +1,12 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 78, "ssid": "home" },
+  "screen": {
+    "title": "Living room",
+    "theme": "slate",
+    "rows": [
+      { "id": "thermo", "type": "climate", "label": "Living room", "entity": "climate.living_room", "current_value": 21.5, "current_unit": "°C", "target_value": 22, "unit": "°C", "min": 16, "max": 28, "step": 0.5 },
+      { "id": "bed", "type": "climate", "label": "Bedroom", "entity": "climate.bedroom", "current_value": 18.5, "current_unit": "°C", "target_value": 19.5, "unit": "°C", "min": 16, "max": 28, "step": 0.5 },
+      { "id": "hint", "type": "status", "label": "Tap a thermostat", "value": "to adjust", "tone": "muted" }
+    ]
+  }
+}

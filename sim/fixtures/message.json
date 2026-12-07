@@ -1,0 +1,11 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": false, "heap": 80, "ssid": "home" },
+  "screen": {
+    "title": "Messages",
+    "theme": "contrast",
+    "rows": [
+      { "id": "note", "type": "message", "sender": "marvin", "text": "All quiet on the build front. The deploy finished two minutes ago with no errors and the tests are green." },
+      { "id": "short", "type": "message", "sender": "Claude", "text": "Coffee is ready." }
+    ]
+  }
+}
