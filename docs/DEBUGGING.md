@@ -193,10 +193,13 @@ debounce in firmware, and keep tap/long-press timing in one place.
 
 *Cause:* the DHCP lease moved, or the AP dropped the client.
 
-There is **no mDNS** (D08), so there is nothing to go stale: read the address the device prints —
-`joined "<ssid>" ip=… http://…/mcp` on the console, `wifi=<ip>` in the heartbeat — and use that. A
-changed lease is the most common cause of “the device went away”; a DHCP reservation is the fix. If
-the IP is stable and requests still fail, check the token (`401`) before suspecting the radio.
+There is **no mDNS** (D08), so there is nothing to go stale. The device announces the DHCP hostname
+`cyd4agents` (option 12), so the router lease usually shows that name and, where the router registers
+leases in local DNS, `cyd4agents.lan` resolves. If the name does not resolve, read the address the
+device prints — `joined "<ssid>" ip=… http://…/mcp` on the console, `wifi=<ip>` in the heartbeat — and
+use that; the IP is always the fallback. A changed lease is the most common cause of “the device went
+away”, so reserve MAC `78:1c:3c:2c:62:e4`. If the IP is stable and requests still fail, check the token
+(`401`) before suspecting the radio.
 
 ## Out of DRAM / boot fails with `dram0_0_seg overflowed`
 

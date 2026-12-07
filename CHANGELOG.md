@@ -7,6 +7,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **DHCP hostname `cyd4agents` for LAN discovery.** `wifi.c` sets the STA netif hostname (DHCP option
+  12) before the station starts, so the router lease shows `cyd4agents` and `cyd4agents.lan` resolves
+  where the router registers leases in local DNS; a reservation on MAC `78:1c:3c:2c:62:e4` keeps the
+  address stable. `device_status` and the public `/.well-known/mcp.json` now expose `hostname`, and the
+  device status sheet shows it beside the IP. This is discovery **without mDNS**: `espressif/mdns` was
+  measured at ~50 KB static DRAM, which would consume the post-D16 ~85 KB idle / ~55–59 KB block
+  recovery, so D08 is revised to a DHCP hostname plus reservation (SSDP/UPnP and UDP beacons are
+  deliberately skipped). The console IP remains the fallback.
+
 ## [0.2.3] - 2026-12-07
 
 Memory and hardening release: LVGL draws from the ESP-IDF heap instead of a fixed 64 KB pool, lifting

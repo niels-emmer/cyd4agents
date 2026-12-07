@@ -679,10 +679,10 @@ static cyd_api_result_t device_call(char *out, size_t cap, char *err, size_t err
     if (pending) snprintf(pending_text, sizeof(pending_text), "{\"id\":%lu}", (unsigned long)prompt.id);
     const int written = snprintf(
         out, cap,
-        "{\"fw\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"uptimeSec\":%lu,\"heap\":%u,"
-        "\"freeBlock\":%u,\"wifi\":%s,\"ha\":%s,\"haUrl\":\"%s\","
+        "{\"fw\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\",\"ssid\":\"%s\",\"uptimeSec\":%lu,"
+        "\"heap\":%u,\"freeBlock\":%u,\"wifi\":%s,\"ha\":%s,\"haUrl\":\"%s\","
         "\"rev\":%lu,\"pendingPrompt\":%s}",
-        CYD_FW_VERSION, ip != NULL ? ip : "", ssid, (unsigned long)uptime_sec,
+        CYD_FW_VERSION, ip != NULL ? ip : "", cyd_wifi_hostname(), ssid, (unsigned long)uptime_sec,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
         ip != NULL ? "true" : "false", cyd_ha_connected() ? "true" : "false", ha_config.url,

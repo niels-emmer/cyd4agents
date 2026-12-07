@@ -128,6 +128,7 @@ int main(void) {
     CHECK(strstr(out, "\"sender\"") != NULL);
     CHECK(strstr(out, "uptimeSec") != NULL);
     CHECK(strstr(out, "haUrl") != NULL);
+    CHECK(strstr(out, "hostname") != NULL);
 
     status = MCP_CALL(
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_get\","

@@ -71,7 +71,7 @@ the last screen before the network even starts.
 | `main/ui/` | `ui.c` screen lifecycle and all row renderers (status, action, toggle, stepper, divider, and the dashboard rows climate, multi_status, scene_bar, message), the `ask` modal, the thermostat sheet, the device-status sheet, a transient toast, the alert banner, status strip, an opt-in title bar (off by default), and status-line updates. A change signature gates every sync so the 2 s heartbeat does not redraw a static screen. `theme.h` the three preset token sets (slate default, paper, contrast) with per-preset colours, spacing, fonts and touch targets; `ui_logic.h` the pure clamp/modal-geometry/scene-slot/message/uptime helpers the host tests exercise; `capture.c` the flush hook that streams a PPM for the development-only `/debug/screen.ppm`. Owns every rectangle. |
 | `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching (status, action, toggle, stepper, divider, plus the dashboard rows climate, multi_status, scene_bar and message), the poller setters, semantic screen equality for the `screen_set` no-op, and the `theme` enum; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
-| `main/net/` | `wifi.c` NVS credentials, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 19 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines (`CYDPROV` JSON, legacy `CYDWIFI`/`CYDHA`/`CYDTOKEN`, `CYDRESTART`) and the device token, with `provision_json.c` holding the pure, host-tested parser and the 1024-byte line buffer. |
+| `main/net/` | `wifi.c` NVS credentials, the DHCP hostname, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 19 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines (`CYDPROV` JSON, legacy `CYDWIFI`/`CYDHA`/`CYDTOKEN`, `CYDRESTART`) and the device token, with `provision_json.c` holding the pure, host-tested parser and the 1024-byte line buffer. |
 | `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). |
 | `main/status/` | `status.c` state-driven RGB status LED (active-low, refreshed by a timer from WiFi/HA/prompt/agent state, no polling task), the persisted backlight percent (NVS, restored after display init), and the heap guard (`cyd_heap_guard_admit`/`error`, the freeze thresholds). |
 | `json.c`, `args.c` | The bounded JSON cursor and top-level argument lookups shared by the model, MCP and REST paths. |
@@ -186,6 +186,26 @@ variant. The budget is a design input, not a post-hoc excuse.
 **Flash:** re-partition to `factory` **2.0 MB** + `storage` SPIFFS **~1.94 MB** (D11). Removed
 protocol code offsets the added JSON/MCP/HTTP-client code; the image size is measured on every build.
 
+## Discovery on the LAN
+
+The device is the server, so a client must be able to name it before it can call `/mcp`. There is **no
+mDNS responder** in v1 (D08): `espressif/mdns` was measured at **~50 KB of static DRAM**, which would
+consume most of the ~85 KB idle / ~55–59 KB largest-block recovery that [D16](decisions/D16-lvgl-clib-malloc.md)
+bought for the HTTP server. The chosen path is a **DHCP hostname plus a reservation**:
+
+- `wifi.c` calls `esp_netif_set_hostname()` on the default STA netif with **`cyd4agents`** before the
+  station starts, so the DHCP request carries option 12 and the router's lease shows the name.
+  A router failure to set it is logged and ignored — connectivity never depends on the name.
+- Add a DHCP reservation for MAC **`78:1c:3c:2c:62:e4`** (reference unit; printed on the installer
+  card) so the lease is stable. Where the router registers leases in local DNS, `cyd4agents.lan`
+  resolves; elsewhere the reserved IP is the address.
+- The gated `device_status` and the public `/.well-known/mcp.json` both expose `hostname`, so a
+  client that already reached the IP can learn the intended name.
+- SSDP/UPnP and custom UDP beacons are deliberately skipped: another listener and multicast surface
+  for no consumer on this device.
+
+The IP printed by `joined "<ssid>" ip=…` and the heartbeat is always the fallback.
+
 ## Hardware
 
 Target board: **Sunton ESP32-2432S028R**, the original micro-USB revision (the CYD2USB revision adds
@@ -266,7 +286,7 @@ secrets are not serialised into SPIFFS (I9).
 | `HELLO` / `HELLO_ACK` / `LAYOUT` / `PRESS` / `SET_PAGE` | The host protocol's whole vocabulary. `screen_set`/`row_update` and the event ring replace it with fewer states. |
 | Host daemon, profiles, action executor | State and action semantics moved to the device (D01); the host no longer exists at runtime. |
 | `screenshot.c` / framebuffer dump | No on-device PNG (D10); verification is the screen model + panel, the simulator's pixel diff and the `/debug/screen.ppm` dev hook (development build only). |
-| mDNS responder | Did not fit on the prior board (944-byte DRAM overflow) and has no consumer here; the device prints its IP (D08). |
+| mDNS responder | Not in v1: measured at ~50 KB static DRAM, which would consume the post-D16 ~85 KB idle / ~55–59 KB block recovery. Discovery is a DHCP hostname (`cyd4agents`) plus a reservation (D08). |
 | Layout grid / theme tokens / icon pipeline | Replaced by the row model (D02). Icons are deferred; v1 rows are text and controls only. |
 
 Keeping any of these would have cost DRAM the server needs, or preserved a host-shaped concept that

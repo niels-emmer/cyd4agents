@@ -44,14 +44,16 @@ Port display/touch/UI. WiFi credentials from NVS with serial provisioning (`CYDW
 `{fw, ip, heap, wifi, uptime}` for the security quick wins), the bearer gate around everything else,
 and a five-second heartbeat logging `heap=`, `free_block=`. **No `/ws`.**
 Public onboarding routes: a static landing page at `/` and discovery at `/.well-known/mcp.json`
-(D14).
+(D14). The STA netif announces the DHCP hostname `cyd4agents` (option 12) so the lease and, where the
+router registers it, `cyd4agents.lan` name the device; a reservation on MAC `78:1c:3c:2c:62:e4` keeps
+the IP stable (D08 — no mDNS).
 
 **Done when:** the device joins WiFi and `curl http://<ip>/health` returns `{"ok":true,"uptime":N}`;
 re-provisioning works; a boot with no WiFi still renders the default screen; a request without the
 token gets `401` on every non-public route.
 
 **Status: delivered.** `/health` returns liveness (`ok` + `uptime`); `/` is a real landing page; discovery names
-`/mcp`; serial provisioning stores `CYDWIFI`/`CYDHA`/`CYDTOKEN`; no-WiFi boot renders the welcome
+`/mcp` and the DHCP hostname; serial provisioning stores `CYDWIFI`/`CYDHA`/`CYDTOKEN`; no-WiFi boot renders the welcome
 screen; every gated route returns `401` without the token, including unknown paths.
 
 ## M2 — screen model + renderer
@@ -292,7 +294,8 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 
 ## Out of scope / deferred
 
-OTA updates; TLS server; mDNS (v1); on-device PNG screenshots; audio/speaker; free-text input;
+OTA updates; TLS server; mDNS (v1 — DHCP hostname + reservation instead, D08); SSDP/UPnP and custom UDP
+beacons (deliberately skipped, D08); on-device PNG screenshots; audio/speaker; free-text input;
 multi-agent sessions/screens; widget plug-ins; swipe/double-tap gestures; persistent
 (reboot-surviving) event history; an always-on subscriber implementation (the design allows one
 later); icons (text-only rows in v1 — revisit on a PSRAM board); a dev CLI.

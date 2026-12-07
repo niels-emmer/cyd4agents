@@ -65,6 +65,10 @@ const char *cyd_wifi_ip_string(void) {
     return s_connected ? s_ip : NULL;
 }
 
+const char *cyd_wifi_hostname(void) {
+    return CYD_WIFI_HOSTNAME;
+}
+
 const char *cyd_wifi_ssid(void) {
     return s_ssid;
 }
@@ -192,7 +196,17 @@ esp_err_t cyd_wifi_start(void) {
         ESP_ERROR_CHECK(esp_event_loop_create_default());
         loop_ready = true;
     }
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
+    if (sta_netif != NULL) {
+        // DHCP option 12. Set on the STA netif before the station starts, so the request carries the
+        // name and the router's lease (and local DNS, where the router registers it) shows
+        // `cyd4agents`. Non-fatal on purpose: a router that ignores the option only costs the name.
+        const esp_err_t hostname_result = esp_netif_set_hostname(sta_netif, CYD_WIFI_HOSTNAME);
+        if (hostname_result != ESP_OK) {
+            ESP_LOGW(TAG, "could not set DHCP hostname \"%s\": %s", CYD_WIFI_HOSTNAME,
+                     esp_err_to_name(hostname_result));
+        }
+    }
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     if (s_retry_timer == NULL) {
@@ -209,8 +223,8 @@ esp_err_t cyd_wifi_start(void) {
     ESP_ERROR_CHECK(esp_wifi_start());
     s_started = true;
     s_state = CYD_WIFI_CONNECTING;
-    ESP_LOGI(TAG, "station started for \"%s\" (%u chars of password)", s_ssid,
-             (unsigned)strlen(s_password));
+    ESP_LOGI(TAG, "station started for \"%s\" host=\"%s\" (%u chars of password)", s_ssid,
+             CYD_WIFI_HOSTNAME, (unsigned)strlen(s_password));
     return ESP_OK;
 }
 
