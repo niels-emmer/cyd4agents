@@ -1,0 +1,13 @@
+# Dependabot configuration.
+#
+# This project has no Node runtime dependencies (package.json carries scripts only) and no
+# Dockerfile, so `github-actions` is the only ecosystem that applies. Add `npm` or `docker` here
+# only if the project actually gains a lockfile or a Dockerfile.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"

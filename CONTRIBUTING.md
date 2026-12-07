@@ -3,7 +3,9 @@
 Read [`AGENTS.md`](AGENTS.md) first — it is the contract, and it applies to humans too. The rules in
 [`docs/INVARIANTS.md`](docs/INVARIANTS.md) are numbered so a reviewer can check them without reading
 the whole system; a change that breaks one is rejected regardless of tests. The session ritual and
-the audit checklist are in [`docs/PROCESS.md`](docs/PROCESS.md).
+the audit checklist are in [`docs/PROCESS.md`](docs/PROCESS.md). Participation is covered by
+[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md); security issues go to [`SECURITY.md`](SECURITY.md), never
+a public issue.
 
 ## Getting set up
 
