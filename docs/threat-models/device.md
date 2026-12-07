@@ -54,7 +54,7 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | 6 | Info disclosure | A LAN sniffer reads screen data, events or the bearer token | None at transport; token is the main exposure | accepted (D07) |
 | 7 | Info disclosure | A stolen/lost device leaks the HA token from NVS | No flash encryption; HA-side token scoping and revocation is the mitigation | accepted (residual) |
 | 8 | Info disclosure | Tokens appear in logs, a screen document or an agent prompt | Tokens read from NVS at use time; never serialised; secret scan in CI; no credential field in the schema (I9) | mitigated |
-| 9 | DoS | A LAN host floods requests and starves the HTTP worker | HTTP worker pool + a 25 s cap on blocking calls; outcome is dropped requests or a reboot, not data loss | accepted |
+| 9 | DoS | A LAN host floods requests and starves the HTTP worker | HTTP worker pool + a 25 s cap on blocking calls + **one atomic waiter slot** (a second wait gets `503`); outcome is dropped requests or a reboot, not data loss | accepted |
 | 10 | DoS | An oversized/malformed JSON body exhausts memory | 4 KB body cap, 3 KB screen cap, in-place parse; one checked bounded transport buffer (D13) freed on every path; reject whole, never partial | mitigated |
 | 11 | DoS | A flood of `ask` calls keeps replacing the prompt | One pending prompt (I4); replacement is bounded and evented; no queue | mitigated |
 | 12 | EoP | A compromised agent calls `ha_call` to unlock a door or change a thermostat | The device proxies only what the request names; the **HA token's scope** is the real boundary. Scope the token narrowly and do not give the panel `lock`/`alarm` domains | mitigated by deployment |
@@ -63,6 +63,8 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | 15 | EoP | Physical USB access reflashes the device or rewrites credentials | None — USB is root by design; no secure boot, no flash encryption | accepted (B4) |
 | 16 | DoS | HA is slow/down and the poller blocks the renderer | HA on its own task, bounded timeouts, rows render `-`, retries back off (I11) | mitigated |
 | 17 | Tampering | A torn SPIFFS write leaves a half-screen | Two slots + read-back + NVS pointer commit; boot falls back to the other slot (I6) | mitigated |
+| 18 | EoP | A token holder uses `/debug/click` to impersonate a human tap and answer its own `ask` | Release images compile `/debug/*` out (`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, default `n`); only a development build has the route | mitigated (F-2) |
+| 19 | DoS | An escaped MCP tool name (`screen\u005fset`) skips the heap guard | Guard re-checked on the decoded name in `mcp.c`; the transport also returns `503` after parsing | mitigated (F-1) |
 
 ## Accepted risks
 
@@ -70,8 +72,9 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
   no PSRAM, TLS handshake does not fit; home LAN; the HA token is the real capability and is scoped
   separately (D07).
 - **Three public routes.** `/health`, `/` and `/.well-known/mcp.json` return liveness, a static page
-  and endpoint/protocol/tool-count discovery. They expose no state or credential, and they are needed
-  to bootstrap a human or an agent before the token is available (D14). The catch-all stays gated.
+  and endpoint/protocol/tool-count discovery. `/health` returns only `{ok,uptime}` (no firmware, IP
+  or heap fingerprint). They expose no state or credential, and they are needed to bootstrap a human
+  or an agent before the token is available (D14). The catch-all stays gated.
 - **HA token is write-only but stored in plaintext NVS.** `ha_config_set` accepts it; no read path or
   log returns it. A flash read still yields it, mitigated HA-side by scoping and revocation.
 - **No flash encryption / secure boot.** A stolen device yields the HA token and firmware. Mitigation

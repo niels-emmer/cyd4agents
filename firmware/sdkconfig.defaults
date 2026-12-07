@@ -34,3 +34,7 @@ CONFIG_SPIFFS_OBJ_NAME_LEN=32
 # The HTTP server serves agents; 4 KB bodies and a few concurrent sockets are enough.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=256
+
+# Development-only /debug/* routes are compiled out of release images. A local dev build may flip
+# this to y (see docs/DEVELOPMENT.md); never commit a release with it enabled.
+CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=n

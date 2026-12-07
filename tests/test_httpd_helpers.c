@@ -89,5 +89,20 @@ int main(void) {
         CHECK(!cyd_mcp_brightness_percent(rest_body, strlen(rest_body), &percent));
     }
 
+    // Single-waiter gate (F-3): exactly one blocking wait may hold the slot; a second take fails
+    // until the first waiter releases it. The real concurrency is device-only, but the claim/release
+    // state machine the HTTP handlers use is pure and is checked here.
+    {
+        volatile int slot = 0;
+        CHECK(cyd_wait_slot_take(&slot));
+        CHECK(!cyd_wait_slot_take(&slot));
+        CHECK(!cyd_wait_slot_take(&slot));
+        cyd_wait_slot_release(&slot);
+        CHECK(cyd_wait_slot_take(&slot));
+        cyd_wait_slot_release(&slot);
+        CHECK(cyd_wait_slot_take(&slot));
+        cyd_wait_slot_release(&slot);
+    }
+
     TEST_SUMMARY();
 }

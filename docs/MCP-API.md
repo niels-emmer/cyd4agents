@@ -271,10 +271,13 @@ The **client's** HTTP timeout must still be ≥ 30 s.
 
 > **Async dispatch.** An MCP `tools/call` for `ask` or `wait_for_answer` is cloned with
 > `httpd_req_async_handler_begin()` and runs on a short-lived task, exactly like the REST mirror
-> (`POST /api/ask`, `POST /api/ask/{id}/wait`). While it waits, `/health`, `/debug/*`, `tools/list`
-> and a second call stay reachable, and the JSON-RPC response is built by the same
-> `cyd_mcp_tool_response()` as the synchronous path, so the envelope is unchanged. Every other MCP
-> method and tool remains synchronous. See [PLAN.md](PLAN.md) G13 and [AUDIT.md](AUDIT.md) F16.
+> (`POST /api/ask`, `POST /api/ask/{id}/wait`). While it waits, `/health`, `tools/list` and a second
+> call stay reachable (and `/debug/*` too in a development build), and the JSON-RPC response is built
+> by the same `cyd_mcp_tool_response()` as the synchronous path, so the envelope is unchanged. Every
+> other MCP method and tool remains synchronous. **One blocking wait may be in flight at a time:** a
+> second MCP `ask`/`wait_for_answer` (or REST wait) is refused with
+> `503 {"error":"another blocking wait is in progress"}`. See [PLAN.md](PLAN.md) G13/G16 and
+> [AUDIT.md](AUDIT.md) F16.
 
 #### `wait_for_answer`
 
@@ -457,7 +460,7 @@ returns state or a credential.
 
 | Route | Returns |
 |---|---|
-| `GET /health` | `{fw,ip,heap,wifi,uptime}` |
+| `GET /health` | `{"ok":true,"uptime":<seconds>}` — liveness only; firmware/IP/heap/WiFi detail is behind the gate (`device_status`) |
 | `GET /` | a minimal HTML landing page describing the device and pointing at `/mcp`, `/health`, `/.well-known/mcp.json` |
 | `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}` |
 
@@ -497,8 +500,8 @@ itself**, not `{"screen": …}`.
 | `GET /api/ha/config` | — | `ha_config_get` |
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
-| `GET /debug/screen.ppm` | — | dev: stream a 320×240 PPM (bearer-gated) |
-| `POST /debug/click` | `{"id":"<row>"}` | dev: replay a tap from the LVGL task (bearer-gated); a pending prompt's option id answers it |
+| `GET /debug/screen.ppm` | — | **dev build only** (`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`): stream a 320×240 PPM (bearer-gated). Absent from a release image. |
+| `POST /debug/click` | `{"id":"<row>"}` | **dev build only**: replay a tap from the LVGL task (bearer-gated); a pending prompt's option id answers it. Absent from a release image. |
 
 `GET /api/events?after=0` and `POST /api/events/wait` exist so a script can follow taps without an
 MCP client. `POST /api/events/wait` uses the same async-handler pattern as the REST `ask` mirror, so
@@ -649,11 +652,13 @@ partial screen is never applied.
 | `500` | `{"error":"home assistant call failed"}` | HA service call failed |
 | `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
 | `503` | `{"error":"home assistant unreachable or returned an invalid response"}` | `ha_states`/`ha_scenes` when configured HA cannot be read |
-| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `screen_edit`, `row_update`, `ha_*`) or `/debug/screen.ppm` when free heap/largest block is below the guard floor |
+| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `screen_edit`, `row_update`, `ha_*`) or, in a dev build, `/debug/screen.ppm` when free heap/largest block is below the guard floor. The guard is checked on the **decoded** MCP tool name, so an escaped name cannot skip it |
+| `503` | `{"error":"another blocking wait is in progress"}` | A second concurrent `ask`, `wait_for_answer` or `/api/events/wait`; only one waiter is allowed |
 
 The error body is a single `error` string; the firmware does not emit a separate `detail` field on
 REST. `/health` always answers `200` when the HTTP server is up, even if WiFi is down or HA is
-unconfigured; it reports those in its body.
+unconfigured; it reports only `{ok,uptime}` publicly, so read WiFi/HA state with the authenticated
+`device_status`.
 
 ### JSON-RPC
 
@@ -680,7 +685,7 @@ separate `data` field in v1. Tool-level failures are different: they are HTTP `2
 
 ```sh
 curl -s http://<ip>/health
-# {"fw":"0.2.2","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
+# {"ok":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
 # {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}
@@ -839,4 +844,5 @@ the target as already true.
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
 | Request body framing | any HTTP client | `Transfer-Encoding: chunked` is refused with `501` by esp_http_server (no chunk decoder in `httpd_parse.c`), so a body must carry `Content-Length`. Clients that chunk above ~975 bytes cannot post a whole screen; `screen_edit` is the small-body path (see [Client notes](#client-notes)) |
 | Event history | durable | RAM-only ring, lost on reboot |
-| Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md) |
+| Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md); `/health` is liveness only (`{ok,uptime}`) |
+| Debug endpoints | always present | `/debug/screen.ppm` and `/debug/click` are compiled only when `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`; a release image has no `/debug/*` route |

@@ -7,6 +7,27 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **`/debug/*` is compiled out of release builds.** `GET /debug/screen.ppm` and `POST /debug/click`
+  are now behind `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS` (default `n` in `firmware/sdkconfig.defaults`).
+  A release image registers neither route, so a token holder can no longer replay a tap, trigger an
+  HA action, answer the device's own `ask`, or dump the framebuffer. A development build opts in via
+  `Kconfig` (see `docs/DEVELOPMENT.md`); `/debug/click` was the consent-model hole.
+- **The MCP heap guard cannot be bypassed with an escaped tool name.** `mcp.c` re-checks
+  `cyd_tool_is_heavy()` and `cyd_heap_guard_admit()` on the **decoded** name, so `screen\u005fset`
+  is guarded exactly like `screen_set`; `mcp_post()` also returns the structured
+  `503 {"error":"insufficient memory (heap guard)"}`. Host-tested with the escaped name.
+- **At most one blocking wait runs at a time.** `ask`, `wait_for_answer` and `/api/events/wait` take
+  one atomic waiter slot before cloning the request; a second concurrent wait gets
+  `503 {"error":"another blocking wait is in progress"}` instead of another 6 KB task.
+- **`/health` no longer fingerprints the device.** The public body is `{"ok":true,"uptime":N}`;
+  firmware version, IP, heap and WiFi state are available only behind the bearer gate
+  (`device_status`), while `/.well-known/mcp.json` remains the discovery document.
+- **The secret scan covers the device token.** `npm run check:secrets` now flags `Bearer <16-64 hex>`,
+  a `device_token` field and any bare exactly-32-hex string, with hash and test-vector false positives
+  excluded.
+
 ## [0.2.2] - 2026-12-07
 
 Reliability release: edit a screen one row at a time, correct UTF-8 for JSON `\u` escapes, and a

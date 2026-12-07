@@ -25,13 +25,14 @@ Exactly three routes are public, and each is deliberate:
 
 | Route | Method | Returns | Why public |
 |---|---|---|---|
-| `/health` | GET | `{fw,ip,heap,wifi,uptime}` | Liveness/monitoring; no state or credential |
+| `/health` | GET | `{ok,uptime}` | Liveness; no state or credential. **Amended (security quick wins):** the body was trimmed from `{fw,ip,heap,wifi,uptime}` so an unauthenticated host cannot fingerprint the build/IP/heap; detail moved to the gated `device_status`. |
 | `/` | GET | minimal HTML landing page | Human onboarding; points at `/mcp`, `/health`, `/.well-known/mcp.json` |
 | `/.well-known/mcp.json` | GET | `{name,mcp,protocol,auth,health,tools}` | Machine discovery of the MCP endpoint before auth |
 
 Everything else — every `/api/*`, `POST /mcp`, `/debug/*`, and the catch-all — passes the bearer
 gate. Unknown paths now return `401` without a token and `404` only when authenticated, so route
-existence is not exposed to an unauthenticated caller.
+existence is not exposed to an unauthenticated caller. `/debug/*` is a development-build extra
+(`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, default `n`), not part of a release image.
 
 The discovery document is static and contains only public facts: the service name, the MCP path, the
 protocol version, that auth is bearer, the health path, and the tool count. It never contains a token,

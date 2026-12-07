@@ -13,13 +13,13 @@ the PPM capture workflow, is [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md).
 | Want | Do |
 |---|---|
 | Device serial log | `screen /dev/cu.usbserial-* 115200` — one process only, and the CH340 control lines must be asserted (below) |
-| Liveness + heap | `curl -s http://<ip>/health` |
+| Liveness | `curl -s http://<ip>/health` (`{ok,uptime}`; heap is in `/api/device`) |
 | HA health, revision, pending prompt | `curl -s http://<ip>/api/device -H "Authorization: Bearer <device-token>"` |
 | What the device holds on screen | `curl -s http://<ip>/api/screen -H "Authorization: Bearer <device-token>"` |
 | Serial heartbeat (every ~6 s) | `alive uptime=… heap=… free_block=… wifi=<ip>\|down ha=up\|down rev=…` on the console |
-| What the panel actually shows | `curl -s -o /tmp/cyd.ppm http://<ip>/debug/screen.ppm -H "Authorization: Bearer <device-token>"` (P6 320×240) |
-| Replay a tap without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"ok"}'` |
-| Answer a pending prompt without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"<option-id>"}'` |
+| What the panel actually shows | `curl -s -o /tmp/cyd.ppm http://<ip>/debug/screen.ppm -H "Authorization: Bearer <device-token>"` (P6 320×240; **dev build only**) |
+| Replay a tap without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"ok"}'` (**dev build only**) |
+| Answer a pending prompt without touching the glass | `curl -s -X POST http://<ip>/debug/click … -d '{"id":"<option-id>"}'` (**dev build only**; this is why it is not in a release image) |
 | Why a request failed | the response body (`400` names the field; `401` means the token; `405` means the wrong method) |
 
 Only one process may hold the serial port. A stray `screen` session is the most common cause of
@@ -225,7 +225,7 @@ gracefully (`503`/`-32603`) rather than panic.
 
 *Cause:* the heap guard refused a heavy operation because free heap (`< 12 KB`) or the largest free
 block (`< 6 KB`) fell below its floor. That is the guard working: it turns a would-be allocation panic
-into a structured error. `screen_set`, `screen_edit`, `row_update`, the HA tools and
+into a structured error. `screen_set`, `screen_edit`, `row_update`, the HA tools and (in a dev build)
 `/debug/screen.ppm` are gated; reads (`/health`, `/api/device`, `screen_get`, `events_get`,
 `ha_config_get`, `help`) are not.
 
@@ -394,11 +394,10 @@ was not, the diff names the regression. Never loosen the pixel tolerance to make
   `{"promptId":7,"replaced":true}`.
 - A prompt that is never answered auto-cancels after 5 minutes (and 10 s after the last waiter gives
   up); the modal disappearing on its own is expected.
-- An **MCP** `tools/call` `ask` runs the blocking wait on the single HTTP worker, so every other route
-  is unreachable for the window: a `/debug/screen.ppm` capture or `/debug/click` sent mid-call times
-  out. The REST mirror `POST /api/ask` is async and keeps the server responsive. Otherwise capture or
-  tap **after** the call returns — a timed-out `ask` leaves the modal up because the prompt stays
-  pending.
+- Every `ask`/`wait_for_answer` (REST or MCP) runs its blocking wait on its own task, so other routes
+  stay reachable; only **one** blocking wait may be in flight, and a second gets
+  `503 {"error":"another blocking wait is in progress"}`. Capture or tap **after** the call returns —
+  a timed-out `ask` leaves the modal up because the prompt stays pending.
 
 ## A second `ask` replaced the first
 
