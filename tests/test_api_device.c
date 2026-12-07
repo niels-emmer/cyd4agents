@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "api.h"
+#include "board.h"  // CYD_FW_VERSION, so a version bump does not break this test
 #include "events.h"
 #include "ha.h"
 #include "model.h"
