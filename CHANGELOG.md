@@ -5,10 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0]
+
+Second release: everything since 0.1.0 plus **browser-based setup** — the flash page can hand the
+device its WiFi credentials and tokens over the serial line, so a new board needs no terminal.
 
 ### Added
 
+- **Browser-based setup over serial (`CYDPROV <json>`).** One line carries any subset of
+  `{"ssid", "password", "ha_url", "ha_token", "device_token"}`; spaces in an SSID or passphrase are
+  finally expressible because the payload is JSON, not a space-separated line. The device validates
+  every field (SSID ≤ 32, password ≤ 64, plain-HTTP URL ≤ 96, HA token ≤ 512, device token 16–64 hex),
+  stores each through the same NVS path as the legacy lines, prints a non-secret acknowledgement
+  (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and restarts so the browser can read the boot log.
+  `CYDRESTART` reboots on demand. The console line buffer grew from 256 to 1024 bytes, because a HA
+  JWT alone is ~200 characters and a full document overflowed it. `CYDWIFI`, `CYDHA` and `CYDTOKEN`
+  still work unchanged.
+- **HA token ceiling raised to 512 characters** across serial, `ha_config_set` and `POST /api/ha/config`.
 - **Dashboard row types.** `climate` (current/target temperature, unit and min/max/step, filled by the
   HA poller), `multi_status` (up to three label/value cells, with entity/attr-bound values polled),
   `scene_bar` (up to four scene buttons) and `message` (sender + two-line text). The parser, validator

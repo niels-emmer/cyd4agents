@@ -60,3 +60,14 @@ const char *cyd_wifi_ssid(void);
 // Handles a provisioning line from the serial console: "CYDWIFI <ssid> <password>".
 // Returns true when the line was consumed.
 bool cyd_wifi_handle_line(const char *line);
+
+// Field limits: a 32-character SSID is legal and must survive intact, and WPA2 allows a 63-character
+// passphrase (64 with the raw-PSK form).
+#define CYD_WIFI_SSID_MAX 32
+#define CYD_WIFI_PASS_MAX 64
+
+// Stores WiFi credentials in NVS (namespace `cyd`: `ssid`, `pass`) — the same path the legacy
+// `CYDWIFI` line uses, and the one the `CYDPROV` JSON line calls too. Returns ESP_ERR_INVALID_ARG
+// for an empty/oversize value rather than letting NVS accept something unusable. When the station
+// has not started yet the in-memory copies are updated as well; once started a reboot applies them.
+esp_err_t cyd_wifi_store_credentials(const char *ssid, const char *password);

@@ -109,7 +109,7 @@ int main(void) {
     cyd_ha_test_set("http://192.168.1.10:8123", "tok");
 
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
-    CHECK_CONTAINS(out, "\"fw\":\"0.1.0\"");
+    CHECK_CONTAINS(out, "\"fw\":\"" CYD_FW_VERSION "\"");
     CHECK_CONTAINS(out, "\"ip\":\"192.168.1.50\"");
     CHECK_CONTAINS(out, "\"ssid\":\"Home \\\"Net\\\"\"");  // escaped, still valid JSON
     CHECK_CONTAINS(out, "\"uptimeSec\":93");

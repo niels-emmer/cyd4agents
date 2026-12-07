@@ -479,10 +479,10 @@ static bool optional_arg_string(const char *args, size_t len, const char *key, c
 
 static cyd_api_result_t ha_config_set_call(const char *args, size_t len, char *out, size_t cap,
                                            char *err, size_t err_cap) {
-    // Both buffers are far larger than ha.c's limits (97 / 257) so a too-long value is rejected by
+    // Both buffers are larger than ha.c's limits (97 / 513) so a too-long value is rejected by
     // cyd_ha_config_set's validation instead of being silently truncated here.
-    char url[512];
-    char token[512];
+    char url[600];
+    char token[600];
     bool has_url = false;
     bool has_token = false;
     if (!optional_arg_string(args, len, "url", url, sizeof(url), &has_url) ||

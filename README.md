@@ -95,6 +95,15 @@ serial provisioning below.
 Then **provision it once over the serial console** at 115200 baud (for example with `screen` or `cu`). Type these lines — the values are placeholders, never commit real ones:
 
 ```text
+CYDPROV {"ssid":"<ssid>","password":"<passphrase>","ha_url":"http://homeassistant.local:8123","ha_token":"<ha-token>","device_token":"<device-token>"}
+```
+
+`CYDPROV` is the line the browser flasher's setup page sends: any subset of `ssid`, `password`,
+`ha_url`, `ha_token` and `device_token`, so spaces in an SSID or passphrase are fine. It acknowledges
+with `provisioned wifi=<0/1> ha=<0/1> token=<0/1>` and reboots; `CYDRESTART` reboots on demand. The
+equivalent legacy lines, which do not allow spaces, still work:
+
+```text
 CYDWIFI <ssid> <password>
 CYDHA http://homeassistant.local:8123 <ha-token>   # optional
 CYDTOKEN <device-token>                            # optional; 16–64 chars, else one is generated

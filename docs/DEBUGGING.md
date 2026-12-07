@@ -181,8 +181,13 @@ debounce in firmware, and keep tap/long-press timing in one place.
    no useful log line.
 4. **AP/client isolation** on guest networks blocks the device from HA and the agent even though it
    is associated.
-5. **Credentials are provisioned over serial** (`CYDWIFI <ssid> <password>` → NVS). Re-provisioning
-   is the fix for a typo; there is no captive portal to fall back on (D08).
+5. **Credentials are provisioned over serial** (`CYDPROV {"ssid","password"}` or the legacy
+   `CYDWIFI <ssid> <password>` → NVS). Re-provisioning is the fix for a typo; there is no captive
+   portal to fall back on (D08).
+6. **Did the `CYDPROV` line land whole?** The buffer is 1024 bytes and an over-long or control-byte
+   line is discarded with `serial line discarded (too long or not printable)`; a rejected document
+   prints `CYDPROV rejected: <reason>` and stores nothing. Silence on both means the bytes never
+   arrived — the port was opened in the first ~2.5 s and reset the board.
 
 ## Device connects, then drops
 

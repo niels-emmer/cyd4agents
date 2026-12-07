@@ -26,17 +26,35 @@ gamma sequence; do not remove it. Full write-up: [`docs/DISPLAY-HARDWARE.md`](..
 
 ## Provisioning (serial, 115200)
 
-The console and provisioning share UART0. Send a line, then reset:
+The console and provisioning share UART0. The one-line JSON form is what the browser flasher's setup
+page sends; the older space-separated lines still work unchanged.
 
 ```
-CYDWIFI <ssid> <password>
+CYDPROV {"ssid":"My Home Net","password":"pa ss word","ha_url":"http://homeassistant.local:8123","ha_token":"<long-lived-token>","device_token":"<16..64 hex>"}
+CYDWIFI <ssid> <password>            # legacy: no spaces allowed in either value
 CYDHA <base-url> <long-lived-token>
 CYDTOKEN <device-api-token>
 ```
 
-`CYDHA` must be plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` should return 401). On first
-boot the firmware generates the device API token and prints it once on the console; set your own with
-`CYDTOKEN` if you prefer.
+`CYDPROV` takes any subset of `ssid`, `password`, `ha_url`, `ha_token` and `device_token` — at least
+one, and `ssid`/`password` must come together. Limits: SSID ≤ 32, password ≤ 64, `ha_url` ≤ 96 (plain
+HTTP only), `ha_token` ≤ 512, `device_token` 16–64 hex characters. It stores each value through the
+same NVS path as the legacy lines, prints a non-secret acknowledgement and reboots so the caller can
+read the whole boot log:
+
+```
+I (1234) provision: provisioned wifi=1 ha=1 token=1
+```
+
+A rejected document prints the reason and stores nothing, e.g. `CYDPROV rejected: https is not
+supported; use the LAN plain-HTTP endpoint`. `CYDRESTART` reboots the device on demand. The line
+buffer is 1024 bytes; a longer line, or one containing a control byte, is discarded whole rather than
+parsed in part.
+
+`CYDHA`/`ha_url` must be plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` should return 401).
+On first boot the firmware generates the device API token and prints it once on the console; set your
+own with `CYDTOKEN` or `device_token` if you prefer. Neither the SSID, the passphrase nor any token is
+ever logged — only lengths and `0/1` acknowledgements.
 
 Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
 

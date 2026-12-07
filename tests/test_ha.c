@@ -202,13 +202,17 @@ static void check_config(void) {
     CHECK(https_problem != NULL);
     CHECK(https_problem != NULL && strstr(https_problem, "plain-HTTP") != NULL);
 
-    // Token: non-empty and within the NVS field size.
+    // Token: non-empty and within the NVS field size (a 512-character ceiling, so a ~200-character
+    // HA long-lived JWT fits with room to spare).
     CHECK(cyd_ha_token_problem("abc123") == NULL);
     CHECK(cyd_ha_token_problem(NULL) != NULL);
     CHECK(cyd_ha_token_problem("") != NULL);
-    char long_token[300];
-    memset(long_token, 'a', sizeof(long_token) - 1);
-    long_token[sizeof(long_token) - 1] = '\0';
+    static char long_token[600];
+    memset(long_token, 'a', 512);
+    long_token[512] = '\0';
+    CHECK(cyd_ha_token_problem(long_token) == NULL);
+    memset(long_token, 'a', 513);
+    long_token[513] = '\0';
     CHECK(cyd_ha_token_problem(long_token) != NULL);
 
     char long_url[120];

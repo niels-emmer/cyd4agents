@@ -29,7 +29,9 @@ static const char *TAG = "ha";
 #define HA_SCENE_BODY_MAX 4096
 
 static char s_base_url[97];
-static char s_token[257];
+// 512 characters: a real HA long-lived JWT is ~200, but the browser setup form and `ha_config_set`
+// both advertise a 512-byte ceiling, so the store must actually hold one.
+static char s_token[513];
 static bool s_configured;
 static volatile bool s_up;
 static SemaphoreHandle_t s_lock;
@@ -174,10 +176,10 @@ static esp_err_t ha_http_event(esp_http_client_event_t *evt) {
 static esp_err_t do_http(const char *method, const char *path, const char *body, char *out,
                          size_t out_cap, int *status_out) {
     if (out != NULL && out_cap > 0) out[0] = '\0';
-    // base (<=96) + path (<=128) + NUL fits in 256; auth: "Bearer " (7) + token (<=256) in 320.
+    // base (<=96) + path (<=128) + NUL fits in 256; auth: "Bearer " (7) + token (<=512) in 528.
     char url[256];
     snprintf(url, sizeof(url), "%s%s", s_base_url, path);
-    char auth[320];
+    char auth[528];
     snprintf(auth, sizeof(auth), "Bearer %s", s_token);
 
     ha_capture_t capture = {.out = out, .cap = out_cap, .used = 0, .overflow = false};

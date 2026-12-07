@@ -16,6 +16,7 @@ idf_component_register(
     "net/httpd.c"
     "net/mcp.c"
     "net/provision.c"
+    "net/provision_json.c"
     "store/screen_store.c"
     "status/status.c"
     "json.c"

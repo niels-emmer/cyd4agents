@@ -59,6 +59,12 @@ $CC $CFLAGS tests/test_ui_logic.c -o "$OUT/test_ui_logic"
 echo "--- test_ui_logic ---"
 "$OUT/test_ui_logic" || status=1
 
+# The `CYDPROV <json>` browser-setup line: field limits, spaces in SSID/passphrase, oversize refusal.
+$CC $CFLAGS tests/test_provision.c firmware/main/net/provision_json.c firmware/main/json.c \
+  -o "$OUT/test_provision"
+echo "--- test_provision ---"
+"$OUT/test_provision" || status=1
+
 if [ "$status" -ne 0 ]; then
   echo "HOST TESTS FAILED" >&2
 fi

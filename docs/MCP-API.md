@@ -31,7 +31,7 @@ Every request except the three public routes must carry:
 Authorization: Bearer <device-token>
 ```
 
-The token is provisioned with `CYDTOKEN <device-token>` and lives only in NVS (I9). A missing or
+The token is provisioned with `CYDTOKEN <device-token>` (or the `device_token` member of a `CYDPROV` line) and lives only in NVS (I9). A missing or
 wrong token is `401` with `{"error":"missing or invalid bearer token"}` and **no** JSON-RPC body —
 authentication happens before JSON-RPC parsing. There are no cookies, no sessions, no
 `Mcp-Session-Id`, and no per-client state. The compare is constant-time (`cyd_ct_equal`).
@@ -79,7 +79,7 @@ with an empty body.
 {
   "protocolVersion": "2025-06-18",
   "capabilities": { "tools": {} },
-  "serverInfo": { "name": "cyd4agents", "version": "0.1.0" }
+  "serverInfo": { "name": "cyd4agents", "version": "0.2.0" }
 }
 ```
 
@@ -366,7 +366,7 @@ called when the human asked for it.
 No arguments.
 
 ```json
-{"fw":"0.1.0","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
+{"fw":"0.2.0","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
  "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
  "rev":7,"pendingPrompt":null}
 ```
@@ -629,7 +629,7 @@ separate `data` field in v1. Tool-level failures are different: they are HTTP `2
 
 ```sh
 curl -s http://<ip>/health
-# {"fw":"0.1.0","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
+# {"fw":"0.2.0","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
 # {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}

@@ -110,7 +110,10 @@ npm run check:docs    # local Markdown links, heading anchors and the decision i
 ```
 
 `provision` does **not** exist yet. To provision, type the lines on the serial console (115200):
-`CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`, `CYDTOKEN <device-token>`. HA can
+`CYDPROV {"ssid":…,"password":…,"ha_url":…,"ha_token":…,"device_token":…}` (one JSON object, any
+subset, spaces allowed; it acks `provisioned wifi=<0/1> ha=<0/1> token=<0/1>` and reboots), or the legacy
+`CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`, `CYDTOKEN <device-token>`.
+`CYDRESTART` reboots on demand. HA can
 also be configured at runtime with `ha_config_set` / `POST /api/ha/config`; the token is never
 returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on first boot, a generated
 `api token: <32 hex>` once. The accepted reference unit is at `http://<cyd-ip>`; use
