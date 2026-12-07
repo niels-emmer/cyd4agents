@@ -279,6 +279,95 @@
   .setup-aside .aside-card p { font-size: .9rem; }
   .setup-aside pre { margin: 10px 0 12px; padding: 12px 14px; font-size: 12px; }
 
+  .field-inline { display: flex; align-items: stretch; gap: 8px; }
+  .field-inline input { flex: 1 1 auto; min-width: 0; }
+  .btn-small { flex: none; padding: 8px 12px; font-size: 13px; }
+  @media (max-width: 640px) {
+    .field-inline { flex-wrap: wrap; }
+    .field-inline input, .field-inline .btn-small { flex: 1 1 100%; }
+  }
+
+  /* ---------- connection card ---------- */
+  #connection { padding-top: 4px; }
+  .conn-card {
+    position: relative; overflow: hidden;
+    background: linear-gradient(180deg, #16202A, #10171F);
+    border: 1px solid #24404F; border-radius: 20px; padding: 30px;
+    box-shadow: inset 0 1px 0 rgba(34, 211, 238, .16), 0 24px 60px -34px rgba(0, 0, 0, .9);
+  }
+  .conn-card::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: .7;
+  }
+  .conn-badge {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 11.5px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase;
+    color: var(--accent-ink); background: #8CE9C0; border-radius: 999px; padding: 4px 11px;
+  }
+  .conn-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #0B5C3B; }
+  .conn-badge.demo { background: var(--accent); color: var(--accent-ink); }
+  .conn-badge.demo::before { background: var(--accent-ink); }
+  .conn-head h2 { margin: 12px 0 6px; font-size: clamp(1.35rem, 2.4vw, 1.65rem); letter-spacing: -.015em; }
+  .conn-head p { margin: 0 0 22px; color: var(--muted); max-width: 62ch; font-size: .97rem; }
+  .conn-grid { display: grid; grid-template-columns: minmax(0, 1fr) 186px; gap: 28px; align-items: start; }
+  .conn-facts { margin: 0; display: grid; gap: 14px; min-width: 0; }
+  .conn-facts > div { display: grid; grid-template-columns: 126px minmax(0, 1fr); gap: 12px; align-items: center; }
+  .conn-facts dt {
+    color: var(--muted); font-size: 11.5px; font-weight: 650; letter-spacing: .1em;
+    text-transform: uppercase; margin: 0;
+  }
+  .conn-facts dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  .conn-facts code {
+    font-family: var(--mono); font-size: .9rem; color: #D7E4EF;
+    background: #090D12; border: 1px solid var(--line-soft); border-radius: 8px;
+    padding: 7px 10px; max-width: 100%; overflow-wrap: anywhere;
+  }
+  .conn-facts code.unknown { color: var(--muted); font-style: italic; }
+  .btn-copy {
+    flex: none; padding: 5px 10px; font: inherit; font-size: 12px; font-weight: 650;
+    color: var(--accent); background: rgba(34, 211, 238, .08);
+    border: 1px solid rgba(34, 211, 238, .3); border-radius: 7px; cursor: pointer;
+    transition: background-color .15s ease;
+  }
+  .btn-copy:hover { background: rgba(34, 211, 238, .16); }
+  .btn-copy[disabled] { opacity: .45; cursor: default; }
+  .conn-qr { margin: 0; width: 100%; max-width: 186px; }
+  #conn-qr {
+    background: #fff; border-radius: 12px; padding: 10px; line-height: 0;
+    box-shadow: 0 10px 30px -18px rgba(0, 0, 0, .9);
+  }
+  #conn-qr svg { width: 100%; height: auto; display: block; }
+  .conn-qr figcaption { margin-top: 9px; font-size: 12px; color: var(--muted); text-align: center; }
+  .conn-snippets { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 24px; }
+  .snippet {
+    min-width: 0; border: 1px solid var(--line-soft); border-radius: 12px;
+    background: #090D12; overflow: hidden;
+  }
+  .snippet-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-bottom: 1px solid var(--line-soft);
+    font-size: 12px; font-weight: 650; letter-spacing: .02em; color: var(--muted);
+  }
+  .snippet pre { margin: 0; padding: 12px 14px; background: transparent; border: 0; border-radius: 0; max-height: 210px; overflow: auto; }
+  .snippet pre code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; color: #C8D6E2; }
+  .conn-note { margin: 20px 0 0; font-size: .88rem; color: var(--muted); line-height: 1.6; }
+  .conn-save {
+    display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0;
+    font-size: .88rem; color: #B9C7D5;
+  }
+  .conn-save svg { flex: none; margin-top: 3px; color: var(--accent); }
+  @media (max-width: 760px) {
+    .conn-snippets { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 620px) {
+    .conn-card { padding: 22px; }
+    .conn-grid { grid-template-columns: 1fr; gap: 20px; }
+    .conn-qr { max-width: 170px; }
+    .conn-facts > div { grid-template-columns: 1fr; gap: 4px; }
+    .conn-facts dt { margin-top: 4px; }
+  }
+
   /* ---------- after flashing ---------- */
   .after {
     background: var(--panel); border: 1px solid var(--line-soft); border-radius: 16px; padding: 26px;
@@ -324,6 +413,7 @@
   @media (max-width: 520px) { .site-footer .wrap { flex-direction: column; align-items: flex-start; } }
 </style>
 <script type="module" src="vendor/esp-web-tools/install-button.js"></script>
+<script src="vendor/qrcode/qrcode.js"></script>
 <script type="module" src="setup.js"></script>
 </head>
 <body>
@@ -539,13 +629,16 @@
           </fieldset>
 
           <fieldset>
-            <legend>Device token<span class="optional">optional</span></legend>
+            <legend>Device token<span class="optional">recommended</span></legend>
             <div class="field">
               <label for="setup-device-token">Bearer token your agent will use</label>
-              <input id="setup-device-token" name="device_token" type="text" autocomplete="off"
-                     spellcheck="false" maxlength="64" placeholder="16–64 hex characters"
-                     aria-describedby="setup-device-token-hint">
-              <p class="hint" id="setup-device-token-hint">Leave it empty and the board generates one, printing it once on the serial console.</p>
+              <div class="field-inline">
+                <input id="setup-device-token" name="device_token" type="text" autocomplete="off"
+                       spellcheck="false" maxlength="64" placeholder="16–64 hex characters"
+                       aria-describedby="setup-device-token-hint">
+                <button class="btn btn-ghost btn-small" type="button" id="setup-token-regen">Regenerate</button>
+              </div>
+              <p class="hint" id="setup-device-token-hint">A 32-hex token is generated when the page loads. Edit it, regenerate it, or clear the field to let the board print one once on the serial console.</p>
             </div>
           </fieldset>
 
@@ -555,8 +648,9 @@
           </div>
           <p class="setup-note">
             The form writes one <code class="inline">CYDPROV</code> line to the open serial port, waits
-            for the board's acknowledgement, and the board then restarts on its own. Nothing is uploaded:
-            the values travel down the USB cable.
+            for the board's acknowledgement, then keeps reading the boot log briefly to catch the
+            board's IP and show a connection card. Nothing is uploaded: the values travel down the USB
+            cable.
           </p>
         </form>
 
@@ -576,7 +670,9 @@
             </p>
             <p>
               After the reboot it prints <code class="inline">joined "&lt;ssid&gt;" ip=&lt;ip&gt;</code>.
-              There is no mDNS, so give the board a DHCP reservation and point your agent at
+              The DHCP hostname is <code class="inline">cyd4agents</code>, so on routers that resolve
+              local names <code class="inline">http://cyd4agents.lan/mcp</code> may work; otherwise give
+              the board a DHCP reservation and point your agent at
               <code class="inline">http://&lt;ip&gt;/mcp</code>.
             </p>
             <p>
@@ -584,6 +680,74 @@
             </p>
           </aside>
         </div>
+      </div>
+    </section>
+
+    <section id="connection" aria-labelledby="connection-title" hidden>
+      <div class="conn-card">
+        <div class="conn-head">
+          <span class="conn-badge" id="conn-badge">Connected</span>
+          <h2 id="connection-title">Your board is on the network</h2>
+          <p id="conn-lede">
+            Point your agent at the MCP endpoint below. The token appears only in this card — it is
+            never written to the console or to browser storage.
+          </p>
+        </div>
+        <div class="conn-grid">
+          <dl class="conn-facts">
+            <div>
+              <dt>Device IP</dt>
+              <dd><code id="conn-ip">—</code></dd>
+            </div>
+            <div>
+              <dt>MCP endpoint</dt>
+              <dd>
+                <code id="conn-mcp">—</code>
+                <button type="button" class="btn-copy" data-copy="conn-mcp">Copy</button>
+              </dd>
+            </div>
+            <div id="conn-token-row">
+              <dt>Device token</dt>
+              <dd>
+                <code id="conn-token">—</code>
+                <button type="button" class="btn-copy" data-copy="conn-token">Copy</button>
+              </dd>
+            </div>
+          </dl>
+          <figure class="conn-qr" id="conn-qr-figure">
+            <div id="conn-qr"></div>
+            <figcaption>Scan for the MCP URL</figcaption>
+          </figure>
+        </div>
+        <div class="conn-snippets" id="conn-snippets">
+          <div class="snippet">
+            <div class="snippet-head">
+              <span>Claude Code</span>
+              <button type="button" class="btn-copy" data-copy="conn-cmd">Copy</button>
+            </div>
+            <pre><code id="conn-cmd"></code></pre>
+          </div>
+          <div class="snippet">
+            <div class="snippet-head">
+              <span>mcpServers JSON</span>
+              <button type="button" class="btn-copy" data-copy="conn-json">Copy</button>
+            </div>
+            <pre><code id="conn-json"></code></pre>
+          </div>
+        </div>
+        <p class="conn-note">
+          The board's DHCP hostname is <code class="inline">cyd4agents</code>, so
+          <code class="inline">http://cyd4agents.lan/mcp</code> works on routers that resolve local
+          hostnames. Otherwise use the IP above.
+        </p>
+        <p class="conn-save">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+               stroke-width="1.6" aria-hidden="true">
+            <rect x="3" y="7" width="10" height="7" rx="1.5"/>
+            <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke-linecap="round"/>
+          </svg>
+          Save this token in your password manager — the board only prints it once.
+        </p>
       </div>
     </section>
 
