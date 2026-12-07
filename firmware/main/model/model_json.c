@@ -59,6 +59,21 @@ static bool is_slug(const char *text) {
     return true;
 }
 
+// The theme name is part of the contract ("slate" | "paper" | "contrast"); an unknown name is
+// rejected rather than defaulted, in screen_set and screen_edit alike.
+static bool read_theme(cyd_json_t *json, cyd_theme_t *out, char *err, size_t err_cap) {
+    char name[12];
+    if (!read_string(json, name, sizeof(name), err, err_cap, "theme")) {
+        return false;
+    }
+    *out = cyd_theme_parse(name);
+    if (*out == CYD_THEME_SLATE && strcmp(name, "slate") != 0) {
+        set_error(err, err_cap, "unknown theme \"%s\"", name);
+        return false;
+    }
+    return true;
+}
+
 static bool read_milli(cyd_json_t *json, int32_t *out, char *err, size_t err_cap,
                        const char *field) {
     if (cyd_json_peek(json) == '"') {
@@ -683,13 +698,7 @@ esp_err_t cyd_model_parse_json(const char *json, size_t len, cyd_screen_t *out, 
                 return ESP_ERR_INVALID_ARG;
             }
         } else if (strcmp(name, "theme") == 0) {
-            char theme[12];
-            if (!read_string(&cursor, theme, sizeof(theme), err, err_cap, "theme")) {
-                return ESP_ERR_INVALID_ARG;
-            }
-            out->theme = cyd_theme_parse(theme);
-            if (out->theme == CYD_THEME_SLATE && strcmp(theme, "slate") != 0) {
-                set_error(err, err_cap, "unknown theme \"%s\"", theme);
+            if (!read_theme(&cursor, &out->theme, err, err_cap)) {
                 return ESP_ERR_INVALID_ARG;
             }
         } else if (strcmp(name, "rows") == 0) {
@@ -737,6 +746,224 @@ esp_err_t cyd_model_parse_json(const char *json, size_t len, cyd_screen_t *out, 
     if (!have_rows) {
         set_error(err, err_cap, "screen is missing rows");
         return ESP_ERR_INVALID_ARG;
+    }
+    return ESP_OK;
+}
+
+// --- screen_edit: a small body for clients that cannot post a whole screen -------------------------
+//
+// The edit document is {title?, theme?, clear?, set?: [row], delete?: [id]}. One `set` row is well
+// under a kilobyte, so a client whose HTTP stack switches to Transfer-Encoding: chunked above ~975
+// bytes can still change a screen (esp_http_server answers any chunked request with 501).
+//
+// The document is parsed in one pass, then applied in a fixed order independent of member order:
+// clear, delete, set, title/theme. `set` inserts by id or replaces the row that already has it, so a
+// row keeps its position. Rows are parsed only once the deletions are done, so a divider's private
+// id (divider-<position>, as in screen_set) names its final position.
+//
+// Two buffers are function-static rather than automatic: cyd_row_t is 720 bytes and the edit runs on
+// the 6144-byte HTTP worker (the same reason cyd_model_set_json parses into a static screen). The
+// caller serialises: cyd_model_edit_json holds the model lock, and the host tests are single-threaded.
+typedef struct {
+    const char *start;
+    size_t len;
+} edit_span_t;
+
+static cyd_row_t s_edit_row;
+static char s_edit_ids[CYD_MAX_ROWS][CYD_ID_LEN];
+
+esp_err_t cyd_model_apply_edit(cyd_screen_t *screen, const char *json, size_t len, char *err,
+                               size_t err_cap) {
+    if (err != NULL && err_cap > 0) {
+        err[0] = '\0';
+    }
+    if (len == 0 || len > SCREEN_JSON_MAX) {
+        set_error(err, err_cap, "edit document must be 1..%d bytes", SCREEN_JSON_MAX);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (screen == NULL) {
+        set_error(err, err_cap, "edit needs a screen");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    char title[CYD_TITLE_LEN] = "";
+    bool has_title = false;
+    bool has_theme = false;
+    bool clear_rows = false;
+    bool have_member = false;
+    cyd_theme_t theme = screen->theme;
+    edit_span_t delete_ids[CYD_MAX_ROWS];
+    int delete_count = 0;
+    edit_span_t set_rows[CYD_MAX_ROWS];
+    int set_count = 0;
+
+    cyd_json_t cursor;
+    cyd_json_init(&cursor, json, len);
+    if (!cyd_json_eat(&cursor, '{')) {
+        set_error(err, err_cap, "edit must be a JSON object");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!cyd_json_eat(&cursor, '}')) {
+        do {
+            char name[24];
+            if (!cyd_json_member(&cursor, name, sizeof(name))) {
+                set_error(err, err_cap, "edit member must be a name");
+                return ESP_ERR_INVALID_ARG;
+            }
+            if (strcmp(name, "title") == 0) {
+                if (!read_string(&cursor, title, sizeof(title), err, err_cap, "title")) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+                has_title = true;
+            } else if (strcmp(name, "theme") == 0) {
+                if (!read_theme(&cursor, &theme, err, err_cap)) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+                has_theme = true;
+            } else if (strcmp(name, "clear") == 0) {
+                if (!cyd_json_bool(&cursor, &clear_rows)) {
+                    set_error(err, err_cap, "clear must be true or false");
+                    return ESP_ERR_INVALID_ARG;
+                }
+            } else if (strcmp(name, "delete") == 0) {
+                if (!cyd_json_eat(&cursor, '[')) {
+                    set_error(err, err_cap, "delete must be an array of row ids");
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (!cyd_json_eat(&cursor, ']')) {
+                    do {
+                        if (delete_count >= CYD_MAX_ROWS) {
+                            set_error(err, err_cap, "delete accepts at most %d ids", CYD_MAX_ROWS);
+                            return ESP_ERR_INVALID_ARG;
+                        }
+                        if (cyd_json_peek(&cursor) != '"' ||
+                            !cyd_json_raw(&cursor, &delete_ids[delete_count].start,
+                                          &delete_ids[delete_count].len)) {
+                            set_error(err, err_cap, "each delete entry must be a row id string");
+                            return ESP_ERR_INVALID_ARG;
+                        }
+                        delete_count++;
+                    } while (cyd_json_eat(&cursor, ','));
+                    if (!cyd_json_eat(&cursor, ']')) {
+                        set_error(err, err_cap, "unterminated delete array");
+                        return ESP_ERR_INVALID_ARG;
+                    }
+                }
+            } else if (strcmp(name, "set") == 0) {
+                if (!cyd_json_eat(&cursor, '[')) {
+                    set_error(err, err_cap, "set must be an array of row objects");
+                    return ESP_ERR_INVALID_ARG;
+                }
+                if (!cyd_json_eat(&cursor, ']')) {
+                    do {
+                        if (set_count >= CYD_MAX_ROWS) {
+                            set_error(err, err_cap, "set accepts at most %d rows", CYD_MAX_ROWS);
+                            return ESP_ERR_INVALID_ARG;
+                        }
+                        if (cyd_json_peek(&cursor) != '{' ||
+                            !cyd_json_raw(&cursor, &set_rows[set_count].start,
+                                          &set_rows[set_count].len)) {
+                            set_error(err, err_cap, "each set entry must be a row object");
+                            return ESP_ERR_INVALID_ARG;
+                        }
+                        set_count++;
+                    } while (cyd_json_eat(&cursor, ','));
+                    if (!cyd_json_eat(&cursor, ']')) {
+                        set_error(err, err_cap, "unterminated set array");
+                        return ESP_ERR_INVALID_ARG;
+                    }
+                }
+            } else {
+                set_error(err, err_cap, "unknown field \"%s\"", name);
+                return ESP_ERR_INVALID_ARG;
+            }
+            have_member = true;
+        } while (cyd_json_eat(&cursor, ','));
+        if (!cyd_json_eat(&cursor, '}')) {
+            set_error(err, err_cap, "unterminated edit object");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (cyd_json_peek(&cursor) != '\0') {
+        set_error(err, err_cap, "trailing data after the edit object");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!have_member) {
+        set_error(err, err_cap, "edit is empty (title, theme, clear, set, delete)");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // Apply on the caller's scratch copy: a rejection leaves it half-edited, and the caller discards
+    // it, so the live screen only ever sees a complete, validated edit.
+    if (clear_rows) {
+        screen->row_count = 0;
+    }
+    for (int i = 0; i < delete_count; i++) {
+        char id[CYD_ID_LEN] = "";
+        cyd_json_t id_cursor;
+        cyd_json_init(&id_cursor, delete_ids[i].start, delete_ids[i].len);
+        if (!cyd_json_string(&id_cursor, id, sizeof(id))) {
+            set_error(err, err_cap, "each delete entry must be a row id string");
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (!is_slug(id)) {
+            set_error(err, err_cap, "delete id \"%s\" must be lowercase [a-z0-9-]", id);
+            return ESP_ERR_INVALID_ARG;
+        }
+        int at = -1;
+        for (int r = 0; r < screen->row_count; r++) {
+            if (strcmp(screen->rows[r].id, id) == 0) {
+                at = r;
+                break;
+            }
+        }
+        if (at < 0) {
+            set_error(err, err_cap, "unknown row id \"%s\"", id);
+            return ESP_ERR_INVALID_ARG;
+        }
+        for (int r = at; r + 1 < screen->row_count; r++) {
+            screen->rows[r] = screen->rows[r + 1];
+        }
+        screen->row_count--;
+    }
+    for (int i = 0; i < set_count; i++) {
+        cyd_json_t row_cursor;
+        cyd_json_init(&row_cursor, set_rows[i].start, set_rows[i].len);
+        if (!parse_row(&row_cursor, &s_edit_row, screen->row_count, err, err_cap)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (row_cursor.p != row_cursor.end) {
+            set_error(err, err_cap, "trailing data after a set row");
+            return ESP_ERR_INVALID_ARG;
+        }
+        for (int j = 0; j < i; j++) {
+            if (strcmp(s_edit_ids[j], s_edit_row.id) == 0) {
+                set_error(err, err_cap, "duplicate row id \"%s\" in set", s_edit_row.id);
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+        copy_str(s_edit_ids[i], CYD_ID_LEN, s_edit_row.id);
+        int at = -1;
+        for (int r = 0; r < screen->row_count; r++) {
+            if (strcmp(screen->rows[r].id, s_edit_row.id) == 0) {
+                at = r;
+                break;
+            }
+        }
+        if (at >= 0) {
+            screen->rows[at] = s_edit_row;
+        } else if (screen->row_count < CYD_MAX_ROWS) {
+            screen->rows[screen->row_count++] = s_edit_row;
+        } else {
+            set_error(err, err_cap, "at most %d rows are allowed (delete or clear first)", CYD_MAX_ROWS);
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (has_title) {
+        copy_str(screen->title, sizeof(screen->title), title);
+    }
+    if (has_theme) {
+        screen->theme = theme;
     }
     return ESP_OK;
 }

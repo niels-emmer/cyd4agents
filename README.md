@@ -20,7 +20,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 ## What your agent can do with it
 
-- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar and a message card. Update one value in place with no flicker.
+- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical.
 - **Set the temperature from the panel.** Tap a climate row for an on-device thermostat sheet: current and target temperature, −/+ steps clamped to the entity's range, then Apply calls `climate.set_temperature`.
 - **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
 - **Ask a question and get the tap.** Yes/no, or up to 4 choices, shown as a modal; the tap returns inside the same tool call. If the call runs out of time first, the question stays up for about 10 s so the agent can keep waiting for it, then clears itself.
@@ -131,7 +131,7 @@ http://<cyd-ip>/mcp        Authorization: Bearer <device-token>
 
 Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth and tool count before a client has a token).
 
-Once connected, the **18 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 9-row-type table with each type's fields, limits and what a tap does.
+Once connected, the **19 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 9-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
 
 **Claude Code**
 
@@ -177,6 +177,14 @@ npx -y mcp-remote http://<cyd-ip>/mcp --header "Authorization: Bearer <device-to
 
 The endpoint is plain HTTP and `GET /mcp` is `405` (there is no SSE stream), so a client that needs the device to stream events cannot use it directly. For **`ask`**, set the client's HTTP timeout to **≥ 30 s**, because the response is a normal POST body held while it waits for your tap.
 
+A request body must carry `Content-Length`: the embedded HTTP server rejects **any** `Transfer-Encoding: chunked` request with `501` (it has no chunk decoder). Some clients switch to chunked at roughly 975 bytes, which would make a large `screen_set` fail — so there is a **`screen_edit`** tool for exactly that case. It changes the screen one small row at a time instead of re-posting the whole document:
+
+```json
+{"set":[{"id":"living","type":"status","label":"Living","value":"22.1","unit":"\u00b0C","tone":"ok"}]}
+```
+
+`screen_edit` takes `{title?, theme?, clear?, set?: [row], delete?: [id]}`, inserts or replaces rows by `id` (max 8, unique), deletes ids, and returns `{rev,changed,rows}`. A document that changes nothing does not bump `rev` or rewrite the stored screen. The same handler is `POST /api/screen/edit`.
+
 The complete wire contract — every tool, argument, limit, the screen JSON, the REST mirror and error shapes — is in [`docs/MCP-API.md`](docs/MCP-API.md).
 
 ## Home Assistant
@@ -189,7 +197,7 @@ After that:
 - **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`.
 - **Scenes are discoverable.** `ha_scenes` lists every scene so your agent can offer them without guessing entity ids; `ha_call` invokes any service.
 
-Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-18-tools).
+Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-19-tools).
 
 ## Themes
 
@@ -207,6 +215,7 @@ An agent cannot supply colours or coordinates; a theme is a preset name, never a
 - **Updates are over USB.** There is no OTA partition; a new firmware is `npm run fw:build` then `npm run fw:flash`.
 - **No mDNS.** The device prints its IP; give it a DHCP reservation so the address does not move.
 - **Text and a small set of built-in symbols.** There are no custom icons, images or free-text input yet.
+- **No chunked request bodies.** The embedded HTTP server answers `Transfer-Encoding: chunked` with `501`, so a client that chunks large POSTs cannot send a whole screen; keep the body measurable (`Content-Length`) or use `screen_edit` one row at a time.
 - **One screen, one question at a time.** A new screen replaces the last (last writer wins), and a new `ask` replaces a pending one.
 - **Event history is in RAM.** The tap ring is lost on reboot (the screen and brightness are not).
 

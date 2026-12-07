@@ -442,8 +442,7 @@ int main(void) {
     }
 
     // Poller setters update in place and do not churn rev on identical values.
-    {
-        cyd_model_init();
+    {        cyd_model_init();
         CHECK_EQ_INT(cyd_model_set_json(NEW_ROWS, strlen(NEW_ROWS), err, sizeof(err)), ESP_OK);
         CHECK_EQ_INT(cyd_model_rev(), 1);
         CHECK(cyd_model_set_row_climate("climate1", 22000, "C", 23000, "C", 16000, 28000, 500));
@@ -461,6 +460,202 @@ int main(void) {
         CHECK_EQ_INT(row.climate.target_value_m, 23000);
         CHECK(cyd_model_find_row("multi1", &row));
         CHECK_STR(row.multi_items[0].value, "77");
+    }
+
+    // --- screen_edit: the small-body edit document (set/replace/delete/clear/title/theme, no-op) ---
+    {
+        cyd_model_init();
+        CHECK_EQ_INT(cyd_model_set_json(NEW_ROWS, strlen(NEW_ROWS), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 1);
+        CHECK_EQ_INT(cyd_model_row_count(), 4);
+        CHECK_EQ_INT(cyd_model_struct_gen(), 1);
+
+        // A set row with an existing id replaces it in place: same position, same row count.
+        CHECK_EQ_INT(cyd_model_edit_json(
+                         "{\"set\":[{\"id\":\"climate1\",\"type\":\"climate\",\"label\":\"Living\","
+                         "\"entity\":\"climate.living\",\"current_value\":22.5,\"current_unit\":\"C\","
+                         "\"target_value\":23,\"unit\":\"C\"}]}",
+                         strlen("{\"set\":[{\"id\":\"climate1\",\"type\":\"climate\",\"label\":"
+                                "\"Living\",\"entity\":\"climate.living\",\"current_value\":22.5,"
+                                "\"current_unit\":\"C\",\"target_value\":23,\"unit\":\"C\"}]}"),
+                         err, sizeof(err)),
+                     ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 2);
+        CHECK_EQ_INT(cyd_model_struct_gen(), 2);
+        CHECK_EQ_INT(cyd_model_row_count(), 4);
+        cyd_row_t row;
+        CHECK(cyd_model_find_row("climate1", &row));
+        CHECK_EQ_INT(row.climate.target_value_m, 23000);
+        CHECK_EQ_INT(row.climate.current_value_m, 22500);
+        CHECK_EQ_INT(row.min_m, 5000); // defaults re-applied by the row parser, not the old row
+        CHECK(cyd_model_find_row("multi1", &row)); // neighbours untouched
+
+        // A new id appends at the end.
+        const char *append =
+            "{\"set\":[{\"id\":\"lights\",\"type\":\"status\",\"label\":\"Lights\",\"value\":\"3 on\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(append, strlen(append), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 3);
+        CHECK_EQ_INT(cyd_model_row_count(), 5);
+        {
+            cyd_screen_t screen;
+            cyd_model_snapshot(&screen);
+            CHECK_STR(screen.rows[4].id, "lights");
+            CHECK_STR(screen.rows[4].value, "3 on");
+        }
+
+        // delete removes an id and closes the gap; a second delete of the same id is refused.
+        const char *drop = "{\"delete\":[\"multi1\"]}";
+        CHECK_EQ_INT(cyd_model_edit_json(drop, strlen(drop), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 4);
+        CHECK_EQ_INT(cyd_model_row_count(), 4);
+        CHECK(!cyd_model_find_row("multi1", &row));
+        CHECK_EQ_INT(cyd_model_edit_json(drop, strlen(drop), err, sizeof(err)), ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "unknown row id");
+        CHECK_EQ_INT(cyd_model_rev(), 4); // a rejected edit changes nothing
+
+        // title and theme alone; then a set that reproduces the current row is a no-op.
+        const char *retheme = "{\"title\":\"Den\",\"theme\":\"contrast\"}";
+        CHECK_EQ_INT(cyd_model_edit_json(retheme, strlen(retheme), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 5);
+        {
+            cyd_screen_t screen;
+            cyd_model_snapshot(&screen);
+            CHECK_STR(screen.title, "Den");
+            CHECK_EQ_INT(screen.theme, CYD_THEME_CONTRAST);
+        }
+        const char *same_title = "{\"title\":\"Den\",\"theme\":\"contrast\"}";
+        CHECK_EQ_INT(cyd_model_edit_json(same_title, strlen(same_title), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 5); // nothing changed: no rev bump, no redraw
+        CHECK_EQ_INT(cyd_model_struct_gen(), 5);
+
+        // clear empties the rows whatever the member order, then set fills them again.
+        const char *reset =
+            "{\"set\":[{\"id\":\"only\",\"type\":\"status\",\"label\":\"Only\",\"value\":\"1\"}],"
+            "\"clear\":true}";
+        CHECK_EQ_INT(cyd_model_edit_json(reset, strlen(reset), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_row_count(), 1);
+        CHECK_EQ_INT(cyd_model_rev(), 6);
+        CHECK(cyd_model_find_row("only", &row));
+
+        // Persistence: the document screen_get (and persist_screen) writes re-parses to the same
+        // screen, so an edit survives a reboot once it is written to SPIFFS.
+        {
+            char json[2048];
+            CHECK(cyd_model_to_json(json, sizeof(json)));
+            cyd_screen_t reparsed;
+            CHECK_EQ_INT(parse(json, &reparsed, err, sizeof(err)), ESP_OK);
+            cyd_screen_t current;
+            cyd_model_snapshot(&current);
+            CHECK(cyd_model_screen_equal(&current, &reparsed));
+        }
+    }
+
+    // screen_edit limits and rejections: the live screen is never part-changed.
+    {
+        cyd_model_init();
+        CHECK_EQ_INT(cyd_model_set_json(NEW_ROWS, strlen(NEW_ROWS), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 1);
+
+        // A divider is appended and given the private id of its position (as in screen_set).
+        const char *empty_row = "{\"set\":[{}],\"clear\":false}";
+        CHECK_EQ_INT(cyd_model_edit_json(empty_row, strlen(empty_row), err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "row is empty");
+
+        const char *dividers =
+            "{\"set\":[{\"id\":\"d\",\"type\":\"divider\"},"
+            "{\"type\":\"divider\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(dividers, strlen(dividers), err, sizeof(err)), ESP_OK);
+        cyd_row_t row;
+        CHECK(cyd_model_find_row("d", &row));
+        CHECK(cyd_model_find_row("divider-5", &row)); // the unnamed divider took its position's id
+        CHECK_EQ_INT(cyd_model_row_count(), 6);
+
+        // Filling past 8 rows is refused, and the ninth row never lands.
+        cyd_model_init();
+        CHECK_EQ_INT(cyd_model_set_json(NEW_ROWS, strlen(NEW_ROWS), err, sizeof(err)), ESP_OK);
+        const char *fill =
+            "{\"set\":[{\"id\":\"a\",\"type\":\"status\",\"label\":\"A\",\"value\":\"1\"},"
+            "{\"id\":\"b\",\"type\":\"status\",\"label\":\"B\",\"value\":\"2\"},"
+            "{\"id\":\"c\",\"type\":\"status\",\"label\":\"C\",\"value\":\"3\"},"
+            "{\"id\":\"d\",\"type\":\"status\",\"label\":\"D\",\"value\":\"4\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(fill, strlen(fill), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_row_count(), 8);
+        const uint32_t full_rev = cyd_model_rev();
+        const char *ninth =
+            "{\"set\":[{\"id\":\"z9\",\"type\":\"status\",\"label\":\"Z\",\"value\":\"9\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(ninth, strlen(ninth), err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "at most 8 rows");
+        CHECK_EQ_INT(cyd_model_row_count(), 8);
+        CHECK_EQ_INT(cyd_model_rev(), full_rev);
+        CHECK(!cyd_model_find_row("z9", &row));
+        // Replacing an existing row still works on a full screen.
+        const char *replace_full =
+            "{\"set\":[{\"id\":\"a\",\"type\":\"status\",\"label\":\"A2\",\"value\":\"10\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(replace_full, strlen(replace_full), err, sizeof(err)),
+                     ESP_OK);
+        CHECK_EQ_INT(cyd_model_row_count(), 8);
+        CHECK(cyd_model_find_row("a", &row));
+        CHECK_STR(row.label, "A2");
+
+        // Over-long and malformed edits.
+        CHECK_EQ_INT(cyd_model_edit_json("{}", 2, err, sizeof(err)), ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "edit is empty");
+        CHECK_EQ_INT(cyd_model_edit_json("[]", 2, err, sizeof(err)), ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "must be a JSON object");
+        CHECK_EQ_INT(cyd_model_edit_json("{\"colours\":1}", strlen("{\"colours\":1}"), err,
+                                         sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "unknown field");
+        CHECK_EQ_INT(cyd_model_edit_json("{\"clear\":1}", strlen("{\"clear\":1}"), err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "clear must be true or false");
+        CHECK_EQ_INT(cyd_model_edit_json("{\"theme\":\"neon\"}", strlen("{\"theme\":\"neon\"}"), err,
+                                         sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "unknown theme");
+        CHECK_EQ_INT(cyd_model_edit_json("{\"set\":[{\"id\":\"x\"}]}", strlen("{\"set\":[{\"id\":\"x\"}]}"),
+                                         err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "missing type");
+        {
+            // clear:true empties the rows, so the screen can be rebuilt without re-sending it.
+            const char *clear_all = "{\"clear\":true}";
+            CHECK_EQ_INT(cyd_model_edit_json(clear_all, strlen(clear_all), err, sizeof(err)), ESP_OK);
+            CHECK_EQ_INT(cyd_model_row_count(), 0);
+            // Duplicate ids inside one set array are refused rather than silently last-wins.
+            const char *dup =
+                "{\"set\":[{\"id\":\"q\",\"type\":\"status\",\"label\":\"Q\",\"value\":\"1\"},"
+                "{\"id\":\"q\",\"type\":\"status\",\"label\":\"R\",\"value\":\"2\"}]}";
+            CHECK_EQ_INT(cyd_model_edit_json(dup, strlen(dup), err, sizeof(err)),
+                         ESP_ERR_INVALID_ARG);
+            CHECK_CONTAINS(err, "duplicate row id");
+            CHECK_EQ_INT(cyd_model_row_count(), 0); // rejected: the first q was discarded too
+        }
+        {
+            const char *bad_delete = "{\"delete\":[\"Bad Id\"]}";
+            CHECK_EQ_INT(cyd_model_edit_json(bad_delete, strlen(bad_delete), err, sizeof(err)),
+                         ESP_ERR_INVALID_ARG);
+            CHECK_CONTAINS(err, "lowercase");
+            const char *many = "{\"delete\":[]}";
+            CHECK_EQ_INT(cyd_model_edit_json(many, strlen(many), err, sizeof(err)), ESP_OK);
+        }
+        {
+            // A delete and a set of the same id in one edit: the delete runs first, so the set
+            // appends it again instead of replacing.
+            cyd_model_init();
+            CHECK_EQ_INT(cyd_model_set_json(NEW_ROWS, strlen(NEW_ROWS), err, sizeof(err)), ESP_OK);
+            const char *swap =
+                "{\"delete\":[\"msg1\"],\"set\":[{\"id\":\"msg1\",\"type\":\"message\","
+                "\"sender\":\"Cyd\",\"text\":\"hi\"}]}";
+            CHECK_EQ_INT(cyd_model_edit_json(swap, strlen(swap), err, sizeof(err)), ESP_OK);
+            CHECK_EQ_INT(cyd_model_row_count(), 4);
+            cyd_screen_t screen;
+            cyd_model_snapshot(&screen);
+            CHECK_STR(screen.rows[3].id, "msg1");
+            CHECK_STR(screen.rows[3].message.text, "hi");
+        }
     }
 
     TEST_SUMMARY();

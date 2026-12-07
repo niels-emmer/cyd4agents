@@ -15,7 +15,8 @@ the simulator). The v3 integration merged three more: `ha_scenes` lists all HA s
 template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 theme presets and
 polished UI. An M11 data layer adds the `climate`, `multi_status`, `scene_bar` and `message` rows, an
 idempotent `screen_set` and the richer HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
-`help` tool, public discovery and the async `events/wait` handler. **18 tools** are advertised. The
+`help` tool, public discovery and the async `events/wait` handler. **19 tools** are advertised
+(`screen_edit` was added as the small-body screen path, and `\uXXXX` escapes now decode to UTF-8). The
 remaining deviations are the RAM-only event ring and the em-dash placeholder; everything else is
 delivered or recorded as an accepted/deferred deviation.
 
@@ -73,7 +74,7 @@ JSON-RPC test).
 **Done when:** an MCP client lists the full tool set and runs `screen_set` then `screen_get` over
 WiFi; a missing token is `401`; an unknown method is `-32601`.
 
-**Status: delivered.** An MCP client lists **18 tools** with self-describing descriptions and input
+**Status: delivered.** An MCP client lists **19 tools** with self-describing descriptions and input
 schemas (including the full screen document and `ask.options`), `screen_set`/`screen_get` work over
 WiFi, an unknown method is `-32601`, and a missing token is `401`.
 
@@ -164,7 +165,7 @@ arguments and result, JSON-RPC examples for the common calls (`screen_set`, `ask
 for Claude Code, OpenCode, Cursor and `mcp-remote`.
 
 **Done when:** an agent or human can configure a client and call every tool from the README alone,
-and the section matches `tools/list` (18 tools).
+and the section matches `tools/list` (19 tools).
 
 **Status: done.**
 
@@ -213,7 +214,7 @@ stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 | 2 | Every other route returns `401` without a token; `/` and discovery are the only other public routes | device |
 | 3 | `screen_set` of 5 rows matches the panel; reboot restores it (two-slot store) | device + human |
 | 4 | `row_update` changes one value without flicker | device + human |
-| 5 | MCP client lists **18** tools and calls `screen_get` | device |
+| 5 | MCP client lists **19** tools and calls `screen_get` | device |
 | 6 | `ask` returns the tap in the same call | device + human |
 | 7 | `ask` timeout holds the prompt 10 s; `wait_for_answer` answers within it | device + human |
 | 8 | `alert` appears and dismisses; sticky needs `dismiss` | device + human |
@@ -223,7 +224,7 @@ stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 | 12 | Boot with no WiFi renders the cached screen | device |
 | 13 | Ring overflow is counted and ordered | host test + device |
 | 14 | `sim:check` passes in CI | host |
-| 15 | `/.well-known/mcp.json` returns 18 tools; `GET /` describes the device | device |
+| 15 | `/.well-known/mcp.json` returns 19 tools; `GET /` describes the device | device |
 | 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
 | 17 | Brightness survives a reboot | device + human |
 | 18 | `ha_scenes` lists real HA scenes; device does not reboot | device + HA |

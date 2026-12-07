@@ -142,9 +142,10 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 - **The device is the single state owner.** There is no host daemon, no shadow copy and no
   authoritative file outside NVS/SPIFFS (I14). If a doc or a tool implies a host process at runtime,
   it is wrong.
-- **Revisions are monotonic and persisted atomically.** `screen_set` rebuilds, `row_update` patches
-  one row in place (no flicker); the store writes the inactive slot, reads it back, then commits the
-  NVS pointer (I6).
+- **Revisions are monotonic and persisted atomically.** `screen_set` rebuilds, `screen_edit` applies
+  one small document (`clear`/`delete`/`set`/`title`/`theme`) and `row_update` patches one row in
+  place (no flicker); the store writes the inactive slot, reads it back, then commits the NVS pointer
+  (I6). An edit or set that changes nothing does not bump `rev` or write SPIFFS.
 - **One pending prompt, one shared screen.** A new `ask` replaces the pending one; concurrent writers
   are last-writer-wins. Multi-agent sessions are deferred (D06).
 - **Blocking waits never stall the server.** `ask`, `wait_for_answer` and `/api/events/wait` use
@@ -156,12 +157,17 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
   `POST /api/template` on demand, 4 KB capture, ≤48 scenes (D15), never on a timer. `ha_call`
   components are charset-validated.
 - **Heavy work is gated by the heap guard, and the LED follows device state.** `screen_set`,
-  `row_update`, the HA tools and `/debug/screen.ppm` go through `cyd_heap_guard_admit()` and fail with
-  `503 "insufficient memory (heap guard)"` instead of gambling on an allocation; reads are never gated.
-  The LED is computed from WiFi/HA/prompt/agent state on a timer (no polling thread).
+  `screen_edit`, `row_update`, the HA tools and `/debug/screen.ppm` go through
+  `cyd_heap_guard_admit()` and fail with `503 "insufficient memory (heap guard)"` instead of gambling
+  on an allocation; reads are never gated. The LED is computed from WiFi/HA/prompt/agent state on a
+  timer (no polling thread).
 - **Tool names, row types, limits and partition sizes are one contract.** Change
   [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
-  count (18) is one macro shared by `tools/list` and discovery.
+  count (19) is one macro shared by `tools/list` and discovery.
+- **Request bodies carry `Content-Length`; chunked is refused by the stack.** esp_http_server answers
+  any `Transfer-Encoding: chunked` request with `501` (`httpd_parse.c` has no chunk decoder), so a
+  client that chunks above ~975 bytes cannot post a whole screen. That is why `screen_edit` exists:
+  keep the official path small-bodied rather than adding a chunk decoder to the transport.
 
 ## Non-negotiable safety
 

@@ -69,7 +69,7 @@ with an empty body.
 | `initialize` | `{protocolVersion, capabilities, serverInfo}` | Echoes `2025-06-18`; the server does not negotiate down in v1 |
 | `notifications/initialized` | — | Notification; `202`, empty body |
 | `ping` | `{}` | Liveness inside an authenticated connection |
-| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 18 tools, from a static flash string (I13) |
+| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 19 tools, from a static flash string (I13) |
 | `tools/call` | `{content:[{type:"text",text:"<json>"}], isError?}` | `text` is the tool's JSON result |
 | anything else | error `-32601` | `Method not found` |
 
@@ -84,9 +84,11 @@ with an empty body.
 ```
 
 Each tool in `tools/list` has a model-actionable `description` and an `inputSchema`. `screen_set`
-describes the whole screen document (title + typed rows) and `ask.options` describes the option
-objects, so an agent does not need this document to form a valid call. The listing is ~11.2 KB; it
-must fit `RESP_MAX` whole, and a listing that did not fit would be `-32603`, never truncated.
+describes the whole screen document (title + typed rows), `screen_edit` the small-body edit
+document, and `ask.options` the option objects, so an agent does not need this document to form a
+valid call. The listing is ~14.8 KB; it must fit `RESP_MAX` whole, and a listing that did not fit
+would be `-32603`, never truncated. That leaves ~1.5 KB of headroom under the 16 KB buffer, so a new
+tool has to be terse or the buffer has to grow.
 
 `tools/call` result wraps the tool's JSON as text, which is what MCP clients expect:
 
@@ -104,15 +106,16 @@ structured `{"error":"...","detail":"..."}` in `text`. A protocol-level failure 
 
 ---
 
-## The 18 tools
+## The 19 tools
 
-Names, argument shapes and result shapes are exactly these. There are 18; `tools/list` and
+Names, argument shapes and result shapes are exactly these. There are 19; `tools/list` and
 `/.well-known/mcp.json` share one count (`CYD_MCP_TOOL_COUNT`), so a mismatch is a defect (I13).
 
 | Group | Tool | Arguments | Result |
 |---|---|---|---|
 | Screen | `screen_get` | — | `{rev,title,theme,rows[]}` |
 | | `screen_set` | `{screen}` | `{rev}` |
+| | `screen_edit` | `{title?,theme?,clear?,set?:[row],delete?:[id]}` | `{rev,changed,rows}` |
 | | `row_update` | `{id,value?,on?,tone?,label?}` | `{rev}` |
 | Attention | `alert` | `{agent?,title,body?,tone,sticky?,timeoutMs?}` | `{id}` |
 | | `dismiss` | `{id}` | `{ok}` |
@@ -156,6 +159,43 @@ the rows. The device owns `rev` (see the resolved contract questions). **Posting
 again is a no-op:** if the parsed screen (ignoring `rev`) equals the current one, `rev` is not bumped
 and the current `rev` is returned, so a poller or an idempotent agent cannot force needless rebuilds.
 
+#### `screen_edit`
+
+| Argument | Type | Required | Notes |
+|---|---|---|---|
+| `title` | string | no | New title (≤ 32); omit to keep the current one |
+| `theme` | string | no | `slate` \| `paper` \| `contrast`; omit to keep the current one |
+| `clear` | boolean | no | `true` empties the rows (only the rows; `title`/`theme` still apply) |
+| `set` | array of row | no | ≤ 8 rows in the [`screen_set` row shape](#rows); each is inserted by `id` |
+| `delete` | array of string | no | ≤ 8 row ids to remove; an id that is not on the screen is an error |
+
+The **small-body** screen change, for a client that cannot post a whole screen. Applying is fixed and
+independent of member order: `clear`, then `delete`, then `set`, then `title`/`theme`.
+
+- **`set` inserts or replaces by id.** An `id` already on the screen replaces that row **in its
+  current position**; a new `id` is appended at the end. Every row is parsed by the same validator as
+  `screen_set`, so the types, field caps, entity rules and `divider` (id omitted) behave identically.
+  Ids in one `set` array must be unique.
+- **`delete` removes ids** and closes the gap. An edit may never leave more than 8 rows; a document
+  that would (or that names an unknown id) is a `400` and nothing is applied, because the edit runs
+  against a scratch copy of the screen.
+- **A `divider`** carries no id in the document, so it takes the private id of the position it lands
+  in (`divider-<index>`), exactly as `screen_set` does.
+- **No-op.** If the resulting screen equals the current one (same title, theme, rows), `rev` is not
+  bumped, the UI is not rebuilt and SPIFFS is not rewritten; the result says `"changed":false`.
+- **Persistence.** A real change bumps `rev`, redraws and writes the screen document to the two-slot
+  store exactly like `screen_set`, so an edit survives a reboot.
+
+```json
+{"rev":9,"changed":true,"rows":5}
+```
+
+Why it exists: esp_http_server answers **any** `Transfer-Encoding: chunked` request with `501`
+(`httpd_parse.c`: "Transfer-Encoding is not supported"), and some HTTP clients switch to chunked
+bodies above ~975 bytes. A 1,144-byte `Content-Length` POST works; the same body sent chunked does
+not. One edit row is far below that threshold, so `screen_edit` is how such a client changes a screen
+at all. See [Client notes](#client-notes).
+
 #### `row_update`
 
 | Argument | Type | Required | Notes |
@@ -168,7 +208,7 @@ and the current `rev` is returned, so a poller or an idempotent agent cannot for
 
 Returns `{"rev":N}` (unchanged revision). Patches one row **in place**: no screen rebuild, no
 flicker. This is what the HA poller uses. It cannot change a row's `type`, `entity`, `unit`, range or
-action — those are `screen_set` territory.
+action — those need `screen_set` (whole document) or `screen_edit` (one row by id).
 
 ### Attention
 
@@ -419,7 +459,7 @@ returns state or a credential.
 |---|---|
 | `GET /health` | `{fw,ip,heap,wifi,uptime}` |
 | `GET /` | a minimal HTML landing page describing the device and pointing at `/mcp`, `/health`, `/.well-known/mcp.json` |
-| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}` |
+| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}` |
 
 Every other route, including the catch-all, passes the bearer gate. Unknown paths therefore return
 `401` without a token and `404` only when authenticated.
@@ -440,6 +480,7 @@ itself**, not `{"screen": …}`.
 | `GET /api/device` | — | `device_status` |
 | `GET /api/screen` | — | `screen_get` |
 | `POST /api/screen` | screen document (or `{"screen":…}`) | `screen_set` |
+| `POST /api/screen/edit` | edit document | `screen_edit` |
 | `PATCH /api/screen/row/{id}` | `{value?,on?,tone?,label?}` | `row_update` |
 | `GET /api/events?after=<seq>` | query | `events_get` |
 | `POST /api/events/wait` | `{afterSeq, timeoutMs?}` | block until a new event or timeout (async) |
@@ -577,6 +618,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Internal `domain` (action) | ≤ 19 chars | parser |
 | Request body | ≤ 4096 bytes | HTTP layer |
 | Screen document | ≤ 3072 bytes | parser |
+| Edit document (`screen_edit`) | ≤ 3072 bytes; `set`/`delete` ≤ 8 entries each | parser |
 | Response buffer | 16 KB (`RESP_MAX`) | transport |
 | Bound HA entities polled | ≤ 8 (status/toggle/climate rows + entity-bound `multi_status` items) | poller |
 | Event ring | 16 entries | events |
@@ -607,7 +649,7 @@ partial screen is never applied.
 | `500` | `{"error":"home assistant call failed"}` | HA service call failed |
 | `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
 | `503` | `{"error":"home assistant unreachable or returned an invalid response"}` | `ha_states`/`ha_scenes` when configured HA cannot be read |
-| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `row_update`, `ha_*`) or `/debug/screen.ppm` when free heap/largest block is below the guard floor |
+| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `screen_edit`, `row_update`, `ha_*`) or `/debug/screen.ppm` when free heap/largest block is below the guard floor |
 
 The error body is a single `error` string; the firmware does not emit a separate `detail` field on
 REST. `/health` always answers `200` when the HTTP server is up, even if WiFi is down or HA is
@@ -641,7 +683,7 @@ curl -s http://<ip>/health
 # {"fw":"0.2.0","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
-# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}
+# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}
 ```
 
 ### Set a screen over REST
@@ -652,6 +694,16 @@ curl -s -X POST http://<ip>/api/screen \
   -H 'Content-Type: application/json' \
   -d '{"title":"Home","rows":[{"id":"living","type":"status","label":"Living","value":"21.5","unit":"°C","tone":"ok"}]}'
 # {"rev":8}
+```
+
+### Edit one row over REST (small body, safe with a chunking client)
+
+```sh
+curl -s -X POST http://<ip>/api/screen/edit \
+  -H "Authorization: Bearer <device-token>" \
+  -H 'Content-Type: application/json' \
+  -d '{"set":[{"id":"living","type":"status","label":"Living","value":"22.1","unit":"\u00b0C","tone":"ok"}]}'
+# {"rev":9,"changed":true,"rows":5}
 ```
 
 ### Patch one row
@@ -734,6 +786,13 @@ and the response is a normal POST body, not a stream.
   `cancel_prompt`. Do not re-issue `ask`, which would replace the pending prompt.
 - **Token handling.** Pass the token in an `Authorization` header. Do not put it in a URL, a screen
   document, or a chat message.
+- **Chunked request bodies are refused.** esp_http_server rejects **any** `Transfer-Encoding:
+  chunked` request with `501` — `httpd_parse.c` has no chunk decoder, so this is not a buffer-size
+  limit. Some clients switch to chunked bodies at roughly 975 bytes (Node's `fetch`/undici does for a
+  request body it cannot measure up front), so a large `screen_set` from such a client cannot work,
+  while the same bytes with `Content-Length` succeed. Workarounds: force a measurable body
+  (`Content-Length`, a string or `Buffer` body), or — the supported path — use `screen_edit` with one
+  small row at a time (`POST /api/screen/edit` on REST).
 
 ---
 
@@ -753,7 +812,7 @@ listing an open question.
 6. **`status.attr`.** Accepted (≤ 24) but ignored by the poller; a `multi_status` item's `attr` **is**
    polled. `ha_states` attributes are a separate, fixed eight-key subset.
 7. **`row_update` scope.** Confirmed: it patches `value`/`on`/`tone`/`label` only; type, entity,
-   range and action changes require `screen_set`.
+   range and action changes need `screen_set` or a `screen_edit` `set` row.
 8. **Event kinds.** `tap`, `step`, `toggle`, `answer`, `cancelled`, `replaced`, `user_call`.
 9. **HA error mapping.** Unconfigured → `503`; configured-but-failed `ha_call` → `500`; a failed poll
    marks `device_status.ha` false and renders the row `-`.
@@ -761,6 +820,10 @@ listing an open question.
 11. **`dropped`.** Returned by `events_get` and printed in the serial heartbeat.
 12. **HA configuration ownership.** Serial `CYDHA` and `ha_config_set` write the same NVS keys; the
     last write wins. The token is write-only on every surface.
+13. **`screen_edit` apply order.** `clear` → `delete` → `set` → `title`/`theme`, independent of member
+    order in the document. `set` replaces by id in place and appends a new id; ids in one `set` array
+    must be unique; an unknown `delete` id is a tool error. A document whose result equals the current
+    screen is a no-op (no `rev` bump, no rebuild, no store write).
 
 ## Known implementation deviations
 
@@ -774,6 +837,6 @@ the target as already true.
 | HA attributes | full `attrs` object | fixed subset of eight keys so the 2 KB HA buffer holds it; `status.attr` reserved, `multi_status` item `attr` polled |
 | HA scene list | derived from bound screen rows | all scenes via one fixed, caller-input-free `/api/template` on demand (4 KB capture, ≤48), amending I11 by [D15](decisions/D15-ha-scenes-fixed-template.md) |
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
-| Non-ASCII `\uXXXX` escapes | decode every JSON escape | an escape above `0x7F` becomes `?` rather than UTF-8 (the parser keeps the document font-safe). Send units such as `°C` as raw UTF-8, which round-trips unchanged |
+| Request body framing | any HTTP client | `Transfer-Encoding: chunked` is refused with `501` by esp_http_server (no chunk decoder in `httpd_parse.c`), so a body must carry `Content-Length`. Clients that chunk above ~975 bytes cannot post a whole screen; `screen_edit` is the small-body path (see [Client notes](#client-notes)) |
 | Event history | durable | RAM-only ring, lost on reboot |
 | Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md) |

@@ -225,8 +225,9 @@ gracefully (`503`/`-32603`) rather than panic.
 
 *Cause:* the heap guard refused a heavy operation because free heap (`< 24 KB`) or the largest free
 block (`< 18 KB`) fell below its floor. That is the guard working: it turns a would-be allocation panic
-into a structured error. `screen_set`, `row_update`, the HA tools and `/debug/screen.ppm` are gated;
-reads (`/health`, `/api/device`, `screen_get`, `events_get`, `ha_config_get`, `help`) are not.
+into a structured error. `screen_set`, `screen_edit`, `row_update`, the HA tools and
+`/debug/screen.ppm` are gated; reads (`/health`, `/api/device`, `screen_get`, `events_get`,
+`ha_config_get`, `help`) are not.
 
 *What to do:* check `heap`/`freeBlock` in `/api/device` or the heartbeat. A low `freeBlock` with a
 healthy `heap` is fragmentation — often another large response in flight. Reduce the request (fewer
@@ -337,6 +338,18 @@ npx -y mcp-remote http://<ip>/mcp --header "Authorization: Bearer <device-token>
 
 Do not add TLS to the firmware, and do not expose the device through a public tunnel.
 
+## A screen POST returns 501, or a large `screen_set` from an agent fails
+
+*Cause:* the client framed the body with `Transfer-Encoding: chunked`. esp_http_server has no chunk
+decoder and rejects **any** chunked request with `501` ("Transfer-Encoding is not supported" in
+`httpd_parse.c`) — this is a protocol refusal, not the 4 KB body buffer. Some clients switch to
+chunked above roughly 975 bytes, so a 1,144-byte `Content-Length` POST succeeds while the same body
+sent by such a client fails.
+
+*Action:* make the body measurable (send a string or `Buffer`, which sets `Content-Length`), or use
+`screen_edit` — `{title?,theme?,clear?,set?:[row],delete?:[id]}` — and change one small row at a time
+(`POST /api/screen/edit` on REST). Do not add a chunk decoder to the transport for one client.
+
 ## MCP returns 405
 
 *Cause:* the client is using `GET /mcp` for an SSE stream. This server is stateless POST-only; there
@@ -351,9 +364,9 @@ set.
 
 ## `tools/list` fails with `-32603`
 
-*Cause:* the self-describing tool listing (~11.2 KB) did not fit the per-request response buffer
-(`RESP_MAX`). It is never truncated — the firmware returns an internal error instead of a partial
-listing.
+*Cause:* the self-describing tool listing (~14.8 KB) did not fit the per-request response buffer
+(`RESP_MAX`, 16 KB). It is never truncated — the firmware returns an internal error instead of a
+partial listing. Note the headroom is now only ~1.5 KB, so one more verbose tool can push it over.
 
 *Action:* check `free_block` from the heartbeat or `device_status`. A healthy device has ~79 KB free
 heap at boot, so a 16 KB allocation should succeed; a much smaller `free_block` means fragmentation

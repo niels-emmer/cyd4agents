@@ -456,6 +456,15 @@ static esp_err_t screen_post(httpd_req_t *req) {
     return sent;
 }
 
+static esp_err_t screen_edit_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "screen_edit", body, len);
+    free(body);
+    return sent;
+}
+
 static esp_err_t row_patch(httpd_req_t *req) {
     const char *prefix = "/api/screen/row/";
     const char *id = req->uri + strlen(prefix);
@@ -772,6 +781,7 @@ static esp_err_t landing_get(httpd_req_t *req) {
 GATED(mcp_post)
 GATED(screen_get)
 GATED(screen_post)
+GATED(screen_edit_post)
 GATED(row_patch)
 GATED(events_get)
 GATED(events_wait)
@@ -803,6 +813,7 @@ static const httpd_uri_t routes[] = {
     {.uri = "/mcp", .method = HTTP_GET, .handler = mcp_get},
     {.uri = "/api/screen", .method = HTTP_GET, .handler = screen_get_gated},
     {.uri = "/api/screen", .method = HTTP_POST, .handler = screen_post_gated},
+    {.uri = "/api/screen/edit", .method = HTTP_POST, .handler = screen_edit_post_gated},
     {.uri = "/api/screen/row/*", .method = HTTP_PATCH, .handler = row_patch_gated},
     {.uri = "/api/events", .method = HTTP_GET, .handler = events_get_gated},
     {.uri = "/api/events/wait", .method = HTTP_POST, .handler = events_wait_gated},
