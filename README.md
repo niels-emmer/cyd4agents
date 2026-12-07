@@ -13,6 +13,9 @@ A **CYD** — a _"Cheap Yellow Display"_, the Sunton **ESP32-2432S028R**: a 2.8�
 
 The device **is** the server. Nothing runs on a desktop, laptop or home server at runtime: no daemon to keep awake, no tab to keep open, no account. Power the board, point your agent at its IP, and it works. It even restores its last screen from flash before WiFi comes up — so it is a working dashboard even with no agent and no network.
 
+**[Flash the firmware from your browser →](https://niels-emmer.github.io/cyd4agents/)** — plug in the board, open the page in Chrome or Edge, click install. No Docker, no `esptool`, no build.
+
+
 You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model.
 
 ## What your agent can do with it
@@ -84,6 +87,10 @@ npm run fw:build          # Docker build -> firmware/build/cyd4agents.bin
 npm run fw:flash          # host esptool; autodetects /dev/cu.usbserial-*
 # or: npm run fw:flash -- /dev/cu.usbserial-1420
 ```
+
+**Prefer not to build?** The [browser flasher](https://niels-emmer.github.io/cyd4agents/) writes the
+same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It still needs the one-time
+serial provisioning below.
 
 Then **provision it once over the serial console** at 115200 baud (for example with `screen` or `cu`). Type these lines — the values are placeholders, never commit real ones:
 
