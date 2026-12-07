@@ -7,6 +7,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Unprovisioned boot loop (F17).** A board with no stored WiFi credentials (fresh, NVS-erased, or
+  mid-onboarding before the setup form's line landed) rebooted every ~2.6 s: logo → cached screen →
+  white flash → logo. `esp_netif_init()` and the default event loop were created inside
+  `cyd_wifi_start()` *after* the credential check, so lwIP was absent, yet `cyd_httpd_start()` still
+  started the server, whose first `socket()` call asserted in `tcpip_send_msg_wait_sem` ("invalid
+  mbox") and aborted — `rst:0xc (SW_CPU_RESET)`, not a brownout. The stack now comes up unconditionally
+  and once via `cyd_net_init()` (called first in `app_main()`, idempotent inside `cyd_wifi_start()`),
+  `cyd_httpd_start()` refuses with a logged error instead of opening a socket without it, and the HA
+  poller starts only when the station did (I15). Verified on the reference unit: an NVS-erased board
+  and a blank-SPIFFS board each boot once and stay up 60 s+ with a flat heap; credentials that cannot
+  associate keep the server up through the 2/4/8/16/30 s backoff with no reset. Host coverage:
+  `tests/test_status_wifi.c` pins the boot-order rule.
+
 ## [0.2.4] - 2026-12-07
 
 Onboarding release: the browser flasher now generates a device token and ends with a connection card

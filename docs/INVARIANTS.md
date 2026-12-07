@@ -140,9 +140,24 @@ the product, and no doc or tool may imply one.
 *Kept by (M0–M7):* repository review — anything that reintroduces a daemon, a shadow model or an
 authoritative host file is an architecture change requiring a superseding decision (D01).
 
+## Boot
+
+**I15 — The TCP/IP stack is initialised unconditionally, before anything that can open a socket.**
+`esp_netif_init()` and the default event loop come up on every boot, whether or not credentials are
+stored. Missing WiFi credentials is the normal first-boot state, not a reason to leave lwIP absent:
+`httpd_start()` opens a listening socket immediately, and an lwIP call with no stack asserts in
+`tcpip_send_msg_wait_sem` ("invalid mbox"), which panics and reboots the board every ~2.6 s. The
+station and the HA poller still require credentials.
+*Kept by:* `net/wifi.c`'s idempotent `cyd_net_init()` is called from `app_main()` before
+`cyd_wifi_start()`/`cyd_httpd_start()` and again (a no-op) from inside `cyd_wifi_start()`, so no
+ordering can skip it; `cyd_httpd_start()` refuses with a logged `ESP_ERR_INVALID_STATE` instead of
+opening the socket when `cyd_boot_net_ok(cyd_net_ready(), true)` fails, and `app_main()` starts the HA
+poller only when the station started. `tests/test_status_wifi.c` pins the boot-order rule on the host.
+Device evidence: an NVS-erased board boots once and stays up 60 s+ (`docs/DEBUGGING.md`, F17).
+
 ## How to use this file
 
-A reviewer checks the invariant that the change touches, not all fourteen. A change that requires
+A reviewer checks the invariant that the change touches, not all fifteen. A change that requires
 breaking one opens a decision first; a change that quietly bends one is a defect even if every test
 is green. Where a mechanism says "host test", that test is part of the same milestone's acceptance
 check in [`PLAN.md`](PLAN.md).

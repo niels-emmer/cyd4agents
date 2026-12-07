@@ -34,8 +34,26 @@ static inline uint32_t cyd_wifi_next_backoff_ms(uint32_t current) {
     return next;
 }
 
+// Brings up lwIP (`esp_netif_init`) and the default event loop, unconditionally and at most once.
+// This is deliberately separate from the station: the HTTP server opens a listening socket the
+// moment it starts, and lwIP only exists after this call. When the init lived inside
+// cyd_wifi_start() behind the credential check, an unprovisioned board reached httpd_start() with no
+// TCP/IP stack, asserted in tcpip_send_msg_wait_sem ("invalid mbox"), aborted and rebooted every
+// ~2.6 s. Call it before anything that can open a socket (F17).
+esp_err_t cyd_net_init(void);
+// True once cyd_net_init() has succeeded.
+bool cyd_net_ready(void);
+
+// Boot-order contract, pure and host-tested (tests/test_status_wifi.c): a socket may only be opened
+// once the TCP/IP stack exists. Guards the server against a future reordering that would otherwise
+// turn a missing esp_netif_init() into a reset loop instead of a refusal.
+static inline bool cyd_boot_net_ok(bool net_initialised, bool socket_wanted) {
+    return !socket_wanted || net_initialised;
+}
+
 // Starts WiFi station mode from credentials in NVS. Returns ESP_ERR_NOT_FOUND when none are stored,
-// which is the normal first-boot state: provisioning happens over the serial line.
+// which is the normal first-boot state: provisioning happens over the serial line. The TCP/IP stack
+// is initialised on the way, so an unprovisioned board still has a working network stack.
 esp_err_t cyd_wifi_start(void);
 bool cyd_wifi_connected(void);
 

@@ -295,7 +295,43 @@ task while HA is slow (I11).
 *Fix:* read only the theme with `cyd_model_theme()` instead of a second snapshot. Any new code that
 needs one field of the model should add a small accessor, not copy the whole struct onto a small task.
 
-## `/debug/screen.ppm` reboots on a multi-row or stepper screen (dev build)
+## Boot loops on a board with no stored credentials (or none yet written)
+
+*Symptom:* logo → the last cached screen → a white flash → logo again, roughly every 2.6 s, on a
+**fresh or NVS-erased** board, and while the browser flasher is still writing config. The image is
+flashed and healthy; it only loops while there is nothing in NVS.
+
+*Cause (F17):* `esp_netif_init()` and the default event loop lived **inside `cyd_wifi_start()`, after
+the credential check**. With no credentials the station returned early, so lwIP never existed, and
+`cyd_httpd_start()` still started the server, whose first act is `socket()`. lwIP then asserted in
+`tcpip_send_msg_wait_sem` ("invalid mbox") → `abort()` → `SW_CPU_RESET`. Not a brownout and not a
+stack overflow: the console says so plainly.
+
+```
+W (1528) wifi: no credentials in NVS
+assert failed: tcpip_send_msg_wait_sem /IDF/components/lwip/lwip/src/api/tcpip.c:454 (Invalid mbox)
+Backtrace: … httpd_server_init … cyd_httpd_start … app_main …
+rst:0xc (SW_CPU_RESET)
+```
+
+The `rst:` line is the diagnosis: `0xc (SW_CPU_RESET)` with an `assert failed:` above it is a code
+fault; `0xf (RTCWDT_BROWN_OUT_RESET)` would be power (see the supply note below). Catch it by pulsing
+**RTS only** (EN), leaving DTR deasserted so IO0 stays high — a DTR pulse lands the board in ROM
+download mode instead. Opening the port already reboots it, but that loses the ROM banner.
+
+*Fix:* the stack is initialised unconditionally and once (`cyd_net_init()` in `net/wifi.c`, called
+from `app_main()` before the station and the server, and idempotently from `cyd_wifi_start()`);
+`cyd_httpd_start()` refuses with a logged error rather than opening a socket on an uninitialised
+stack (I15); the HA poller starts only when the station did. An unprovisioned board now boots to the
+cached screen (or the compiled welcome screen on a blank SPIFFS) and stays up.
+
+*If it really is a brownout* (`0xf RTCWDT_BROWN_OUT_RESET`, sometimes with `Brownout detector was
+triggered`): that is supply, not firmware. These boards pull peaks while the radio associates and
+while the panel flushes; a USB port that also powers the flasher can sag. Use a powered 5 V/2 A
+supply and a short cable before touching code. Lowering `esp_wifi_set_max_tx_power()` masks it on one
+board and hides a bad supply on every other.
+
+
 
 *Cause:* `cyd_capture_stream` calls `lv_refr_now()` to render a whole frame. It ran on the 6144-byte
 `esp_http_server` worker, and a 5-row/stepper screen needed the same depth the 10 KB LVGL task uses,
