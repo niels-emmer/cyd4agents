@@ -59,15 +59,16 @@ int main(void) {
     CHECK(strstr(out, "\"protocolVersion\":\"2025-06-18\"") != NULL);
     CHECK(strstr(out, "\"name\":\"cyd4agents\"") != NULL);
 
-    // The self-describing listing: 18 tools, every name present, and it fits RESP_MAX (16 KB).
+    // The self-describing listing: 19 tools, every name present, and it fits RESP_MAX (16 KB).
     status = MCP_CALL("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     CHECK_EQ_INT(status, 200);
     CHECK(strlen(out) < 16384);
-    CHECK_EQ_INT(count_occurrences(out, "\"name\":\""), 18);
-    const char *required[] = {"screen_get", "screen_set", "row_update", "alert", "dismiss",
-                              "ask", "wait_for_answer", "cancel_prompt", "events_get", "presence",
-                              "ha_states", "ha_call", "ha_scenes", "ha_config_get", "ha_config_set",
-                              "device_status", "set_brightness", "help"};
+    CHECK_EQ_INT(count_occurrences(out, "\"name\":\""), 19);
+    const char *required[] = {
+        "screen_get",     "screen_set",     "screen_edit",    "row_update",     "alert",
+        "dismiss",        "ask",            "wait_for_answer", "cancel_prompt", "events_get",
+        "presence",       "ha_states",      "ha_call",        "ha_scenes",      "ha_config_get",
+        "ha_config_set",  "device_status",  "set_brightness", "help"};
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
         char needle[64];
         snprintf(needle, sizeof(needle), "\"name\":\"%s\"", required[i]);
@@ -78,6 +79,10 @@ int main(void) {
     CHECK(strstr(out, "\"stepper\"") != NULL);
     CHECK(strstr(out, "\"options\"") != NULL);
     CHECK(strstr(out, "\"maxItems\":4") != NULL);
+    // screen_edit self-describes its set/delete/clear members and the chunked workaround.
+    CHECK(strstr(out, "\"delete\"") != NULL);
+    CHECK(strstr(out, "\"clear\"") != NULL);
+    CHECK(strstr(out, "chunked") != NULL);
     // The dashboard row types and the new device_status fields are self-described.
     CHECK(strstr(out, "\"climate\"") != NULL);
     CHECK(strstr(out, "\"multi_status\"") != NULL);

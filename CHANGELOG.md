@@ -9,6 +9,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`screen_edit`: change a screen one row at a time.** The new tool (and
+  `POST /api/screen/edit` on the REST mirror) takes
+  `{title?, theme?, clear?, set?: [row], delete?: [id]}`, inserts or replaces rows by `id`, deletes
+  ids and can clear the rows; a `set` entry uses the same row shape and limits as `screen_set` (max 8
+  rows, unique ids). Apply order is fixed — `clear`, `delete`, `set`, then `title`/`theme` — and a
+  document whose result equals the current screen is a no-op: no `rev` bump, no rebuild, no SPIFFS
+  write. It exists because `esp_http_server` answers **any** `Transfer-Encoding: chunked` request
+  with `501`, so a client that chunks bodies above ~975 bytes cannot post a whole screen while one
+  row always fits. `tools/list` now advertises **19** tools; `help`, `docs/MCP-API.md` and the README
+  document the new tool and the chunked limitation.
 - **Setup form on the flasher page.** After flashing, the page can now write the board's WiFi
   credentials, Home Assistant URL and token, and device token itself: a form sends one `CYDPROV` line
   over the same Web Serial connection, resends it until the board acknowledges
@@ -18,6 +28,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Refreshed screenshots.** The README hero and the flasher page now show one screen holding every
   dashboard row (status, climate, three-cell status, four-button scene bar, message), rendered from
   the firmware's own UI code. The classic-rows screen is linked from the README instead of leading it.
+
+### Fixed
+
+- **JSON `\uXXXX` escapes decode to UTF-8 instead of `?`.** `json.c` replaced every code point above
+  `0x7F` with a question mark, so a screen document whose units were JSON-escaped rendered `?C` while
+  the same document sent as raw UTF-8 rendered `°C`. `\u00b0` now emits `C2 B0` (and `\u2022` emits
+  `E2 80 A2`), a surrogate pair decodes to one 4-byte code point, malformed or truncated hex and a
+  lone surrogate are rejected, and a code point that does not fit the output buffer is dropped whole
+  rather than half-written. Raw UTF-8 passthrough is unchanged. A new `degree` simulator fixture
+  renders `°C` and `•` from escapes.
 
 ## [0.2.0]
 

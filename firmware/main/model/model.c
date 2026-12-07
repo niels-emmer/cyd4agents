@@ -12,6 +12,9 @@
 static const char *TAG = "model";
 
 static cyd_screen_t s_screen;
+// A full-screen scratch slot shared by screen_set and screen_edit. One writer at a time (s_lock);
+// cyd_screen_t is ~5.8 KB so it cannot live on the boot, HTTP-worker or LVGL stacks (F15).
+static cyd_screen_t s_scratch;
 static SemaphoreHandle_t s_lock;
 static uint32_t s_struct_gen;
 
@@ -105,6 +108,13 @@ uint32_t cyd_model_rev(void) {
     return rev;
 }
 
+int cyd_model_row_count(void) {
+    lock();
+    const int count = s_screen.row_count;
+    unlock();
+    return count;
+}
+
 uint32_t cyd_model_struct_gen(void) {
     lock();
     const uint32_t gen = s_struct_gen;
@@ -133,20 +143,40 @@ void cyd_model_set(const cyd_screen_t *screen) {
 }
 
 esp_err_t cyd_model_set_json(const char *json, size_t len, char *err, size_t err_cap) {
-    static cyd_screen_t parsed; // one writer at a time; guarded by s_lock below
     lock();
-    const esp_err_t result = cyd_model_parse_json(json, len, &parsed, err, err_cap);
+    const esp_err_t result = cyd_model_parse_json(json, len, &s_scratch, err, err_cap);
     if (result == ESP_OK) {
         // screen_set is idempotent: re-posting the document already held (rev ignored) is not a
         // state change, so it must not bump rev or force the UI to rebuild.
-        if (cyd_model_screen_equal(&parsed, &s_screen)) {
+        if (cyd_model_screen_equal(&s_scratch, &s_screen)) {
             unlock();
             return ESP_OK;
         }
-        parsed.rev = s_screen.rev + 1;
-        s_screen = parsed;
+        s_scratch.rev = s_screen.rev + 1;
+        s_screen = s_scratch;
         s_struct_gen++;
         ESP_LOGI(TAG, "screen set: title=\"%s\" rows=%d rev=%lu", s_screen.title, s_screen.row_count,
+                 (unsigned long)s_screen.rev);
+    }
+    unlock();
+    return result;
+}
+
+esp_err_t cyd_model_edit_json(const char *json, size_t len, char *err, size_t err_cap) {
+    lock();
+    s_scratch = s_screen;
+    const esp_err_t result = cyd_model_apply_edit(&s_scratch, json, len, err, err_cap);
+    if (result == ESP_OK) {
+        // An edit that changes nothing (an identical title, a re-set row) is a no-op: no rev bump, no
+        // struct generation bump, so the UI does not rebuild and nothing is re-persisted.
+        if (cyd_model_screen_equal(&s_scratch, &s_screen)) {
+            unlock();
+            return ESP_OK;
+        }
+        s_scratch.rev = s_screen.rev + 1;
+        s_screen = s_scratch;
+        s_struct_gen++;
+        ESP_LOGI(TAG, "screen edit: title=\"%s\" rows=%d rev=%lu", s_screen.title, s_screen.row_count,
                  (unsigned long)s_screen.rev);
     }
     unlock();

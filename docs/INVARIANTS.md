@@ -118,14 +118,14 @@ update itself.
 *Kept by (M0):* `partitions.csv` (2.0 MB factory + SPIFFS, no `ota_*`); review of any endpoint or
 tool named "update".
 
-**I13 — `tools/list` is a static flash string.** The 18-tool listing is a `const char[]` compiled
+**I13 — `tools/list` is a static flash string.** The 19-tool listing is a `const char[]` compiled
 into the image. It is not generated per request, not stored in RAM, and not assembled from a table at
 runtime. The response buffer (`RESP_MAX`, 16 KB) must hold it whole; a listing that does not fit is a
 `-32603`, never a truncated tool list.
-*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (18) is shared with
-`/.well-known/mcp.json`. A device check (`tools/list`) returns 18 tools and the same bytes each call.
+*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (19) is shared with
+`/.well-known/mcp.json`. A device check (`tools/list`) returns 19 tools and the same bytes each call.
 `tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:
-`initialize`, an 18-name `tools/list` under 16 KB, the screen/options schemas, the `tools/call`
+`initialize`, a 19-name `tools/list` under 16 KB, the screen/options schemas, the `tools/call`
 envelope and `-32601`.
 
 **I14 — The device is the authoritative state owner; there is no host daemon.** The screen, prompt,

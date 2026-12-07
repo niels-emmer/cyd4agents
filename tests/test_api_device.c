@@ -20,11 +20,15 @@ void cyd_display_backlight(uint8_t percent) { (void)percent; }
 void cyd_status_note_agent_call(void) {}
 void cyd_status_note_error(void) {}
 void cyd_status_clear_error(void) {}
-bool cyd_screen_store_ready(void) { return false; }
+// The two-slot store is not mounted on the host: record what persist_screen() would have written.
+static bool g_store_ready;
+static int g_store_saves;
+static char g_store_doc[4096];
+bool cyd_screen_store_ready(void) { return g_store_ready; }
 esp_err_t cyd_screen_store_save(const char *json, size_t len) {
-    (void)json;
-    (void)len;
-    return ESP_OK;
+    g_store_saves++;
+    snprintf(g_store_doc, sizeof(g_store_doc), "%s", json != NULL ? json : "");
+    return len > 0 ? ESP_OK : ESP_FAIL;
 }
 uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, cyd_tone_t tone,
                         bool sticky, uint32_t timeout_ms) {
@@ -133,6 +137,42 @@ int main(void) {
     CHECK_EQ_INT(cyd_ha_get_state("light.desk_light", state, sizeof(state)), ESP_OK);
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(out, "\"ha\":true");
+
+    // screen_edit (the small-body path for a chunking client): a real change returns
+    // {rev,changed:true,rows}, persists the screen document and redraws; an edit that changes
+    // nothing does neither, and a bad edit is a 400 with the row/field named.
+    {
+        g_store_ready = true;
+        g_store_saves = 0;
+        const char *edit =
+            "{\"title\":\"Den\",\"set\":[{\"id\":\"a\",\"type\":\"status\",\"label\":\"A\","
+            "\"value\":\"21.5 \\u00b0C\",\"unit\":\"\"}]}";
+        CHECK_EQ_INT(cyd_api_call("screen_edit", edit, strlen(edit), out, sizeof(out), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(out, "\"changed\":true");
+        CHECK_CONTAINS(out, "\"rows\":1");
+        CHECK_EQ_INT(g_store_saves, 1);
+        // The degree arrived as a JSON \u escape and was persisted as UTF-8 (C2 B0), which is what
+        // the baked font needs to draw °C instead of ?C.
+        CHECK_CONTAINS(g_store_doc, "\"value\":\"21.5 \xC2\xB0" "C\"");
+        CHECK_CONTAINS(g_store_doc, "\"title\":\"Den\"");
+
+        const uint32_t rev_after = cyd_model_rev();
+        CHECK_EQ_INT(cyd_api_call("screen_edit", edit, strlen(edit), out, sizeof(out), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(out, "\"changed\":false");
+        CHECK_EQ_INT(cyd_model_rev(), rev_after); // no rev churn
+        CHECK_EQ_INT(g_store_saves, 1);           // and no SPIFFS write
+
+        const char *bad = "{\"delete\":[\"nope\"]}";
+        CHECK_EQ_INT(cyd_api_call("screen_edit", bad, strlen(bad), out, sizeof(out), err,
+                                  sizeof(err)),
+                     CYD_API_BAD_REQUEST);
+        CHECK_CONTAINS(err, "unknown row id");
+        CHECK_EQ_INT(g_store_saves, 1);
+    }
 
     TEST_SUMMARY();
 }
