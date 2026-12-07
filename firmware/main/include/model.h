@@ -20,12 +20,25 @@
 #define CYD_EVENT_LEN 25
 #define CYD_DATA_LEN 41
 
+// New dashboard row types. The item counts are the contract limits (MCP-API.md).
+#define CYD_SCENE_ITEMS_MAX 4
+#define CYD_MULTI_ITEMS_MAX 3
+#define CYD_SCENE_LABEL_LEN 11   // scene_bar label: <= 10 chars
+#define CYD_ITEM_LABEL_LEN 17    // multi_status item label: <= 16 chars
+#define CYD_SENDER_LEN 17        // message sender: <= 16 chars
+#define CYD_TEXT_LEN 121         // message text: <= 120 chars
+
 typedef enum {
     CYD_ROW_STATUS = 0,
     CYD_ROW_ACTION,
     CYD_ROW_TOGGLE,
     CYD_ROW_STEPPER,
     CYD_ROW_DIVIDER,
+    // Appended so existing enum values (and persisted JSON) keep their meaning.
+    CYD_ROW_CLIMATE,
+    CYD_ROW_MULTI_STATUS,
+    CYD_ROW_SCENE_BAR,
+    CYD_ROW_MESSAGE,
 } cyd_row_type_t;
 
 typedef enum {
@@ -59,6 +72,36 @@ typedef struct {
     char data[CYD_DATA_LEN];
 } cyd_action_t;
 
+// One button in a scene_bar. No runtime state: a tap runs scene.turn_on.
+typedef struct {
+    char label[CYD_SCENE_LABEL_LEN];
+    char entity[CYD_ENTITY_LEN];
+} cyd_scene_item_t;
+
+// One cell of a multi_status row. `value` is static unless `entity` is set; when `attr` is also set
+// the poller reads that attribute, otherwise it reads the entity state.
+typedef struct {
+    char label[CYD_ITEM_LABEL_LEN];
+    char value[CYD_VALUE_LEN];
+    char unit[CYD_UNIT_LEN];
+    char entity[CYD_ENTITY_LEN];
+    char attr[CYD_ATTR_LEN];
+    cyd_tone_t tone;
+} cyd_multi_item_t;
+
+typedef struct {
+    char sender[CYD_SENDER_LEN];
+    char text[CYD_TEXT_LEN];
+} cyd_message_t;
+
+// Climate runtime values are thousandths (no float printf, no drift on 0.5 steps), like the
+// stepper. The parser seeds the fallback range 5..30 / 0.5; the poller overwrites it from HA.
+typedef struct {
+    int32_t current_value_m;
+    int32_t target_value_m;
+    char current_unit[CYD_UNIT_LEN];
+} cyd_climate_t;
+
 typedef struct {
     char id[CYD_ID_LEN];
     char label[CYD_LABEL_LEN];
@@ -76,7 +119,16 @@ typedef struct {
     int32_t step_m;
     char service[CYD_SERVICE_LEN];
     char field[CYD_FIELD_LEN];
-    cyd_action_t action;
+    // A row is exactly one payload kind. The union keeps cyd_screen_t small enough that the boot
+    // builders can still hold one on the 6 KB main task (F15).
+    union {
+        cyd_action_t action;
+        cyd_scene_item_t scene_items[CYD_SCENE_ITEMS_MAX];
+        cyd_multi_item_t multi_items[CYD_MULTI_ITEMS_MAX];
+        cyd_message_t message;
+        cyd_climate_t climate;
+    };
+    uint8_t item_count;
 } cyd_row_t;
 
 typedef struct {
@@ -125,6 +177,16 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap);
 bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err, size_t err_cap);
 bool cyd_model_set_row_value(const char *id, const char *value, cyd_tone_t tone);
 bool cyd_model_set_row_on(const char *id, bool on);
+
+// Poller updates: change one row in place and bump rev only when something actually differs.
+// Returns true when the model changed.
+bool cyd_model_set_row_climate(const char *id, int32_t current_m, const char *current_unit,
+                               int32_t target_m, const char *unit, int32_t min_m, int32_t max_m,
+                               int32_t step_m);
+bool cyd_model_set_row_item_value(const char *id, int item_index, const char *value);
+
+// Pure semantic equality of two screens, ignoring `rev` (screen_set no-op detection).
+bool cyd_model_screen_equal(const cyd_screen_t *a, const cyd_screen_t *b);
 
 // Writes the current screen as JSON into `out`. Returns false when the buffer is too small.
 bool cyd_model_to_json(char *out, size_t cap);

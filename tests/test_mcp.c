@@ -78,6 +78,15 @@ int main(void) {
     CHECK(strstr(out, "\"stepper\"") != NULL);
     CHECK(strstr(out, "\"options\"") != NULL);
     CHECK(strstr(out, "\"maxItems\":4") != NULL);
+    // The dashboard row types and the new device_status fields are self-described.
+    CHECK(strstr(out, "\"climate\"") != NULL);
+    CHECK(strstr(out, "\"multi_status\"") != NULL);
+    CHECK(strstr(out, "\"scene_bar\"") != NULL);
+    CHECK(strstr(out, "\"message\"") != NULL);
+    CHECK(strstr(out, "\"current_value\"") != NULL);
+    CHECK(strstr(out, "\"sender\"") != NULL);
+    CHECK(strstr(out, "uptimeSec") != NULL);
+    CHECK(strstr(out, "haUrl") != NULL);
 
     status = MCP_CALL(
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_get\","

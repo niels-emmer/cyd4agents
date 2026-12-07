@@ -65,6 +65,10 @@ const char *cyd_wifi_ip_string(void) {
     return s_connected ? s_ip : NULL;
 }
 
+const char *cyd_wifi_ssid(void) {
+    return s_ssid;
+}
+
 static void apply_config(void) {
     wifi_config_t config = {0};
     // A 32-character SSID is legal and must survive intact: clamping to size-1 silently renamed it.

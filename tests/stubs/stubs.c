@@ -160,6 +160,7 @@ static char g_http_body[4096];
 static int g_http_status = 200;
 static esp_err_t g_http_perform = ESP_OK;
 static int g_http_init_fails;
+static int g_http_calls;
 static http_event_handle_cb g_http_handler;
 static void *g_http_user;
 
@@ -171,6 +172,7 @@ void stub_http_reset(void) {
     g_http_status = 200;
     g_http_perform = ESP_OK;
     g_http_init_fails = 0;
+    g_http_calls = 0;
 }
 
 void stub_http_set_response(const char *body, int status, esp_err_t perform_result) {
@@ -186,6 +188,7 @@ void stub_http_fail_init(void) {
 const char *stub_http_url(void) { return g_http_url; }
 const char *stub_http_auth(void) { return g_http_auth; }
 const char *stub_http_post(void) { return g_http_post; }
+int stub_http_call_count(void) { return g_http_calls; }
 
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config) {
     if (g_http_init_fails) {
@@ -225,6 +228,7 @@ esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t client, const 
 
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
     (void)client;
+    g_http_calls++;
     // Mirror IDF: the body is delivered to the application event handler, not retained.
     if (g_http_perform == ESP_OK && g_http_handler != NULL) {
         esp_http_client_event_t evt = {

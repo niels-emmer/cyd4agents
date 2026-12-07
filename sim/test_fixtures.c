@@ -98,6 +98,11 @@ int main(void) {
                 case CYD_ROW_TOGGLE: saw_toggle = true; break;
                 case CYD_ROW_STEPPER: saw_stepper = true; break;
                 case CYD_ROW_DIVIDER: saw_divider = true; break;
+                case CYD_ROW_CLIMATE:
+                case CYD_ROW_MULTI_STATUS:
+                case CYD_ROW_SCENE_BAR:
+                case CYD_ROW_MESSAGE:
+                    break;
             }
         }
     }

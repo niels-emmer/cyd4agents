@@ -8,6 +8,8 @@
 // Home Assistant REST client. Credentials come from NVS (serial: CYDHA <base-url> <token>).
 void cyd_ha_start(void);
 bool cyd_ha_configured(void);
+// True after the most recent HA HTTP call succeeded (states, call, scenes or poll), false after the
+// most recent one failed. It tracks reachability, not whether any row happens to be bound.
 bool cyd_ha_connected(void);
 
 // Character-set validation for request components interpolated into an HA URL or body (F1).
@@ -44,7 +46,8 @@ cyd_ha_config_t cyd_ha_config_get(void);
 cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token);
 
 // The fixed, bounded attribute subset ha_states returns. HA's full attributes object does not fit
-// the device's response buffers, so only these five keys are kept (documented in MCP-API).
+// the device's response buffers, so only these keys are kept (documented in MCP-API). The climate
+// range keys are also what the poller uses to fill a climate row.
 typedef struct {
     bool has_friendly_name;
     char friendly_name[48];
@@ -56,6 +59,12 @@ typedef struct {
     long brightness;
     bool has_temperature;
     double temperature;
+    bool has_min_temp;
+    double min_temp;
+    bool has_max_temp;
+    double max_temp;
+    bool has_target_temp_step;
+    double target_temp_step;
 } cyd_ha_attrs_t;
 
 // Calls a service. `entity` may be NULL; `data_json` may be NULL or an object body.
@@ -72,6 +81,13 @@ esp_err_t cyd_ha_get_state_full(const char *entity_id, char *state, size_t state
 // Pure: parses one /api/states/<entity> response object into state + the attribute subset.
 bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_cap,
                         cyd_ha_attrs_t *attributes);
+
+// Pure: reads one named attribute (string, number, bool or null) out of the same response object.
+// Returns false when the attribute is absent, null or the body is malformed.
+bool cyd_ha_parse_attribute(const char *json, size_t len, const char *attr, char *out, size_t cap);
+
+// Reads one named attribute directly from HA. Used by multi_status items that bind entity + attr.
+esp_err_t cyd_ha_get_attr(const char *entity_id, const char *attr, char *value, size_t cap);
 
 // Pure: writes one {"entity","state","attrs"} object (no array wrapper). Returns bytes written, or
 // -1 when it does not fit `cap`. `entity` must already be validated by the caller.
@@ -99,7 +115,10 @@ int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t
 #if defined(CYD_HA_HOST_TEST)
 // Host-test hook: install a valid HA configuration without NVS. Not built into the firmware.
 void cyd_ha_test_set(const char *url, const char *token);
+// Host-test hook: run one poll cycle synchronously (the real poller is a task).
+void cyd_ha_test_poll_once(void);
 #endif
 
-// 5 s staggered poll of every entity-bound row; updates the model and reports changes.
+// 5 s staggered poll of every entity-bound row; updates the model and reports changes. Polls
+// status/toggle/climate rows and multi_status items with an entity, at most 8 entities in total.
 void cyd_ha_poll_start(void);

@@ -150,12 +150,197 @@ static bool parse_action(cyd_json_t *json, cyd_action_t *action, char *err, size
     return true;
 }
 
+static bool is_entity_chars(const char *text) {
+    if (text[0] == '\0') {
+        return false;
+    }
+    for (const char *p = text; *p != '\0'; p++) {
+        const char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.') continue;
+        return false;
+    }
+    return true;
+}
+
+static bool is_attr_chars(const char *text) {
+    if (text[0] == '\0') {
+        return false;
+    }
+    for (const char *p = text; *p != '\0'; p++) {
+        const char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') continue;
+        return false;
+    }
+    return true;
+}
+
+static bool entity_in_domain(const char *entity, const char *domain) {
+    const size_t len = strlen(domain);
+    return strncmp(entity, domain, len) == 0 && entity[len] == '.';
+}
+
+// Item-level presence flags, so scene_bar can reject multi_status-only fields (and vice versa)
+// without depending on JSON member order.
+#define ITEM_HAS_VALUE 0x01u
+#define ITEM_HAS_UNIT 0x02u
+#define ITEM_HAS_ENTITY 0x04u
+#define ITEM_HAS_ATTR 0x08u
+#define ITEM_HAS_TONE 0x10u
+
+// Accepts a string or a number; numbers keep their source text (no float formatting).
+static bool read_text_value(cyd_json_t *json, char *out, size_t cap, char *err, size_t err_cap,
+                            const char *field) {
+    if (cyd_json_peek(json) == '"') {
+        return read_string(json, out, cap, err, err_cap, field);
+    }
+    if (cyd_json_peek(json) == '{' || cyd_json_peek(json) == '[') {
+        set_error(err, err_cap, "%s must be a string or number", field);
+        return false;
+    }
+    const char *raw = NULL;
+    size_t span = 0;
+    if (!cyd_json_raw(json, &raw, &span) || span == 0) {
+        set_error(err, err_cap, "%s must be a string or number", field);
+        return false;
+    }
+    if (span >= cap) {
+        set_error(err, err_cap, "%s is too long (max %u)", field, (unsigned)(cap - 1));
+        return false;
+    }
+    memcpy(out, raw, span);
+    out[span] = '\0';
+    return true;
+}
+
+static bool parse_item(cyd_json_t *json, cyd_multi_item_t *item, uint8_t *flags, char *err,
+                       size_t err_cap) {
+    memset(item, 0, sizeof(*item));
+    *flags = 0;
+    if (!cyd_json_eat(json, '{')) {
+        set_error(err, err_cap, "each item must be an object");
+        return false;
+    }
+    if (cyd_json_eat(json, '}')) {
+        set_error(err, err_cap, "item is empty");
+        return false;
+    }
+    do {
+        char name[24];
+        if (!cyd_json_member(json, name, sizeof(name))) {
+            set_error(err, err_cap, "item member must be a name");
+            return false;
+        }
+        if (strcmp(name, "label") == 0) {
+            if (!read_string(json, item->label, sizeof(item->label), err, err_cap, "item.label")) {
+                return false;
+            }
+        } else if (strcmp(name, "value") == 0) {
+            if (!read_text_value(json, item->value, sizeof(item->value), err, err_cap,
+                                 "item.value")) {
+                return false;
+            }
+            *flags |= ITEM_HAS_VALUE;
+        } else if (strcmp(name, "unit") == 0) {
+            if (!read_string(json, item->unit, sizeof(item->unit), err, err_cap, "item.unit")) {
+                return false;
+            }
+            *flags |= ITEM_HAS_UNIT;
+        } else if (strcmp(name, "entity") == 0) {
+            if (!read_string(json, item->entity, sizeof(item->entity), err, err_cap,
+                             "item.entity")) {
+                return false;
+            }
+            *flags |= ITEM_HAS_ENTITY;
+        } else if (strcmp(name, "attr") == 0) {
+            if (!read_string(json, item->attr, sizeof(item->attr), err, err_cap, "item.attr")) {
+                return false;
+            }
+            *flags |= ITEM_HAS_ATTR;
+        } else if (strcmp(name, "tone") == 0) {
+            char tone[12];
+            if (!read_string(json, tone, sizeof(tone), err, err_cap, "item.tone")) return false;
+            item->tone = cyd_tone_parse(tone);
+            if (item->tone == CYD_TONE_DEFAULT && strcmp(tone, "default") != 0) {
+                set_error(err, err_cap, "unknown item tone \"%s\"", tone);
+                return false;
+            }
+            *flags |= ITEM_HAS_TONE;
+        } else {
+            set_error(err, err_cap, "unknown field \"item.%s\"", name);
+            return false;
+        }
+    } while (cyd_json_eat(json, ','));
+    if (!cyd_json_eat(json, '}')) {
+        set_error(err, err_cap, "unterminated item object");
+        return false;
+    }
+    if (item->label[0] == '\0') {
+        set_error(err, err_cap, "each item needs a label");
+        return false;
+    }
+    if (item->entity[0] != '\0' && !is_entity_chars(item->entity)) {
+        set_error(err, err_cap, "item entity \"%s\" must be [a-z0-9_.]+", item->entity);
+        return false;
+    }
+    if (item->attr[0] != '\0' && !is_attr_chars(item->attr)) {
+        set_error(err, err_cap, "item attr \"%s\" must be [a-z0-9_]+", item->attr);
+        return false;
+    }
+    return true;
+}
+
+static bool parse_items(cyd_json_t *json, cyd_multi_item_t *items, uint8_t *flags, int *count,
+                        char *err, size_t err_cap) {
+    if (!cyd_json_eat(json, '[')) {
+        set_error(err, err_cap, "items must be an array");
+        return false;
+    }
+    *count = 0;
+    if (cyd_json_eat(json, ']')) {
+        set_error(err, err_cap, "items must not be empty");
+        return false;
+    }
+    do {
+        if (*count >= CYD_SCENE_ITEMS_MAX) {
+            set_error(err, err_cap, "at most %d items are allowed", CYD_SCENE_ITEMS_MAX);
+            return false;
+        }
+        if (!parse_item(json, &items[*count], &flags[*count], err, err_cap)) {
+            return false;
+        }
+        (*count)++;
+    } while (cyd_json_eat(json, ','));
+    if (!cyd_json_eat(json, ']')) {
+        set_error(err, err_cap, "unterminated items array");
+        return false;
+    }
+    return true;
+}
+
 static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, size_t err_cap) {
     memset(row, 0, sizeof(*row));
     row->step_m = 1000;
     row->min_m = 0;
     row->max_m = 100000;
     row->type = (cyd_row_type_t)-1;
+    cyd_multi_item_t item_buf[CYD_SCENE_ITEMS_MAX];
+    uint8_t item_flags[CYD_SCENE_ITEMS_MAX];
+    int item_count = 0;
+    bool has_items = false;
+    bool has_action = false;
+    bool has_on = false;
+    bool has_service = false;
+    bool has_field = false;
+    bool has_value = false;
+    bool has_unit = false;
+    bool has_min = false;
+    bool has_max = false;
+    bool has_step = false;
+    bool has_current_value = false;
+    bool has_current_unit = false;
+    bool has_target_value = false;
+    bool has_sender = false;
+    bool has_text = false;
     if (!cyd_json_eat(json, '{')) {
         set_error(err, err_cap, "each row must be an object");
         return false;
@@ -185,6 +370,14 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                 row->type = CYD_ROW_STEPPER;
             } else if (strcmp(type, "divider") == 0) {
                 row->type = CYD_ROW_DIVIDER;
+            } else if (strcmp(type, "climate") == 0) {
+                row->type = CYD_ROW_CLIMATE;
+            } else if (strcmp(type, "multi_status") == 0) {
+                row->type = CYD_ROW_MULTI_STATUS;
+            } else if (strcmp(type, "scene_bar") == 0) {
+                row->type = CYD_ROW_SCENE_BAR;
+            } else if (strcmp(type, "message") == 0) {
+                row->type = CYD_ROW_MESSAGE;
             } else {
                 set_error(err, err_cap, "unknown row type \"%s\"", type);
                 return false;
@@ -192,6 +385,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         } else if (strcmp(name, "label") == 0) {
             if (!read_string(json, row->label, sizeof(row->label), err, err_cap, "label")) return false;
         } else if (strcmp(name, "value") == 0) {
+            has_value = true;
             if (cyd_json_peek(json) == '"') {
                 if (!read_string(json, row->value, sizeof(row->value), err, err_cap, "value")) {
                     return false;
@@ -205,6 +399,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                 return false;
             }
         } else if (strcmp(name, "unit") == 0) {
+            has_unit = true;
             if (!read_string(json, row->unit, sizeof(row->unit), err, err_cap, "unit")) return false;
         } else if (strcmp(name, "tone") == 0) {
             char tone[12];
@@ -219,23 +414,61 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         } else if (strcmp(name, "attr") == 0) {
             if (!read_string(json, row->attr, sizeof(row->attr), err, err_cap, "attr")) return false;
         } else if (strcmp(name, "on") == 0) {
+            has_on = true;
             if (!cyd_json_bool(json, &row->on)) {
                 set_error(err, err_cap, "on must be true or false");
                 return false;
             }
         } else if (strcmp(name, "min") == 0) {
+            has_min = true;
             if (!read_milli(json, &row->min_m, err, err_cap, "min")) return false;
         } else if (strcmp(name, "max") == 0) {
+            has_max = true;
             if (!read_milli(json, &row->max_m, err, err_cap, "max")) return false;
         } else if (strcmp(name, "step") == 0) {
+            has_step = true;
             if (!read_milli(json, &row->step_m, err, err_cap, "step")) return false;
         } else if (strcmp(name, "service") == 0) {
+            has_service = true;
             if (!read_string(json, row->service, sizeof(row->service), err, err_cap,
                              "service")) return false;
         } else if (strcmp(name, "field") == 0) {
+            has_field = true;
             if (!read_string(json, row->field, sizeof(row->field), err, err_cap, "field")) return false;
         } else if (strcmp(name, "action") == 0) {
+            has_action = true;
             if (!parse_action(json, &row->action, err, err_cap)) return false;
+        } else if (strcmp(name, "items") == 0) {
+            has_items = true;
+            if (!parse_items(json, item_buf, item_flags, &item_count, err, err_cap)) return false;
+        } else if (strcmp(name, "current_value") == 0) {
+            has_current_value = true;
+            if (!read_milli(json, &row->climate.current_value_m, err, err_cap, "current_value")) {
+                return false;
+            }
+        } else if (strcmp(name, "current_unit") == 0) {
+            has_current_unit = true;
+            if (!read_string(json, row->climate.current_unit, sizeof(row->climate.current_unit),
+                             err, err_cap, "current_unit")) {
+                return false;
+            }
+        } else if (strcmp(name, "target_value") == 0) {
+            has_target_value = true;
+            if (!read_milli(json, &row->climate.target_value_m, err, err_cap, "target_value")) {
+                return false;
+            }
+        } else if (strcmp(name, "sender") == 0) {
+            has_sender = true;
+            if (!read_string(json, row->message.sender, sizeof(row->message.sender), err, err_cap,
+                             "sender")) {
+                return false;
+            }
+        } else if (strcmp(name, "text") == 0) {
+            has_text = true;
+            if (!read_string(json, row->message.text, sizeof(row->message.text), err, err_cap,
+                             "text")) {
+                return false;
+            }
         } else {
             set_error(err, err_cap, "unknown field \"%s\"", name);
             return false;
@@ -251,7 +484,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         set_error(err, err_cap, "row \"%s\" is missing type", row->id);
         return false;
     }
-    if (row->type != CYD_ROW_DIVIDER && row->label[0] == '\0') {
+    if (row->type != CYD_ROW_DIVIDER && row->type != CYD_ROW_MESSAGE && row->label[0] == '\0') {
         set_error(err, err_cap, "row \"%s\" is missing label", row->id);
         return false;
     }
@@ -268,6 +501,124 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         set_error(err, err_cap, "id \"%s\" must be lowercase [a-z0-9-]", row->id);
         return false;
     }
+    if (row->entity[0] != '\0' && !is_entity_chars(row->entity)) {
+        set_error(err, err_cap, "entity \"%s\" must be [a-z0-9_.]+", row->entity);
+        return false;
+    }
+    if (row->attr[0] != '\0' && !is_attr_chars(row->attr)) {
+        set_error(err, err_cap, "attr \"%s\" must be [a-z0-9_]+", row->attr);
+        return false;
+    }
+
+    // New fields are type-specific: reject a field that belongs to a different row shape rather
+    // than silently ignoring it (same strictness as the unknown-field rule above).
+    const bool has_climate_fields =
+        has_current_value || has_current_unit || has_target_value;
+    const bool has_message_fields = has_sender || has_text;
+    switch (row->type) {
+        case CYD_ROW_CLIMATE:
+            if (has_action || has_on || has_service || has_field || has_value || has_items ||
+                has_message_fields) {
+                set_error(err, err_cap,
+                          "climate row \"%s\" accepts label, entity, current_value, current_unit, "
+                          "target_value, unit, min, max and step only",
+                          row->id);
+                return false;
+            }
+            if (row->entity[0] == '\0' || !entity_in_domain(row->entity, "climate")) {
+                set_error(err, err_cap, "climate row \"%s\" needs a climate.* entity", row->id);
+                return false;
+            }
+            if (!has_min) row->min_m = 5000;
+            if (!has_max) row->max_m = 30000;
+            if (!has_step) row->step_m = 500;
+            if (row->step_m <= 0 || row->max_m <= row->min_m) {
+                set_error(err, err_cap, "climate row \"%s\" has an invalid range", row->id);
+                return false;
+            }
+            break;
+        case CYD_ROW_MULTI_STATUS:
+        case CYD_ROW_SCENE_BAR:
+            if (has_action || has_on || has_service || has_field || has_value || has_unit ||
+                has_min || has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
+                has_climate_fields || has_message_fields) {
+                set_error(err, err_cap,
+                          "%s row \"%s\" accepts id, label and items only",
+                          row->type == CYD_ROW_MULTI_STATUS ? "multi_status" : "scene_bar",
+                          row->id);
+                return false;
+            }
+            if (!has_items) {
+                set_error(err, err_cap, "row \"%s\" needs items", row->id);
+                return false;
+            }
+            if (row->type == CYD_ROW_MULTI_STATUS) {
+                if (item_count > CYD_MULTI_ITEMS_MAX) {
+                    set_error(err, err_cap, "multi_status row \"%s\" accepts at most %d items",
+                              row->id, CYD_MULTI_ITEMS_MAX);
+                    return false;
+                }
+                for (int i = 0; i < item_count; i++) {
+                    if ((item_flags[i] & ITEM_HAS_ATTR) && item_buf[i].entity[0] == '\0') {
+                        set_error(err, err_cap, "item attr requires an entity");
+                        return false;
+                    }
+                    row->multi_items[i] = item_buf[i];
+                }
+                row->item_count = (uint8_t)item_count;
+            } else {
+                for (int i = 0; i < item_count; i++) {
+                    if (item_flags[i] &
+                        (ITEM_HAS_VALUE | ITEM_HAS_UNIT | ITEM_HAS_ATTR | ITEM_HAS_TONE)) {
+                        set_error(err, err_cap,
+                                  "scene_bar item accepts label and entity only");
+                        return false;
+                    }
+                    if (strlen(item_buf[i].label) > 10) {
+                        set_error(err, err_cap, "scene_bar label \"%s\" is too long (max 10)",
+                                  item_buf[i].label);
+                        return false;
+                    }
+                    if (item_buf[i].entity[0] == '\0' ||
+                        !entity_in_domain(item_buf[i].entity, "scene")) {
+                        set_error(err, err_cap, "scene_bar item needs a scene.* entity");
+                        return false;
+                    }
+                    copy_str(row->scene_items[i].label, sizeof(row->scene_items[i].label),
+                             item_buf[i].label);
+                    copy_str(row->scene_items[i].entity, sizeof(row->scene_items[i].entity),
+                             item_buf[i].entity);
+                }
+                row->item_count = (uint8_t)item_count;
+            }
+            break;
+        case CYD_ROW_MESSAGE:
+            if (has_action || has_on || has_service || has_field || has_unit || has_min ||
+                has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
+                has_climate_fields || has_items) {
+                set_error(err, err_cap, "message row \"%s\" accepts sender and text only", row->id);
+                return false;
+            }
+            if (!has_text && has_value) {
+                copy_str(row->message.text, sizeof(row->message.text), row->value);
+                has_text = true;
+            }
+            // `value` is an input alias, not stored twice: the canonical document carries `text`.
+            row->value[0] = '\0';
+            row->value_m = 0;
+            if (row->message.sender[0] == '\0' || !has_text || row->message.text[0] == '\0') {
+                set_error(err, err_cap, "message row \"%s\" needs sender and text", row->id);
+                return false;
+            }
+            break;
+        default:
+            if (has_items || has_climate_fields || has_message_fields) {
+                set_error(err, err_cap, "field is not valid for row \"%s\"", row->id);
+                return false;
+            }
+            break;
+    }
+
     if (row->type == CYD_ROW_ACTION && row->action.kind == CYD_ACTION_NONE) {
         set_error(err, err_cap, "action row \"%s\" needs an action", row->id);
         return false;
@@ -458,6 +809,10 @@ static const char *type_name(cyd_row_type_t type) {
         case CYD_ROW_TOGGLE: return "toggle";
         case CYD_ROW_STEPPER: return "stepper";
         case CYD_ROW_DIVIDER: return "divider";
+        case CYD_ROW_CLIMATE: return "climate";
+        case CYD_ROW_MULTI_STATUS: return "multi_status";
+        case CYD_ROW_SCENE_BAR: return "scene_bar";
+        case CYD_ROW_MESSAGE: return "message";
         case CYD_ROW_STATUS:
         default: return "status";
     }
@@ -487,6 +842,43 @@ static void write_action(writer_t *w, const cyd_action_t *action) {
         w_raw(w, ",\"data\":"); w_string(w, action->data);
     }
     w_raw(w, "}");
+}
+
+static void write_multi_items(writer_t *w, const cyd_row_t *row) {
+    w_raw(w, ",\"items\":[");
+    for (int i = 0; i < row->item_count; i++) {
+        const cyd_multi_item_t *item = &row->multi_items[i];
+        if (i > 0) w_raw(w, ",");
+        w_raw(w, "{\"label\":"); w_string(w, item->label);
+        if (item->value[0] != '\0') {
+            w_raw(w, ",\"value\":"); w_string(w, item->value);
+        }
+        if (item->unit[0] != '\0') {
+            w_raw(w, ",\"unit\":"); w_string(w, item->unit);
+        }
+        if (item->entity[0] != '\0') {
+            w_raw(w, ",\"entity\":"); w_string(w, item->entity);
+        }
+        if (item->attr[0] != '\0') {
+            w_raw(w, ",\"attr\":"); w_string(w, item->attr);
+        }
+        if (item->tone != CYD_TONE_DEFAULT) {
+            w_raw(w, ",\"tone\":"); w_string(w, cyd_tone_name(item->tone));
+        }
+        w_raw(w, "}");
+    }
+    w_raw(w, "]");
+}
+
+static void write_scene_items(writer_t *w, const cyd_row_t *row) {
+    w_raw(w, ",\"items\":[");
+    for (int i = 0; i < row->item_count; i++) {
+        if (i > 0) w_raw(w, ",");
+        w_raw(w, "{\"label\":"); w_string(w, row->scene_items[i].label);
+        w_raw(w, ",\"entity\":"); w_string(w, row->scene_items[i].entity);
+        w_raw(w, "}");
+    }
+    w_raw(w, "]");
 }
 
 bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
@@ -534,6 +926,28 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
                 break;
             case CYD_ROW_ACTION:
                 w_raw(&w, ",\"action\":"); write_action(&w, &row->action);
+                break;
+            case CYD_ROW_CLIMATE:
+                w_raw(&w, ",\"entity\":"); w_string(&w, row->entity);
+                w_raw(&w, ",\"current_value\":"); w_milli(&w, row->climate.current_value_m);
+                if (row->climate.current_unit[0] != '\0') {
+                    w_raw(&w, ",\"current_unit\":"); w_string(&w, row->climate.current_unit);
+                }
+                w_raw(&w, ",\"target_value\":"); w_milli(&w, row->climate.target_value_m);
+                if (row->unit[0] != '\0') { w_raw(&w, ",\"unit\":"); w_string(&w, row->unit); }
+                w_raw(&w, ",\"min\":"); w_milli(&w, row->min_m);
+                w_raw(&w, ",\"max\":"); w_milli(&w, row->max_m);
+                w_raw(&w, ",\"step\":"); w_milli(&w, row->step_m);
+                break;
+            case CYD_ROW_MULTI_STATUS:
+                write_multi_items(&w, row);
+                break;
+            case CYD_ROW_SCENE_BAR:
+                write_scene_items(&w, row);
+                break;
+            case CYD_ROW_MESSAGE:
+                w_raw(&w, ",\"sender\":"); w_string(&w, row->message.sender);
+                w_raw(&w, ",\"text\":"); w_string(&w, row->message.text);
                 break;
             case CYD_ROW_DIVIDER:
             default:

@@ -152,7 +152,9 @@ or `contrast` (black, larger type). It is applied by `screen_set` and persisted 
 coordinates (I2).
 
 Returns `{"rev":N}` where `N` is the new monotonic revision. Replaces the whole screen and rebuilds
-the rows. The device owns `rev` (see the resolved contract questions).
+the rows. The device owns `rev` (see the resolved contract questions). **Posting the same document
+again is a no-op:** if the parsed screen (ignoring `rev`) equals the current one, `rev` is not bumped
+and the current `rev` is returned, so a poller or an idempotent agent cannot force needless rebuilds.
 
 #### `row_update`
 
@@ -303,8 +305,9 @@ in that domain; with neither, every bound entity. It never fetches the full `/ap
 ```
 
 `attrs` is a **fixed subset** that fits the device buffer: `friendly_name`, `unit_of_measurement`,
-`current_temperature`, `brightness`, `temperature`. Other HA attributes are not returned. When HA is
-unconfigured the tool returns `503` / `isError` with `"home assistant is not configured"`.
+`current_temperature`, `brightness`, `temperature`, `min_temp`, `max_temp`, `target_temp_step`.
+Other HA attributes are not returned. When HA is unconfigured the tool returns `503` / `isError`
+with `"home assistant is not configured"`.
 
 #### `ha_call`
 
@@ -363,14 +366,17 @@ called when the human asked for it.
 No arguments.
 
 ```json
-{"fw":"0.1.0","ip":"192.168.101.220","heap":79120,"freeBlock":57344,
- "wifi":true,"ha":false,"rev":7,"pendingPrompt":null}
+{"fw":"0.1.0","ip":"192.168.101.220","ssid":"home","uptimeSec":3600,"heap":79120,
+ "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.101.252:8123",
+ "rev":7,"pendingPrompt":null}
 ```
 
-`heap` is free heap and `freeBlock` the largest free block, both in bytes. `wifi` and `ha` are JSON
-**booleans** (`ha` is `false` when unconfigured *or* currently unreachable; `ha_states`' `503`
-distinguishes "not configured"). `pendingPrompt` is `null` or `{"id":<integer>}` (the full question is
-not included).
+`heap` is free heap and `freeBlock` the largest free block, both in bytes. `ssid` is the configured
+WiFi network name (never the password). `uptimeSec` is whole seconds since boot. `haUrl` is the
+configured Home Assistant base URL; the HA token is **never** included. `wifi` and `ha` are JSON
+**booleans** (`ha` is `false` when unconfigured *or* the most recent HA HTTP call failed; `ha_states`'
+`503` distinguishes "not configured"). `pendingPrompt` is `null` or `{"id":<integer>}` (the full
+question is not included).
 
 #### `set_brightness`
 
@@ -478,6 +484,23 @@ to `screen_set` unchanged; `rev` is ignored on write (device-owned). The title b
 compile-time option (`CYD_UI_TITLE_BAR`, off by default), so the rows get the height and the bottom
 status strip is the only chrome.
 
+The dashboard row types are ordinary rows in the same document:
+
+```json
+{
+  "title": "Office",
+  "rows": [
+    {"id":"living","type":"climate","label":"Living","entity":"climate.living"},
+    {"id":"today","type":"multi_status","label":"Today","items":[
+      {"label":"Battery","entity":"sensor.phone_battery","unit":"%"},
+      {"label":"Coffee","value":"2 cups"}]},
+    {"id":"scenes","type":"scene_bar","label":"Scenes","items":[
+      {"label":"Work","entity":"scene.office_work"}]},
+    {"id":"note","type":"message","sender":"Claude","text":"Build finished"}
+  ]
+}
+```
+
 ### Rows
 
 | `type` | Fields | Tap behaviour |
@@ -487,11 +510,22 @@ status strip is the only chrome.
 | `toggle` | `id`, `label`, `on`, `entity`, `service?` | Calls the service (default `homeassistant.toggle`) and emits an event |
 | `stepper` | `id`, `label`, `value`, `min`, `max`, `step`, `unit?`, `entity`, `service`, `field` | `−`/`+` clamp to `min`/`max`, call the service, emit an event |
 | `divider` | no id, no fields | None; a visual separator |
+| `climate` | `id`, `label`, `entity` (`climate.*`), `current_value?`, `current_unit?`, `target_value?`, `unit?`, `min?`, `max?`, `step?` | None (a value display). The poller fills `current_value`/`current_unit` from `current_temperature` + `unit_of_measurement`, `target_value`/`unit` from `temperature`, and `min`/`max`/`step` from `min_temp`/`max_temp`/`target_temp_step`. Defaults until the first poll: 5–30, step 0.5. |
+| `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. |
+| `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity. Item labels are ≤ 10 chars; no runtime state. |
+| `message` | `id`, `sender`, `text` (`value` is a text alias) | None; a 2-line message card. `sender` ≤ 16 and `text` ≤ 120 chars. |
+
+`climate`, `multi_status`, `scene_bar` and `message` are the dashboard row types. Existing rows are
+unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime values are JSON
+numbers; the firmware stores them as thousandths internally (the same representation as `stepper`).
 
 `tone` is `ok` (green), `warn` (amber), `err` (red) or `muted` (grey). Unknown `tone` is a `400`.
+`multi_status` items accept `tone` too.
 
-`attr` is accepted by the parser (≤ 24 chars) but **not used by the v1 poller**, which displays the
-entity `state` string only. Treat it as reserved.
+`attr` is a named HA attribute. A `multi_status` item with both `entity` and `attr` follows that
+attribute; with `entity` only it follows the entity state. `status.attr` is accepted (≤ 24 chars) but
+**not used by the poller**, which displays the entity `state` string only. Entity ids must match
+`[a-z0-9_.]+` and attribute names `[a-z0-9_]+` (HA's own charset); a value outside them is rejected.
 
 ### Action kinds
 
@@ -514,18 +548,22 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `title` | ≤ 32 chars | parser |
 | `theme` | `slate` \| `paper` \| `contrast` (default `slate`) | parser |
 | `label` | ≤ 24 chars | parser |
+| `multi_status` item label | ≤ 16 chars | parser |
+| `scene_bar` item label | ≤ 10 chars | parser |
+| `message` `sender` / `text` | ≤ 16 / ≤ 120 chars | parser |
+| `multi_status` / `scene_bar` items | 1–3 / 1–4 | parser |
 | `value` | ≤ 24 chars | parser |
 | `unit` | ≤ 9 chars | parser |
-| `entity` | ≤ 63 chars | parser |
+| `entity` | ≤ 63 chars, `[a-z0-9_.]+` | parser |
 | `service` | ≤ 32 chars | parser |
-| `field` / `attr` / event name | ≤ 24 chars | parser |
+| `field` / `attr` / event name | ≤ 24 chars; `attr` `[a-z0-9_]+` | parser |
 | Action `data` | ≤ 40 chars | parser |
 | Row `id` | `[a-z0-9][a-z0-9-]{0,31}`, unique | parser |
 | Internal `domain` (action) | ≤ 19 chars | parser |
 | Request body | ≤ 4096 bytes | HTTP layer |
 | Screen document | ≤ 3072 bytes | parser |
 | Response buffer | 16 KB (`RESP_MAX`) | transport |
-| Bound HA entities | ≤ 8 | poller |
+| Bound HA entities polled | ≤ 8 (status/toggle/climate rows + entity-bound `multi_status` items) | poller |
 | Event ring | 16 entries | events |
 | Event `data` | ≤ 40 chars | ring entry |
 | Prompt lifetime | 5 minutes; 10 s grace with no waiter | events |
@@ -697,8 +735,8 @@ listing an open question.
 4. **`alert.tone`.** A tone name parsed by the same `ok`/`warn`/`err`/`muted` parser, default
    `"warn"`. There is no separate `info`/`urgent` enum; only `ask` has an `urgent` boolean.
 5. **Modal/alert limits.** The limits table above is the implementation, not a proposal.
-6. **`status.attr`.** Accepted (≤ 24) but ignored by the poller in v1. `ha_states` attributes are a
-   separate, fixed subset.
+6. **`status.attr`.** Accepted (≤ 24) but ignored by the poller; a `multi_status` item's `attr` **is**
+   polled. `ha_states` attributes are a separate, fixed eight-key subset.
 7. **`row_update` scope.** Confirmed: it patches `value`/`on`/`tone`/`label` only; type, entity,
    range and action changes require `screen_set`.
 8. **Event kinds.** `tap`, `step`, `toggle`, `answer`, `cancelled`, `replaced`, `user_call`.
@@ -718,7 +756,7 @@ the target as already true.
 | Area | Target | v1 reality |
 |---|---|---|
 | Request/response buffers | one static buffer | bounded, checked per-request allocation (4 KB body, 16 KB response), accepted by [D13](decisions/D13-bounded-transient-allocations.md) |
-| HA attributes | full `attrs` object | fixed subset of five keys so the 2 KB HA buffer holds it; `status.attr` reserved |
+| HA attributes | full `attrs` object | fixed subset of eight keys so the 2 KB HA buffer holds it; `status.attr` reserved, `multi_status` item `attr` polled |
 | HA scene list | derived from bound screen rows | all scenes via one fixed, caller-input-free `/api/template` on demand (4 KB capture, ≤48), amending I11 by [D15](decisions/D15-ha-scenes-fixed-template.md) |
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
 | Event history | durable | RAM-only ring, lost on reboot |

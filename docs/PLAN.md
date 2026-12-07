@@ -13,7 +13,8 @@ at `http://192.168.101.252:8123`). The v2 integration merged five worker branche
 (the two-slot store, HA validation/attrs/config, the optional hidden title bar, the HTTP fixes, and
 the simulator). The v3 integration merged three more: `ha_scenes` lists all HA scenes via one fixed
 template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 theme presets and
-polished UI. The earlier integration added the HA-config surface, self-describing `tools/list`, the
+polished UI. An M11 data layer adds the `climate`, `multi_status`, `scene_bar` and `message` rows, an
+idempotent `screen_set` and the richer HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
 `help` tool, public discovery and the async `events/wait` handler. **18 tools** are advertised. The
 remaining deviations are the RAM-only event ring and the em-dash placeholder; everything else is
 delivered or recorded as an accepted/deferred deviation.
@@ -181,6 +182,23 @@ persisted with the screen; see [`MCP-API.md`](MCP-API.md#screen-document).
 **Known gaps:** the offline/unknown placeholder renders an ASCII `-` rather than an em dash `—`
 because the baked fonts lack that glyph (adding it costs flash); the heap must stay within budget, so
 shadows are kept small and only the modal/paper cards use one.
+
+## M11 — Dashboard screen data layer
+
+**Data layer delivered; UI rendering is the follow-on worker.** Four typed rows join the five existing
+ones: `climate` (current/target/range/unit, filled by the poller), `multi_status` (up to 3 label/value
+cells, entity/attr-bound cells polled), `scene_bar` (up to 4 scene buttons) and `message` (sender +
+two-line text). The parser and writer enforce the new limits and round-trip them through
+`screen_get`. `screen_set` is now a no-op (no `rev` bump) when the parsed document matches the
+current screen. The poller fills climate rows and entity-bound `multi_status` items inside the same
+≤ 8-entity budget, without churning `rev` on unchanged values; `cyd_ha_connected()` now reflects the
+most recent HA HTTP call (states, call, scenes or poll). `device_status` adds `ssid`, `uptimeSec` and
+`haUrl` (never the token). This is a **data-layer** milestone: `ui/ui.c` ignores the new row types
+until the renderer worker lands, so the existing simulator fixtures are unchanged.
+
+**Done when:** the UI renders the four new rows with the documented fields and the device acceptance
+matrix is re-run. The data-layer half is host-tested and builds; it has not been flashed in this
+round (local only).
 
 ## Acceptance matrix (run at M6 / re-run on hardware)
 

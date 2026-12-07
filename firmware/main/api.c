@@ -21,8 +21,6 @@
 #include "status/status.h"
 #include "ui.h"
 
-static const char *TAG = "api";
-
 #define API_OUT_MAX 4096
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
@@ -31,6 +29,24 @@ static void set_err(char *err, size_t cap, const char *fmt, ...) {
     va_start(args, fmt);
     vsnprintf(err, cap, fmt, args);
     va_end(args);
+}
+
+// Minimal JSON string escaping for values the device did not choose the shape of (a WiFi SSID).
+static void json_escape_text(char *dst, size_t cap, const char *src) {
+    size_t used = 0;
+    if (cap == 0) return;
+    for (const char *p = src != NULL ? src : ""; *p != '\0' && used + 2 < cap; p++) {
+        const unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\') {
+            dst[used++] = '\\';
+            dst[used++] = (char)c;
+        } else if (c < 0x20) {
+            dst[used++] = ' ';
+        } else {
+            dst[used++] = (char)c;
+        }
+    }
+    dst[used] = '\0';
 }
 
 static void persist_screen(void) {
@@ -59,12 +75,16 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
         set_err(err, err_cap, "screen is required");
         return CYD_API_BAD_REQUEST;
     }
+    const uint32_t before = cyd_model_rev();
     if (cyd_model_set_json(screen, screen_len, err, err_cap) != ESP_OK) {
         return CYD_API_BAD_REQUEST;
     }
-    persist_screen();
+    // A document equal to the current one is a no-op: do not rewrite SPIFFS or rebuild the UI.
+    if (cyd_model_rev() != before) {
+        persist_screen();
+        cyd_ui_sync(false);
+    }
     cyd_app_mark_agent_screen();
-    cyd_ui_sync(false);
     snprintf(out, cap, "{\"rev\":%lu}", (unsigned long)cyd_model_rev());
     return CYD_API_OK;
 }
@@ -499,12 +519,18 @@ static const char HELP_SCREEN[] =
     "posted back.";
 
 static const char HELP_ROWS[] =
-    "Rows: at most 8. title<=32, label<=24, value<=24, unit<=9, entity<=63; id is a lowercase slug "
+    "Rows: at most 8. title<=32, label<=24, item label<=16, scene label<=10, sender<=16, "
+    "text<=120, value<=24, unit<=9, entity<=63; id is a lowercase slug "
     "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. theme is slate|paper|contrast. Types: "
     "status "
     "{id,label,value,unit?,tone?,entity?,attr?}; action {id,label,action}; toggle "
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
-    "divider {}. Tones: ok|warn|err|muted. Screen document<=3072 bytes, request body<=4096.";
+    "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
+    "unit?,min?,max?,step?} (the poller fills current/target/range); multi_status {id,label,"
+    "items[1-3] of {label,value?,entity?,attr?,unit?,tone?}} (entity/attr values are polled); "
+    "scene_bar {id,label,items[1-4] of {label<=10,entity (scene.*)}}; message "
+    "{id,sender,text} (value is a text alias). Tones: ok|warn|err|muted. Screen document<=3072 "
+    "bytes, request body<=4096.";
 
 static const char HELP_ACTIONS[] =
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
@@ -536,11 +562,14 @@ static const char HELP_ALL[] =
     "screen_set {screen:{title?,theme?,rows:[...]}}. theme is slate (default), paper or contrast. "
     "row_update patches one row in place: "
     "row_update {id,value|on|tone|label}. The device owns rev.\\n"
-    "Rows: at most 8. title<=32, label<=24, value<=24, unit<=9, entity<=63; id is a lowercase slug "
+    "Rows: at most 8. title<=32, label<=24, item label<=16, scene label<=10, sender<=16, "
+    "text<=120, value<=24, unit<=9, entity<=63; id is a lowercase slug "
     "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. Types: status "
     "{id,label,value,unit?,tone?,entity?,attr?}; action {id,label,action}; toggle "
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
-    "divider {}. Tones: ok|warn|err|muted.\\n"
+    "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
+    "unit?,min?,max?,step?}; multi_status {id,label,items[1-3]}; scene_bar {id,label,"
+    "items[1-4] of scene.*}; message {id,sender,text}. Tones: ok|warn|err|muted.\\n"
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
     "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
     "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
@@ -589,17 +618,23 @@ static cyd_api_result_t help_call(const char *args, size_t len, char *out, size_
 
 static cyd_api_result_t device_call(char *out, size_t cap, char *err, size_t err_cap) {
     const char *ip = cyd_wifi_ip_string();
+    char ssid[96];
+    json_escape_text(ssid, sizeof(ssid), cyd_wifi_ssid());
+    const cyd_ha_config_t ha_config = cyd_ha_config_get();
+    const uint32_t uptime_sec = (uint32_t)(esp_timer_get_time() / 1000000LL);
     cyd_prompt_t prompt;
     const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
     char pending_text[24] = "null";
     if (pending) snprintf(pending_text, sizeof(pending_text), "{\"id\":%lu}", (unsigned long)prompt.id);
     const int written = snprintf(
         out, cap,
-        "{\"fw\":\"%s\",\"ip\":\"%s\",\"heap\":%u,\"freeBlock\":%u,\"wifi\":%s,\"ha\":%s,"
+        "{\"fw\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"uptimeSec\":%lu,\"heap\":%u,"
+        "\"freeBlock\":%u,\"wifi\":%s,\"ha\":%s,\"haUrl\":\"%s\","
         "\"rev\":%lu,\"pendingPrompt\":%s}",
-        CYD_FW_VERSION, ip != NULL ? ip : "", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+        CYD_FW_VERSION, ip != NULL ? ip : "", ssid, (unsigned long)uptime_sec,
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-        ip != NULL ? "true" : "false", cyd_ha_connected() ? "true" : "false",
+        ip != NULL ? "true" : "false", cyd_ha_connected() ? "true" : "false", ha_config.url,
         (unsigned long)cyd_model_rev(), pending_text);
     if (written <= 0 || (size_t)written >= cap) {
         set_err(err, err_cap, "response buffer too small");

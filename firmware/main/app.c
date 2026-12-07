@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "board.h"
@@ -16,6 +17,12 @@
 static const char *TAG = "app";
 
 static bool s_showing_welcome;
+
+// cyd_screen_t is ~5.8 KB; neither the 6 KB main task nor the 10 KB LVGL task should hold one on the
+// stack (F15). The compiled welcome/ready builders allocate a transient copy instead.
+static cyd_screen_t *alloc_screen(void) {
+    return malloc(sizeof(cyd_screen_t));
+}
 
 static void copy_str(char *dst, size_t cap, const char *src) {
     if (cap == 0) return;
@@ -56,15 +63,19 @@ static void add_event_action(cyd_screen_t *screen, const char *id, const char *l
 }
 
 void cyd_app_show_welcome(bool already_locked) {
-    cyd_screen_t screen;
-    memset(&screen, 0, sizeof(screen));
-    screen.theme = cyd_model_theme(); // compiled screens keep the human's chosen preset
-    copy_str(screen.title, sizeof(screen.title), "cyd4agents");
-    add_status(&screen, "welcome", "Welcome", "Ready to serve", NULL, CYD_TONE_OK);
-    add_status(&screen, "hint", "Tap OK to continue", "", NULL, CYD_TONE_MUTED);
-    add_divider(&screen);
-    add_event_action(&screen, "ok", "OK", "welcome_ok");
-    cyd_model_set(&screen);
+    cyd_screen_t *screen = alloc_screen();
+    if (screen == NULL) {
+        return;
+    }
+    memset(screen, 0, sizeof(*screen));
+    screen->theme = cyd_model_theme(); // compiled screens keep the human's chosen preset
+    copy_str(screen->title, sizeof(screen->title), "cyd4agents");
+    add_status(screen, "welcome", "Welcome", "Ready to serve", NULL, CYD_TONE_OK);
+    add_status(screen, "hint", "Tap OK to continue", "", NULL, CYD_TONE_MUTED);
+    add_divider(screen);
+    add_event_action(screen, "ok", "OK", "welcome_ok");
+    cyd_model_set(screen);
+    free(screen);
     s_showing_welcome = true;
     cyd_ui_sync(already_locked);
 }
@@ -74,22 +85,26 @@ static void format_heap(char *out, size_t cap) {
 }
 
 void cyd_app_show_ready(bool already_locked) {
-    cyd_screen_t screen;
-    memset(&screen, 0, sizeof(screen));
-    screen.theme = cyd_model_theme(); // compiled screens keep the human's chosen preset
-    copy_str(screen.title, sizeof(screen.title), "cyd4agents");
+    cyd_screen_t *screen = alloc_screen();
+    if (screen == NULL) {
+        return;
+    }
+    memset(screen, 0, sizeof(*screen));
+    screen->theme = cyd_model_theme(); // compiled screens keep the human's chosen preset
+    copy_str(screen->title, sizeof(screen->title), "cyd4agents");
 
     const char *ip = cyd_wifi_ip_string();
-    add_status(&screen, "wifi", "Network", ip != NULL ? ip : "offline", NULL,
+    add_status(screen, "wifi", "Network", ip != NULL ? ip : "offline", NULL,
                ip != NULL ? CYD_TONE_OK : CYD_TONE_ERR);
-    add_status(&screen, "api", "Agent API", "MCP on port 80", NULL, CYD_TONE_OK);
+    add_status(screen, "api", "Agent API", "MCP on port 80", NULL, CYD_TONE_OK);
     char heap[16];
     format_heap(heap, sizeof(heap));
-    add_status(&screen, "heap", "Memory", heap, NULL, CYD_TONE_MUTED);
-    add_divider(&screen);
-    add_status(&screen, "hint", "Ready for agents", "", NULL, CYD_TONE_MUTED);
-    add_event_action(&screen, "welcome", "Show welcome", "show_welcome");
-    cyd_model_set(&screen);
+    add_status(screen, "heap", "Memory", heap, NULL, CYD_TONE_MUTED);
+    add_divider(screen);
+    add_status(screen, "hint", "Ready for agents", "", NULL, CYD_TONE_MUTED);
+    add_event_action(screen, "welcome", "Show welcome", "show_welcome");
+    cyd_model_set(screen);
+    free(screen);
     s_showing_welcome = false;
     cyd_ui_sync(already_locked);
     ESP_LOGI(TAG, "ready screen: ip=%s", ip != NULL ? ip : "offline");
@@ -202,14 +217,18 @@ static void deferred_click_cb(void *arg) {
             }
         }
     }
-    cyd_screen_t screen;
-    cyd_model_snapshot(&screen);
-    for (int i = 0; i < screen.row_count; i++) {
-        if (strcmp(screen.rows[i].id, s_deferred_id) == 0) {
-            cyd_app_action(&screen.rows[i], CYD_PART_WHOLE, true);
-            return;
+    cyd_screen_t *screen = malloc(sizeof(*screen));
+    if (screen == NULL) {
+        return;
+    }
+    cyd_model_snapshot(screen);
+    for (int i = 0; i < screen->row_count; i++) {
+        if (strcmp(screen->rows[i].id, s_deferred_id) == 0) {
+            cyd_app_action(&screen->rows[i], CYD_PART_WHOLE, true);
+            break;
         }
     }
+    free(screen);
 }
 
 bool cyd_app_click_deferred(const char *row_id) {

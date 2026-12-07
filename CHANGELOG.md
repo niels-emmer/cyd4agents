@@ -7,6 +7,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Dashboard row types.** `climate` (current/target temperature, unit and min/max/step, filled by the
+  HA poller), `multi_status` (up to three label/value cells, with entity/attr-bound values polled),
+  `scene_bar` (up to four scene buttons) and `message` (sender + two-line text). The parser, validator
+  and writer round-trip all four through `screen_get`; the existing rows are unchanged.
+- **Richer Home Assistant polling.** The poller now fills `climate` rows and entity/attr-bound
+  `multi_status` items within the same ≤ 8-entity budget, without bumping `rev` on unchanged values.
+  `cyd_ha_connected()` reflects the most recent HA HTTP call (states, service call, scenes or poll).
+- **`device_status` fields.** `ssid`, `uptimeSec` and `haUrl` (the HA token is still never returned).
+
+### Changed
+
+- **`screen_set` is idempotent.** Posting a document equal to the current screen (ignoring `rev`) no
+  longer bumps `rev` or rebuilds the UI.
+- **HA attribute subset.** `ha_states` now also returns `min_temp`, `max_temp` and `target_temp_step`.
+
 ## [0.1.0]
 
 First release: the v1 device, implemented and hardware-accepted.

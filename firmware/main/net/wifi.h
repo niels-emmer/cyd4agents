@@ -54,6 +54,9 @@ uint32_t cyd_wifi_backoff_ms(void);
 // device without catching the boot log.
 const char *cyd_wifi_ip_string(void);
 
+// The configured SSID (never the password). Empty string before credentials are loaded.
+const char *cyd_wifi_ssid(void);
+
 // Handles a provisioning line from the serial console: "CYDWIFI <ssid> <password>".
 // Returns true when the line was consumed.
 bool cyd_wifi_handle_line(const char *line);

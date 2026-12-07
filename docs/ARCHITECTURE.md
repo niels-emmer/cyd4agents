@@ -67,7 +67,7 @@ the last screen before the network even starts.
 | `main/display/` | HSPI bus, ILI9341 init with the CYD/Adafruit power/VCOM/gamma table, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB, **10 KB LVGL task stack**. |
 | `main/touch/` | XPT2046 on the separate VSPI bus, compile-time raw ranges (per-board; never copy another board's), debounce, panel-relative coordinates, no X mirror. |
 | `main/ui/` | `ui.c` screen lifecycle and the five row renderers, `ask` modal, alert banner, status strip, an opt-in title bar (off by default), and status-line updates; `theme.h` the three preset token sets (slate default, paper, contrast) with per-preset colours, spacing, fonts and touch targets; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
-| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching, plus the `theme` enum and name/parse helpers; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
+| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching (status, action, toggle, stepper, divider, plus the dashboard rows climate, multi_status, scene_bar and message), the poller setters, semantic screen equality for the `screen_set` no-op, and the `theme` enum; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
 | `main/net/` | `wifi.c` NVS credentials, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 18 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines and the device token. |
 | `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). |
@@ -117,12 +117,17 @@ The prompt also has a 5-minute lifetime after which it auto-cancels and the pane
 
 1. `ha.c` starts after WiFi is up and staggers its first poll; it never blocks the LVGL task.
 2. Every 5 s it calls `GET /api/states/<entity>` for each bound row — never the full `/api/states`
-   dump, which is too large for the 2 KB response buffer (I11). At most 8 bound entities.
+   dump, which is too large for the 2 KB response buffer (I11). At most 8 bound entities, counting
+   status/toggle rows, climate rows and each entity-bound `multi_status` item.
 3. The state string is copied into the row via `cyd_model_set_row_value()` (status rows) or
-   `cyd_model_set_row_on()` (toggle rows); LVGL redraws only that row. `ha_states` can also return a
-   fixed attribute subset (`friendly_name`, `unit_of_measurement`, `current_temperature`,
-   `brightness`, `temperature`) and can read any named entity directly; the poller itself uses the
-   `state` string.
+   `cyd_model_set_row_on()` (toggle rows); a climate row is filled by `cyd_model_set_row_climate()`
+   (current/target temperature, unit and the min/max/step range), and a `multi_status` item by
+   `cyd_model_set_row_item_value()` (its named attribute, else the entity state). Each setter bumps
+   `rev` only when a value actually changed, so LVGL redraws only that row. `ha_states` can also
+   return a fixed attribute subset (`friendly_name`, `unit_of_measurement`, `current_temperature`,
+   `brightness`, `temperature`, `min_temp`, `max_temp`, `target_temp_step`) and can read any named
+   entity directly; the poller itself uses the state string, the climate attributes and, for a
+   `multi_status` item, one named attribute.
 4. A tap on a `toggle`/`stepper`/HA `action` sends `POST /api/services/<domain>/<service>` with
    `{"entity_id": …}` and optional data, after validating the components' charsets, then emits an
    event.

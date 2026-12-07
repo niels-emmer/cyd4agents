@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ha.h"
+#include "model.h"
 #include "test.h"
 
 // Programmable esp_http_client double (tests/stubs/stubs.c). Records what ha.c built and returns a
@@ -13,6 +14,7 @@ extern void stub_http_fail_init(void);
 extern const char *stub_http_url(void);
 extern const char *stub_http_auth(void);
 extern const char *stub_http_post(void);
+extern int stub_http_call_count(void);
 
 static void check_request_charset(void) {
     // domain/service: [a-z0-9_]+
@@ -92,10 +94,11 @@ static void check_parse(void) {
     CHECK(!null_attrs.has_temperature);
     CHECK(!null_attrs.has_unit);
 
-    // A climate entity: the numeric attributes parse too.
+    // A climate entity: the numeric attributes parse too, including its range.
     static const char *CLIMATE =
         "{\"state\":\"heat\",\"attributes\":{\"current_temperature\":21.5,"
-        "\"temperature\":22.0,\"friendly_name\":\"Living\"}}";
+        "\"temperature\":22.0,\"min_temp\":16,\"max_temp\":28,\"target_temp_step\":0.5,"
+        "\"unit_of_measurement\":\"C\",\"friendly_name\":\"Living\"}}";
     char climate_state[48] = "";
     cyd_ha_attrs_t climate_attrs;
     CHECK(cyd_ha_parse_state(CLIMATE, strlen(CLIMATE), climate_state, sizeof(climate_state),
@@ -105,6 +108,11 @@ static void check_parse(void) {
     CHECK(climate_attrs.current_temperature > 21.49 && climate_attrs.current_temperature < 21.51);
     CHECK(climate_attrs.has_temperature);
     CHECK(climate_attrs.temperature > 21.99 && climate_attrs.temperature < 22.01);
+    CHECK(climate_attrs.has_min_temp && climate_attrs.min_temp > 15.99 && climate_attrs.min_temp < 16.01);
+    CHECK(climate_attrs.has_max_temp && climate_attrs.max_temp > 27.99 && climate_attrs.max_temp < 28.01);
+    CHECK(climate_attrs.has_target_temp_step);
+    CHECK(climate_attrs.target_temp_step > 0.49 && climate_attrs.target_temp_step < 0.51);
+    CHECK_STR(climate_attrs.unit, "C");
 
     // No attributes member: state parses and the attribute flags stay clear.
     static const char *PLAIN = "{\"entity_id\":\"sensor.x\",\"state\":\"idle\"}";
@@ -143,6 +151,12 @@ static void check_format(void) {
     attrs.brightness = 128;
     attrs.has_temperature = true;
     attrs.temperature = -3.25;
+    attrs.has_min_temp = true;
+    attrs.min_temp = 5;
+    attrs.has_max_temp = true;
+    attrs.max_temp = 30;
+    attrs.has_target_temp_step = true;
+    attrs.target_temp_step = 0.5;
 
     char out[320];
     const int n = cyd_ha_format_state_entry("light.kitchen", "on", &attrs, out, sizeof(out));
@@ -156,6 +170,9 @@ static void check_format(void) {
     CHECK_CONTAINS(out, "\"current_temperature\":21.50");
     CHECK_CONTAINS(out, "\"brightness\":128");
     CHECK_CONTAINS(out, "\"temperature\":-3.25");
+    CHECK_CONTAINS(out, "\"min_temp\":5.00");
+    CHECK_CONTAINS(out, "\"max_temp\":30.00");
+    CHECK_CONTAINS(out, "\"target_temp_step\":0.50");
 
     // A state with quotes is escaped, and no attribute keys appear when there are no attributes.
     char escaped[160];
@@ -395,6 +412,162 @@ static void check_scenes(void) {
     cyd_ha_test_set("http://192.168.101.252:8123", "tok");
 }
 
+// A multi_status item may bind a named attribute; that value is read out of the same state body.
+static void check_attribute(void) {
+    static const char *BODY =
+        "{\"state\":\"on\",\"attributes\":{\"brightness\":128,"
+        "\"friendly_name\":\"Desk \\\"Light\\\"\",\"flag\":true,\"none\":null,"
+        "\"temperature\":21.5}}";
+    char out[64];
+    CHECK(cyd_ha_parse_attribute(BODY, strlen(BODY), "brightness", out, sizeof(out)));
+    CHECK_STR(out, "128");
+    CHECK(cyd_ha_parse_attribute(BODY, strlen(BODY), "friendly_name", out, sizeof(out)));
+    CHECK_STR(out, "Desk \"Light\"");
+    CHECK(cyd_ha_parse_attribute(BODY, strlen(BODY), "flag", out, sizeof(out)));
+    CHECK_STR(out, "true");
+    CHECK(cyd_ha_parse_attribute(BODY, strlen(BODY), "temperature", out, sizeof(out)));
+    CHECK_STR(out, "21.5");
+    CHECK(!cyd_ha_parse_attribute(BODY, strlen(BODY), "none", out, sizeof(out)));
+    CHECK(!cyd_ha_parse_attribute(BODY, strlen(BODY), "missing", out, sizeof(out)));
+    CHECK(!cyd_ha_parse_attribute("{\"attributes\":null}", strlen("{\"attributes\":null}"),
+                                  "x", out, sizeof(out)));
+    CHECK(!cyd_ha_parse_attribute("not json", strlen("not json"), "x", out, sizeof(out)));
+    CHECK(!cyd_ha_parse_attribute(BODY, strlen(BODY), "", out, sizeof(out)));
+}
+
+// cyd_ha_connected() tracks the most recent HA HTTP call, not whether a row is bound.
+static void check_connected(void) {
+    char state[48];
+    char json[1024];
+    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    CHECK(!cyd_ha_connected());
+
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"on\"}", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_get_state("light.desk_light", state, sizeof(state)), ESP_OK);
+    CHECK(cyd_ha_connected());
+
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_get_state("light.desk_light", state, sizeof(state)), ESP_FAIL);
+    CHECK(!cyd_ha_connected());
+
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_call("light", "toggle", "light.desk_light", NULL), ESP_OK);
+    CHECK(cyd_ha_connected());
+    stub_http_reset();
+    stub_http_set_response("", 500, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_call("light", "toggle", "light.desk_light", NULL), ESP_OK);
+    CHECK(!cyd_ha_connected());
+
+    stub_http_reset();
+    stub_http_set_response("scene.a|A\n", 200, ESP_OK);
+    CHECK(cyd_ha_scenes_json(json, sizeof(json)) >= 0);
+    CHECK(cyd_ha_connected());
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
+    CHECK(!cyd_ha_connected());
+}
+
+static void set_screen(const char *doc) {
+    char err[128] = "";
+    CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
+}
+
+// The poller fills climate runtime values (current/target/range/unit) and multi_status items, with
+// no rev churn when nothing changed.
+static void check_poll(void) {
+    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+
+    static const char *CLIMATE_SCREEN =
+        "{\"rows\":[{\"id\":\"c\",\"type\":\"climate\",\"label\":\"Living\","
+        "\"entity\":\"climate.living\"}]}";
+    static const char *CLIMATE_BODY =
+        "{\"state\":\"heat\",\"attributes\":{\"current_temperature\":21.5,\"temperature\":22,"
+        "\"min_temp\":16,\"max_temp\":28,\"target_temp_step\":0.5,"
+        "\"unit_of_measurement\":\"C\"}}";
+    cyd_model_init();
+    set_screen(CLIMATE_SCREEN);
+    CHECK_EQ_INT(cyd_model_rev(), 1);
+
+    stub_http_reset();
+    stub_http_set_response(CLIMATE_BODY, 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK(cyd_ha_connected());
+    CHECK_EQ_INT(cyd_model_rev(), 2);
+    cyd_row_t row;
+    CHECK(cyd_model_find_row("c", &row));
+    CHECK_EQ_INT(row.climate.current_value_m, 21500);
+    CHECK_EQ_INT(row.climate.target_value_m, 22000);
+    CHECK_STR(row.climate.current_unit, "C");
+    CHECK_STR(row.unit, "C");
+    CHECK_EQ_INT(row.min_m, 16000);
+    CHECK_EQ_INT(row.max_m, 28000);
+    CHECK_EQ_INT(row.step_m, 500);
+
+    // The same values again are not a state change.
+    stub_http_reset();
+    stub_http_set_response(CLIMATE_BODY, 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK_EQ_INT(cyd_model_rev(), 2);
+
+    // A failed poll keeps the last good values and clears the connected flag.
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_FAIL);
+    cyd_ha_test_poll_once();
+    CHECK(!cyd_ha_connected());
+    CHECK_EQ_INT(cyd_model_rev(), 2);
+    CHECK(cyd_model_find_row("c", &row));
+    CHECK_EQ_INT(row.climate.current_value_m, 21500);
+
+    static const char *MULTI_SCREEN =
+        "{\"rows\":[{\"id\":\"m\",\"type\":\"multi_status\",\"label\":\"Today\",\"items\":["
+        "{\"label\":\"A\",\"entity\":\"sensor.a\"},"
+        "{\"label\":\"B\",\"entity\":\"sensor.b\",\"attr\":\"brightness\"},"
+        "{\"label\":\"C\",\"value\":\"static\"}]}]}";
+    static const char *MULTI_BODY =
+        "{\"state\":\"on\",\"attributes\":{\"brightness\":128}}";
+    cyd_model_init();
+    set_screen(MULTI_SCREEN);
+    CHECK_EQ_INT(cyd_model_rev(), 1);
+    stub_http_reset();
+    stub_http_set_response(MULTI_BODY, 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK_EQ_INT(cyd_model_rev(), 3);  // one bump per changed item
+    CHECK_EQ_INT(stub_http_call_count(), 2);  // static item is not polled
+    CHECK(cyd_model_find_row("m", &row));
+    CHECK_STR(row.multi_items[0].value, "on");
+    CHECK_STR(row.multi_items[1].value, "128");
+    CHECK_STR(row.multi_items[2].value, "static");
+
+    stub_http_reset();
+    stub_http_set_response(MULTI_BODY, 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK_EQ_INT(cyd_model_rev(), 3);
+    CHECK_EQ_INT(stub_http_call_count(), 2);
+
+    // At most 8 entities are polled, even when multi_status items add up to more.
+    static const char *MANY =
+        "{\"rows\":["
+        "{\"id\":\"m1\",\"type\":\"multi_status\",\"label\":\"1\",\"items\":["
+        "{\"label\":\"a\",\"entity\":\"sensor.a1\"},{\"label\":\"b\",\"entity\":\"sensor.a2\"},"
+        "{\"label\":\"c\",\"entity\":\"sensor.a3\"}]},"
+        "{\"id\":\"m2\",\"type\":\"multi_status\",\"label\":\"2\",\"items\":["
+        "{\"label\":\"a\",\"entity\":\"sensor.b1\"},{\"label\":\"b\",\"entity\":\"sensor.b2\"},"
+        "{\"label\":\"c\",\"entity\":\"sensor.b3\"}]},"
+        "{\"id\":\"m3\",\"type\":\"multi_status\",\"label\":\"3\",\"items\":["
+        "{\"label\":\"a\",\"entity\":\"sensor.c1\"},{\"label\":\"b\",\"entity\":\"sensor.c2\"},"
+        "{\"label\":\"c\",\"entity\":\"sensor.c3\"}]}]}";
+    cyd_model_init();
+    set_screen(MANY);
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"x\"}", 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK_EQ_INT(stub_http_call_count(), 8);
+}
+
 int main(void) {
     check_request_charset();
     check_parse();
@@ -402,5 +575,8 @@ int main(void) {
     check_config();
     check_http();
     check_scenes();
+    check_attribute();
+    check_connected();
+    check_poll();
     TEST_SUMMARY();
 }

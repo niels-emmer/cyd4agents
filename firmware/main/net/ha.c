@@ -33,6 +33,9 @@ static char s_token[257];
 static bool s_configured;
 static volatile bool s_up;
 static SemaphoreHandle_t s_lock;
+// Shared /api/states response buffer: every HA request is serialised by s_lock, so one buffer is
+// safe and keeps 2 KB off both the HTTP worker and the poller's stack.
+static char s_state_body[HA_BODY_MAX];
 
 static bool load_config(void) {
     s_base_url[0] = '\0';
@@ -236,6 +239,7 @@ void cyd_ha_test_set(const char *url, const char *token) {
         s_lock = xSemaphoreCreateMutex();
     }
     s_configured = s_base_url[0] != '\0' && s_token[0] != '\0';
+    s_up = false;
 }
 #else
 // --- dedicated HA worker task --------------------------------------------------------------------
@@ -411,6 +415,19 @@ static bool parse_attributes(cyd_json_t *cursor, cyd_ha_attrs_t *attrs) {
             if (!parse_optional_number(cursor, &attrs->temperature, &attrs->has_temperature)) {
                 return false;
             }
+        } else if (strcmp(name, "min_temp") == 0) {
+            if (!parse_optional_number(cursor, &attrs->min_temp, &attrs->has_min_temp)) {
+                return false;
+            }
+        } else if (strcmp(name, "max_temp") == 0) {
+            if (!parse_optional_number(cursor, &attrs->max_temp, &attrs->has_max_temp)) {
+                return false;
+            }
+        } else if (strcmp(name, "target_temp_step") == 0) {
+            if (!parse_optional_number(cursor, &attrs->target_temp_step,
+                                       &attrs->has_target_temp_step)) {
+                return false;
+            }
         } else if (strcmp(name, "brightness") == 0) {
             double value = 0;
             bool present = false;
@@ -453,6 +470,49 @@ bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_
     return have_state;
 }
 
+bool cyd_ha_parse_attribute(const char *json, size_t len, const char *attr, char *out, size_t cap) {
+    if (out != NULL && cap > 0) out[0] = '\0';
+    if (json == NULL || attr == NULL || attr[0] == '\0' || out == NULL || cap == 0) return false;
+    cyd_json_t cursor;
+    cyd_json_init(&cursor, json, len);
+    if (!cyd_json_eat(&cursor, '{')) return false;
+    if (cyd_json_eat(&cursor, '}')) return false;
+    do {
+        char name[32];
+        if (!cyd_json_member(&cursor, name, sizeof(name))) return false;
+        if (strcmp(name, "attributes") == 0) {
+            if (!cyd_json_eat(&cursor, '{')) {
+                // A null attributes object is simply "not found".
+                if (!cyd_json_skip(&cursor)) return false;
+                continue;
+            }
+            if (cyd_json_eat(&cursor, '}')) return false;
+            do {
+                char member[32];
+                if (!cyd_json_member(&cursor, member, sizeof(member))) return false;
+                if (strcmp(member, attr) == 0) {
+                    if (cyd_json_peek(&cursor) == 'n') return false;
+                    if (cyd_json_peek(&cursor) == '"') {
+                        return cyd_json_string(&cursor, out, cap);
+                    }
+                    const char *raw = NULL;
+                    size_t span = 0;
+                    if (!cyd_json_raw(&cursor, &raw, &span) || span == 0 || span >= cap) {
+                        return false;
+                    }
+                    memcpy(out, raw, span);
+                    out[span] = '\0';
+                    return true;
+                }
+                if (!cyd_json_skip(&cursor)) return false;
+            } while (cyd_json_eat(&cursor, ','));
+            return false;
+        }
+        if (!cyd_json_skip(&cursor)) return false;
+    } while (cyd_json_eat(&cursor, ','));
+    return false;
+}
+
 esp_err_t cyd_ha_get_state_full(const char *entity_id, char *state, size_t state_cap,
                                 cyd_ha_attrs_t *attributes) {
     if (!s_configured) return ESP_ERR_INVALID_STATE;
@@ -460,14 +520,26 @@ esp_err_t cyd_ha_get_state_full(const char *entity_id, char *state, size_t state
     if (!cyd_ha_valid_entity(entity_id)) return ESP_ERR_INVALID_ARG;
     char path[128];
     snprintf(path, sizeof(path), "/api/states/%s", entity_id);
-    // Static (not stack): this runs on the 6 KB HTTP task, and every HA request is serialised by
-    // s_lock, so one shared response buffer is safe and saves 2 KB of stack.
-    static char body[HA_BODY_MAX];
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
-    const esp_err_t result = request("GET", path, NULL, body, sizeof(body), NULL);
+    const esp_err_t result = request("GET", path, NULL, s_state_body, sizeof(s_state_body), NULL);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
     if (result != ESP_OK) return result;
-    return cyd_ha_parse_state(body, strlen(body), state, state_cap, attributes)
+    return cyd_ha_parse_state(s_state_body, strlen(s_state_body), state, state_cap, attributes)
+               ? ESP_OK
+               : ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t cyd_ha_get_attr(const char *entity_id, const char *attr, char *value, size_t cap) {
+    if (!s_configured) return ESP_ERR_INVALID_STATE;
+    if (value == NULL || cap == 0 || attr == NULL || attr[0] == '\0') return ESP_ERR_INVALID_ARG;
+    if (!cyd_ha_valid_entity(entity_id)) return ESP_ERR_INVALID_ARG;
+    char path[128];
+    snprintf(path, sizeof(path), "/api/states/%s", entity_id);
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    const esp_err_t result = request("GET", path, NULL, s_state_body, sizeof(s_state_body), NULL);
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    if (result != ESP_OK) return result;
+    return cyd_ha_parse_attribute(s_state_body, strlen(s_state_body), attr, value, cap)
                ? ESP_OK
                : ESP_ERR_INVALID_RESPONSE;
 }
@@ -543,7 +615,7 @@ int cyd_ha_format_state_entry(const char *entity, const char *state,
     char escaped_state[96];
     json_escape(escaped_state, sizeof(escaped_state), state);
 
-    char attrs[224];
+    char attrs[448];
     size_t used = 0;
     bool first = true;
     attrs[0] = '\0';
@@ -579,6 +651,27 @@ int cyd_ha_format_state_entry(const char *entity, const char *state,
             char fragment[64];
             format_fixed2(number, sizeof(number), attributes->temperature);
             snprintf(fragment, sizeof(fragment), "\"temperature\":%s", number);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_min_temp) {
+            char number[24];
+            char fragment[64];
+            format_fixed2(number, sizeof(number), attributes->min_temp);
+            snprintf(fragment, sizeof(fragment), "\"min_temp\":%s", number);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_max_temp) {
+            char number[24];
+            char fragment[64];
+            format_fixed2(number, sizeof(number), attributes->max_temp);
+            snprintf(fragment, sizeof(fragment), "\"max_temp\":%s", number);
+            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+        }
+        if (attributes->has_target_temp_step) {
+            char number[24];
+            char fragment[80];
+            format_fixed2(number, sizeof(number), attributes->target_temp_step);
+            snprintf(fragment, sizeof(fragment), "\"target_temp_step\":%s", number);
             append_attr(attrs, sizeof(attrs), &used, &first, fragment);
         }
     }
@@ -729,8 +822,12 @@ static bool is_bad_state(const char *state) {
     return strcmp(state, "unavailable") == 0 || strcmp(state, "unknown") == 0;
 }
 
+static int32_t to_milli(double value) {
+    return (int32_t)(value * 1000.0 + (value < 0 ? -0.5 : 0.5));
+}
+
 static void poll_once(void) {
-    // Heap, not stack: `cyd_screen_t` is ~3.7 KB and this runs on the 6144-byte ha_poll task. A
+    // Heap, not stack: `cyd_screen_t` is ~5.8 KB and this runs on the 6144-byte ha_poll task. A
     // stack snapshot fit a simple 200 path but a failed poll (e.g. a 404 for a stale bound entity)
     // adds enough to overflow and corrupt the scheduler (F15). A failed allocation just skips this
     // cycle; the next poll retries.
@@ -743,7 +840,57 @@ static void poll_once(void) {
     int polled = 0;
     for (int i = 0; i < screen->row_count && polled < 8; i++) {
         const cyd_row_t *row = &screen->rows[i];
-        if (row->type == CYD_ROW_DIVIDER || row->type == CYD_ROW_ACTION || row->entity[0] == '\0') {
+        if (row->type == CYD_ROW_MULTI_STATUS) {
+            for (int item = 0; item < row->item_count && polled < 8; item++) {
+                const cyd_multi_item_t *cell = &row->multi_items[item];
+                if (cell->entity[0] == '\0') continue;  // static value
+                polled++;
+                char value[48] = "";
+                esp_err_t result;
+                if (cell->attr[0] != '\0') {
+                    result = cyd_ha_get_attr(cell->entity, cell->attr, value, sizeof(value));
+                } else {
+                    result = cyd_ha_get_state(cell->entity, value, sizeof(value));
+                }
+                if (result != ESP_OK) {
+                    value[0] = '-';
+                    value[1] = '\0';
+                }
+                if (cyd_model_set_row_item_value(row->id, item, value)) {
+                    changed = true;
+                }
+            }
+            continue;
+        }
+        if (row->type == CYD_ROW_CLIMATE) {
+            if (row->entity[0] == '\0') continue;
+            polled++;
+            char state[48];
+            cyd_ha_attrs_t attrs;
+            if (cyd_ha_get_state_full(row->entity, state, sizeof(state), &attrs) != ESP_OK) {
+                continue;  // keep the last good values; device_status.ha reports the outage
+            }
+            const int32_t current_m = attrs.has_current_temperature
+                                          ? to_milli(attrs.current_temperature)
+                                          : row->climate.current_value_m;
+            const int32_t target_m = attrs.has_temperature ? to_milli(attrs.temperature)
+                                                           : row->climate.target_value_m;
+            const int32_t min_m = attrs.has_min_temp ? to_milli(attrs.min_temp) : row->min_m;
+            const int32_t max_m = attrs.has_max_temp ? to_milli(attrs.max_temp) : row->max_m;
+            const int32_t step_m = attrs.has_target_temp_step
+                                       ? to_milli(attrs.target_temp_step)
+                                       : row->step_m;
+            const char *current_unit = attrs.has_unit ? attrs.unit : row->climate.current_unit;
+            const char *unit = attrs.has_unit ? attrs.unit : row->unit;
+            if (cyd_model_set_row_climate(row->id, current_m, current_unit, target_m, unit, min_m,
+                                          max_m, step_m)) {
+                changed = true;
+            }
+            continue;
+        }
+        if (row->type == CYD_ROW_DIVIDER || row->type == CYD_ROW_ACTION ||
+            row->type == CYD_ROW_SCENE_BAR || row->type == CYD_ROW_MESSAGE ||
+            row->entity[0] == '\0') {
             continue;
         }
         char state[48];
@@ -775,6 +922,12 @@ static void poll_once(void) {
         cyd_ui_sync(false);
     }
 }
+
+#if defined(CYD_HA_HOST_TEST)
+void cyd_ha_test_poll_once(void) {
+    poll_once();
+}
+#endif
 
 static void poll_task(void *arg) {
     (void)arg;

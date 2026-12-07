@@ -137,6 +137,12 @@ esp_err_t cyd_model_set_json(const char *json, size_t len, char *err, size_t err
     lock();
     const esp_err_t result = cyd_model_parse_json(json, len, &parsed, err, err_cap);
     if (result == ESP_OK) {
+        // screen_set is idempotent: re-posting the document already held (rev ignored) is not a
+        // state change, so it must not bump rev or force the UI to rebuild.
+        if (cyd_model_screen_equal(&parsed, &s_screen)) {
+            unlock();
+            return ESP_OK;
+        }
         parsed.rev = s_screen.rev + 1;
         s_screen = parsed;
         s_struct_gen++;
@@ -228,6 +234,155 @@ bool cyd_model_set_row_on(const char *id, bool on) {
     cyd_row_patch_t patch = {.has_on = true, .on = on};
     char err[64] = {0};
     return cyd_model_patch_row(id, &patch, err, sizeof(err));
+}
+
+static bool text_equal(const char *a, const char *b) {
+    return strcmp(a, b) == 0;
+}
+
+static bool action_equal(const cyd_action_t *a, const cyd_action_t *b) {
+    return a->kind == b->kind && text_equal(a->domain, b->domain) &&
+           text_equal(a->service, b->service) && text_equal(a->entity, b->entity) &&
+           text_equal(a->event, b->event) && text_equal(a->data, b->data);
+}
+
+static bool scene_item_equal(const cyd_scene_item_t *a, const cyd_scene_item_t *b) {
+    return text_equal(a->label, b->label) && text_equal(a->entity, b->entity);
+}
+
+static bool multi_item_equal(const cyd_multi_item_t *a, const cyd_multi_item_t *b) {
+    return text_equal(a->label, b->label) && text_equal(a->value, b->value) &&
+           text_equal(a->unit, b->unit) && text_equal(a->entity, b->entity) &&
+           text_equal(a->attr, b->attr) && a->tone == b->tone;
+}
+
+static bool row_payload_equal(const cyd_row_t *a, const cyd_row_t *b) {
+    if (a->item_count != b->item_count) {
+        return false;
+    }
+    switch (a->type) {
+        case CYD_ROW_ACTION:
+            return action_equal(&a->action, &b->action);
+        case CYD_ROW_CLIMATE:
+            return a->climate.current_value_m == b->climate.current_value_m &&
+                   a->climate.target_value_m == b->climate.target_value_m &&
+                   text_equal(a->climate.current_unit, b->climate.current_unit);
+        case CYD_ROW_MULTI_STATUS:
+            for (int i = 0; i < a->item_count; i++) {
+                if (!multi_item_equal(&a->multi_items[i], &b->multi_items[i])) {
+                    return false;
+                }
+            }
+            return true;
+        case CYD_ROW_SCENE_BAR:
+            for (int i = 0; i < a->item_count; i++) {
+                if (!scene_item_equal(&a->scene_items[i], &b->scene_items[i])) {
+                    return false;
+                }
+            }
+            return true;
+        case CYD_ROW_MESSAGE:
+            return text_equal(a->message.sender, b->message.sender) &&
+                   text_equal(a->message.text, b->message.text);
+        default:
+            return true;
+    }
+}
+
+static bool row_equal(const cyd_row_t *a, const cyd_row_t *b) {
+    return a->type == b->type && text_equal(a->id, b->id) && text_equal(a->label, b->label) &&
+           text_equal(a->value, b->value) && text_equal(a->unit, b->unit) && a->tone == b->tone &&
+           text_equal(a->entity, b->entity) && text_equal(a->attr, b->attr) && a->on == b->on &&
+           a->value_m == b->value_m && a->min_m == b->min_m && a->max_m == b->max_m &&
+           a->step_m == b->step_m && text_equal(a->service, b->service) &&
+           text_equal(a->field, b->field) && row_payload_equal(a, b);
+}
+
+bool cyd_model_screen_equal(const cyd_screen_t *a, const cyd_screen_t *b) {
+    if (a == NULL || b == NULL) {
+        return a == b;
+    }
+    // rev is deliberately ignored: it is device-owned metadata, not screen content.
+    if (a->row_count != b->row_count || a->theme != b->theme ||
+        !text_equal(a->title, b->title)) {
+        return false;
+    }
+    for (int i = 0; i < a->row_count; i++) {
+        if (!row_equal(&a->rows[i], &b->rows[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool cyd_model_set_row_climate(const char *id, int32_t current_m, const char *current_unit,
+                               int32_t target_m, const char *unit, int32_t min_m, int32_t max_m,
+                               int32_t step_m) {
+    bool ok = false;
+    lock();
+    for (int i = 0; i < s_screen.row_count; i++) {
+        cyd_row_t *row = &s_screen.rows[i];
+        if (row->type != CYD_ROW_CLIMATE || strcmp(row->id, id) != 0) {
+            continue;
+        }
+        bool changed = false;
+        if (row->climate.current_value_m != current_m) {
+            row->climate.current_value_m = current_m;
+            changed = true;
+        }
+        if (row->climate.target_value_m != target_m) {
+            row->climate.target_value_m = target_m;
+            changed = true;
+        }
+        if (current_unit != NULL && strcmp(row->climate.current_unit, current_unit) != 0) {
+            copy_str(row->climate.current_unit, sizeof(row->climate.current_unit), current_unit);
+            changed = true;
+        }
+        if (unit != NULL && strcmp(row->unit, unit) != 0) {
+            copy_str(row->unit, sizeof(row->unit), unit);
+            changed = true;
+        }
+        if (row->min_m != min_m) {
+            row->min_m = min_m;
+            changed = true;
+        }
+        if (row->max_m != max_m) {
+            row->max_m = max_m;
+            changed = true;
+        }
+        if (row->step_m != step_m) {
+            row->step_m = step_m;
+            changed = true;
+        }
+        if (changed) {
+            s_screen.rev++;
+        }
+        ok = changed;
+        break;
+    }
+    unlock();
+    return ok;
+}
+
+bool cyd_model_set_row_item_value(const char *id, int item_index, const char *value) {
+    bool changed = false;
+    lock();
+    for (int i = 0; i < s_screen.row_count; i++) {
+        cyd_row_t *row = &s_screen.rows[i];
+        if (row->type != CYD_ROW_MULTI_STATUS || strcmp(row->id, id) != 0) {
+            continue;
+        }
+        if (item_index >= 0 && item_index < row->item_count && value != NULL &&
+            strcmp(row->multi_items[item_index].value, value) != 0) {
+            copy_str(row->multi_items[item_index].value,
+                     sizeof(row->multi_items[item_index].value), value);
+            s_screen.rev++;
+            changed = true;
+        }
+        break;
+    }
+    unlock();
+    return changed;
 }
 
 bool cyd_model_to_json(char *out, size_t cap) {

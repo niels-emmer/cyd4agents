@@ -124,6 +124,27 @@ variables and used only in `Authorization` headers.
   ARCHITECTURE, MCP-API, PLAN, DEBUGGING, DEVELOPMENT, DISPLAY-HARDWARE, PROCESS, SECURITY and the
   threat model.
 
+## Data-layer round (M11, local only)
+
+A local-only data-layer change: new `climate`, `multi_status`, `scene_bar` and `message` rows, an
+idempotent `screen_set`, climate/multi HA polling inside the ≤ 8-entity budget, a connected flag that
+reflects any HA HTTP call, and `device_status.ssid`/`uptimeSec`/`haUrl`. **No push, no PR, no flash**;
+this section records host verification only, so no device acceptance is claimed.
+
+| Gate | Result |
+|---|---|
+| `npm run fw:test` | **12 binaries, 820 checks, 0 failures** (new model parser/writer/no-op, HA climate/multi/attribute/connected, device_status) |
+| `npm run sim:check` | 9 fixtures, 0/76800 pixels differ beyond tolerance (the current renderer ignores the new row types by design) |
+| `npm run check:secrets` | clean |
+| `npm run check:docs` | clean (66 markdown files) |
+| `npm run fw:build` | image **1,474,752 bytes (0x1680c0)**, 30 % of the 2.0 MB app free (+9,392 bytes over the F16 image) |
+
+`cyd_screen_t` grew from 3,728 to 5,808 bytes (the compact per-row payload union). That is still too
+large for the 6 KB main-task stack, so `app.c`'s welcome/ready builders now share one static screen
+and the deferred debug-click handler uses a checked heap copy; the 10 KB LVGL task and the 6 KB HA
+poller were not given a larger struct on the stack. This is the F15 class of defect, handled at the
+source.
+
 ## Remaining findings
 
 F11 (RAM-only event ring, by design) and the em-dash placeholder (`-`; the baked fonts lack the glyph,
