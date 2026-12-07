@@ -127,10 +127,21 @@ void app_main(void) {
     }
     cyd_status_set(CYD_STATUS_IDLE);
 
-    // WiFi is optional: with no stored credentials the panel still works as a local display.
-    cyd_wifi_start();
+    // The TCP/IP stack before anything that can open a socket. It used to be initialised inside
+    // cyd_wifi_start() *after* the credential check, so an unprovisioned board started the HTTP
+    // server with no lwIP, asserted in tcpip_send_msg_wait_sem ("invalid mbox") and rebooted every
+    // ~2.6 s (F17). A fresh board is a working local display, not a reset loop.
+    ESP_ERROR_CHECK(cyd_net_init());
+
+    // WiFi is optional: with no stored credentials the panel still works as a local display, and the
+    // station is simply not started. The HTTP server is always started: it costs nothing while there
+    // is no interface, and it is listening the moment WiFi joins.
+    const esp_err_t wifi = cyd_wifi_start();
     cyd_httpd_start();
-    cyd_ha_poll_start();
+    // The HA poller opens HTTP connections of its own, so it needs credentials as well as a config.
+    if (wifi == ESP_OK) {
+        cyd_ha_poll_start();
+    }
 
     xTaskCreate(heartbeat_task, "heartbeat", 4096, NULL, 1, NULL);
 }

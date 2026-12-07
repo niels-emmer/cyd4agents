@@ -919,6 +919,12 @@ static const httpd_uri_t routes[] = {
 };
 
 esp_err_t cyd_httpd_start(void) {
+    // A listening socket needs lwIP. Refusing here is the difference between a logged error and the
+    // assert-then-reboot loop an uninitialised stack produced (F17).
+    if (!cyd_boot_net_ok(cyd_net_ready(), true)) {
+        ESP_LOGE(TAG, "refusing to start HTTP: tcp/ip stack not initialised");
+        return ESP_ERR_INVALID_STATE;
+    }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 32;
     config.stack_size = 6144;

@@ -97,5 +97,19 @@ int main(void) {
         CHECK_EQ_INT(CYD_WIFI_BACKOFF_MAX_MS, 30000);
     }
 
+    // --- Boot order: no socket before lwIP ------------------------------------------------------
+    {
+        // The rule the unprovisioned reset loop broke: the HTTP server may only open its listening
+        // socket once the TCP/IP stack exists. Without it, httpd_start() opened one anyway and
+        // asserted in lwIP (tcpip_send_msg_wait_sem, "invalid mbox").
+        CHECK(!cyd_boot_net_ok(false, true));
+        CHECK(cyd_boot_net_ok(true, true));
+        // Nothing to open, no stack needed: booting without the server is not an error.
+        CHECK(cyd_boot_net_ok(false, false));
+        CHECK(cyd_boot_net_ok(true, false));
+        // The server always wants a socket, so the guard must refuse exactly the broken pairing.
+        CHECK(!cyd_boot_net_ok(false, true));
+    }
+
     TEST_SUMMARY();
 }

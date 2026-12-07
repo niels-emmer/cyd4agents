@@ -62,7 +62,7 @@ with no agent and no WiFi.
 
 | Trigger | File |
 |---|---|
-| Any change to rendering, state, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I14, each with the mechanism that keeps it true |
+| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I15, each with the mechanism that keeps it true |
 | Touching the HTTP/MCP contract, tool shapes, screen JSON, limits | [`docs/MCP-API.md`](docs/MCP-API.md) — the full wire contract |
 | Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
 | Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D15 with rejected alternatives |

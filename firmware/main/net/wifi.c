@@ -25,9 +25,36 @@ static volatile bool s_started;
 static volatile cyd_wifi_state_t s_state = CYD_WIFI_DISABLED;
 static volatile uint32_t s_retry_count;
 static volatile int s_last_reason;
+static bool s_net_ready;
 static char s_ssid[33];
 static char s_ip[16] = "0.0.0.0";
 static char s_password[65];
+
+// Idempotent: esp_netif_init() and the default event loop both exist at most once, and the HTTP
+// server, the HA client and the station all assume they are there. Safe to call with or without
+// credentials.
+esp_err_t cyd_net_init(void) {
+    if (s_net_ready) {
+        return ESP_OK;
+    }
+    esp_err_t result = esp_netif_init();
+    if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(result));
+        return result;
+    }
+    result = esp_event_loop_create_default();
+    if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "event loop create failed: %s", esp_err_to_name(result));
+        return result;
+    }
+    s_net_ready = true;
+    ESP_LOGI(TAG, "tcp/ip stack ready");
+    return ESP_OK;
+}
+
+bool cyd_net_ready(void) {
+    return s_net_ready;
+}
 
 static void retry_connect(void *arg) {
     (void)arg;
@@ -184,18 +211,18 @@ esp_err_t cyd_wifi_store_credentials(const char *ssid, const char *password) {
 }
 
 esp_err_t cyd_wifi_start(void) {
+    // The stack comes up before the credential check, so "no credentials" never leaves the device
+    // without lwIP (F17).
+    const esp_err_t net = cyd_net_init();
+    if (net != ESP_OK) {
+        return net;
+    }
     if (load_credentials() != ESP_OK) {
         ESP_LOGW(TAG, "no credentials in NVS");
         ESP_LOGW(TAG, "no credentials stored; provision over serial: CYDWIFI <ssid> <password>");
         return ESP_ERR_NOT_FOUND;
     }
 
-    ESP_ERROR_CHECK(esp_netif_init());
-    static bool loop_ready;
-    if (!loop_ready) {
-        ESP_ERROR_CHECK(esp_event_loop_create_default());
-        loop_ready = true;
-    }
     esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
     if (sta_netif != NULL) {
         // DHCP option 12. Set on the STA netif before the station starts, so the request carries the
