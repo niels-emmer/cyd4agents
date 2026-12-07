@@ -7,17 +7,24 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-07
+
+Guidance release: the on-device `help` tool now carries the complete row-type reference, so an agent
+can ask the device what it can draw without reading a doc. The browser setup form and refreshed
+screenshots shipped with 0.2.0 are unchanged.
+
 ### Added
 
-- **Setup form on the flasher page.** After flashing, the page can now write the board's WiFi
-  credentials, Home Assistant URL and token, and device token itself: a form sends one `CYDPROV` line
-  over the same Web Serial connection, resends it until the board acknowledges
-  (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and reports which groups were stored. Validation
-  mirrors the firmware limits and runs before a port is opened; nothing is uploaded. The serial
-  console instructions remain as a "prefer a terminal?" alternative.
-- **Refreshed screenshots.** The README hero and the flasher page now show one screen holding every
-  dashboard row (status, climate, three-cell status, four-button scene bar, message), rendered from
-  the firmware's own UI code. The classic-rows screen is linked from the README instead of leading it.
+- **Full 9-row-type table in `help section=rows`.** One line per type — `status`, `action`, `toggle`,
+  `stepper`, `divider`, `climate`, `multi_status`, `scene_bar`, `message` — shaped
+  `name | fields | what a tap does`, with the shared id/label/value limits, title ≤ 32 and the
+  screen ≤ 3072 / request ≤ 4096-byte ceilings. The rows guide is ~2.1 KB, inside the 4096-byte MCP
+  tool-result buffer; `section=all` now points at `rows` instead of repeating the table, the `help`
+  tool description and input schema advertise the section, and an unknown section still falls back
+  to `all`.
+- **Host test for every `help` section.** Each section is built through `cyd_api_call()` into the
+  same 4096-byte buffer an MCP tool result uses, and checked for fit, the expected unescaped JSON
+  shape and the two-byte `\n` convention, plus every row type name and tap behaviour in `rows`.
 
 ## [0.2.0]
 
@@ -54,6 +61,15 @@ device its WiFi credentials and tokens over the serial line, so a new board need
   firmware, uptime, free heap/largest block, HA status and URL, screen revision and pending prompt.
   Close and a backdrop tap dismiss it; the HA token is never shown.
 - **Transient toast.** A short bottom toast reports a failed scene or thermostat call.
+- **Setup form on the flasher page.** After flashing, the page can write the board's WiFi
+  credentials, Home Assistant URL and token, and device token itself: a form sends one `CYDPROV` line
+  over the same Web Serial connection, resends it until the board acknowledges
+  (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and reports which groups were stored. Validation
+  mirrors the firmware limits and runs before a port is opened; nothing is uploaded. The serial
+  console instructions remain as a "prefer a terminal?" alternative.
+- **Refreshed screenshots.** The README hero and the flasher page now show one screen holding every
+  dashboard row (status, climate, three-cell status, four-button scene bar, message), rendered from
+  the firmware's own UI code. The classic-rows screen is linked from the README instead of leading it.
 
 ### Changed
 
