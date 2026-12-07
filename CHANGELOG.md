@@ -7,6 +7,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **LVGL now allocates from the ESP-IDF heap instead of a fixed 64 KB pool.** LVGL 9.6's default
+  built-in allocator reserved `CONFIG_LV_MEM_SIZE=65536` in `.bss` for a ~5 KB working set. Setting
+  `CONFIG_LV_USE_CLIB_MALLOC=y` (built-in off) returns that DRAM to the server: on the accepted unit
+  idle heap rose from 40,132/29,696 bytes free/largest-block (0.2.2) to 85,324/59,392, with an 8-row
+  screen still at 81–83 KB free. The heap-guard floors are unchanged (12 KB/6 KB). Verified on
+  hardware: 19 tools, `tools/list`, `help`, `screen_set`/`screen_edit`/`row_update`, all three themes,
+  the `ask` modal, live HA and °C units, no reboot. See
+  [D16](docs/decisions/D16-lvgl-clib-malloc.md).
+
 ## [0.2.2] - 2026-12-07
 
 Reliability release: edit a screen one row at a time, correct UTF-8 for JSON `\u` escapes, and a

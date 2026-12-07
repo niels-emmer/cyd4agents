@@ -51,7 +51,9 @@ So the inversion is the product. It is affordable because the host-facing protoc
   and input schemas), so the flash string is ~14.8 KB and the response buffer is 16 KB.
 - **Deleting WebSocket frees more than the server needs.** The prior firmware spent ~27 KB of static
   DRAM on a WS frame reader, four WS send buffers and the serial host link. The on-device server adds
-  ~14 KB static plus ~5 KB of LVGL heap (see the budget below).
+  ~14 KB static, and LVGL draws from the same heap instead of reserving its 64 KB built-in pool
+  ([D16](decisions/D16-lvgl-clib-malloc.md)); the accepted unit idles around 85 KB free (see the
+  budget below).
 
 What we lose: arbitrary plug-ins, shell actions, and the ability to change behaviour without a
 reflash. Those are deliberate (D01). What we keep: the device renders offline, and a reboot restores
@@ -167,14 +169,17 @@ host protocol was, because there is no PSRAM to borrow from.
 | `screen_edit` scratch (one row + the ids seen in a `set`, static so the HTTP worker stack stays small) | ~1 KB static |
 | Event ring (16) + prompt + alerts | ~2 KB static |
 | Parsed JSON scratch (in-place, no extra allocation) | 0 |
+| LVGL built-in pool (`LV_MEM_SIZE`; removed by [D16](decisions/D16-lvgl-clib-malloc.md)) | ~64 KB static DRAM freed — LVGL now uses the ESP-IDF heap |
 | LVGL row objects (~8 rows × ~3 objects × ~200 B) | ~5 KB heap |
 | **Added** | **~7 KB static + up to ~8 KB transient heap** |
 
 At rest the server is roughly break-even with the freed protocol; a request holds one 4 KB body and,
 for a tool call, one 4 KB tool-result buffer, both freed before the handler returns (the reply is
 streamed, so no whole-response buffer exists). The boot log prints
-`heap=… free_block=…`; a heap guard fails a request gracefully rather than crashing. If it does not
-fit on hardware, the fallbacks are, in order: reduce the response buffer deliberately (and shorten
+`heap=… free_block=…`; a heap guard fails a request gracefully rather than crashing. With D16 the
+~64 KB LVGL pool is no longer reserved: on the accepted unit, idle heap rose from 40,132/29,696
+(0.2.2) to about **85 KB free / 59 KB largest block**, and an 8-row screen still leaves 81–83 KB free.
+If the server does not fit on hardware, the fallbacks are, in order: reduce the response buffer deliberately (and shorten
 the tool listing), reduce rows from 8 to 6, slow the HA poll, or move to the ESP32-S3 (PSRAM)
 variant. The budget is a design input, not a post-hoc excuse.
 
