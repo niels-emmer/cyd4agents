@@ -399,6 +399,15 @@ Returns `{"section":"all","guide":"…"}` with a compact, accurate usage guide: 
 row types, action kinds, limits, the tool list, client connection recipes and auth. It is a static
 string, so it works before any other call and does not depend on the screen state.
 
+`section=rows` returns the **full 9-row-type reference**: one line per type, shaped
+`name | fields | what a tap does`, covering `status`, `action`, `toggle`, `stepper`, `divider`,
+`climate` (whole-row tap opens the thermostat sheet), `multi_status` (up to 3 polled cells),
+`scene_bar` (up to 4 scene buttons) and `message` (chat-like card whose text `row_update` patches in
+place), plus the shared id/label/value limits. `section=all` summarises the types and points at
+`rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
+~2.1 KB, which fits the 4096-byte MCP tool-result buffer with ~2 KB to spare; an unknown `section`
+falls back to `all` rather than erroring.
+
 ---
 
 ## Public routes

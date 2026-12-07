@@ -131,7 +131,7 @@ http://<cyd-ip>/mcp        Authorization: Bearer <device-token>
 
 Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth and tool count before a client has a token).
 
-Once connected, the **18 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck, the built-in **`help`** tool returns a compact usage guide straight from the device.
+Once connected, the **18 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 9-row-type table with each type's fields, limits and what a tap does.
 
 **Claude Code**
 
