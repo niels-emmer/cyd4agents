@@ -79,7 +79,7 @@ defect. `/debug/*` exists only in a development build: `CONFIG_CYD_ENABLE_DEBUG_
 `n`) compiles its handlers, gates and routes out of a release image.
 *Kept by:* `net/httpd.c` wraps every non-public handler in the `GATED` macro; [D14](decisions/D14-intentional-public-routes.md)
 records why these three are public. Public routes return no state or credential (the landing page is
-static; `/health` is `{ok,uptime}`; discovery names paths and the tool count only).
+static; `/health` is `{ok,uptime}`; discovery names paths, the DHCP hostname and the tool count only).
 
 **I9 — HA and device secrets live only in NVS.** The HA long-lived token, the device API token and
 the WiFi password are written by the serial console into NVS. They are never compiled in, never

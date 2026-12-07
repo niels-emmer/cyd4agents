@@ -62,7 +62,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 | Device status | Scenes |
 |---|---|
-| ![Device status sheet listing SSID, IP, firmware, uptime, heap, HA URL, rev and prompt](sim/reference/status-modal.png) | ![Two scene bars with Work, Focus, Relax, Night and All on/off](sim/reference/scene-bar.png) |
+| ![Device status sheet listing SSID, Network (`cyd4agents` and IP), firmware, uptime, heap, HA URL, rev and prompt](sim/reference/status-modal.png) | ![Two scene bars with Work, Focus, Relax, Night and All on/off](sim/reference/scene-bar.png) |
 | Tap the WiFi/HA cluster; no token is ever shown. | Up to four equal scene buttons, each a single tap. |
 
 The default **slate** theme is the dashboard at the top of this page. These images are rendered from the firmware's own UI code, so they are the real layout.
@@ -90,8 +90,10 @@ npm run fw:flash          # host esptool; autodetects /dev/cu.usbserial-*
 
 **Prefer not to build?** The [browser flasher](https://niels-emmer.github.io/cyd4agents/) writes the
 same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It also carries the setup
-form: fill in your WiFi, Home Assistant and device token there and the page writes them over the
-same cable, so a new board needs no terminal at all.
+form: it generates a device token, writes your WiFi, Home Assistant and token values over the same
+cable, and when the board reboots it shows a connection card with the IP, the MCP URL, the token with
+a copy button, Claude Code and `mcpServers` snippets and a QR code for the MCP URL. A new board needs
+no terminal at all.
 
 Provisioning from the console is still fully supported — **one line at 115200 baud** (for example
 with `screen` or `cu`). The values below are placeholders, never commit real ones:

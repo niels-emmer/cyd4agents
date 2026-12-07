@@ -53,6 +53,7 @@ typedef struct {
     // status strip (defaults are a plausible live board)
     bool wifi;
     char ip[16];
+    char hostname[33];
     bool ha;
     int heap_kb;
     char ssid[33];
@@ -86,6 +87,7 @@ static void fixture_defaults(fixture_t *fx) {
     memset(fx, 0, sizeof(*fx));
     fx->wifi = true;
     snprintf(fx->ip, sizeof(fx->ip), "192.168.1.50");
+    snprintf(fx->hostname, sizeof(fx->hostname), "cyd4agents");
     fx->heap_kb = 79;
     fx->free_block_kb = 57;
     snprintf(fx->fw, sizeof(fx->fw), "0.1.0");
@@ -117,6 +119,8 @@ static bool parse_status(cyd_json_t *json, fixture_t *fx) {
             cyd_json_bool(json, &fx->ha);
         } else if (strcmp(name, "ip") == 0) {
             cyd_json_string(json, fx->ip, sizeof(fx->ip));
+        } else if (strcmp(name, "hostname") == 0) {
+            cyd_json_string(json, fx->hostname, sizeof(fx->hostname));
         } else if (strcmp(name, "heap") == 0) {
             long value = 0;
             if (cyd_json_int(json, &value)) fx->heap_kb = (int)value;
@@ -302,6 +306,7 @@ int main(int argc, char **argv) {
                               .uptime_sec = (uint32_t)fx.uptime_sec,
                               .free_block_kb = fx.free_block_kb};
     snprintf(status.ip, sizeof(status.ip), "%s", fx.ip);
+    snprintf(status.hostname, sizeof(status.hostname), "%s", fx.hostname);
     snprintf(status.ssid, sizeof(status.ssid), "%s", fx.ssid);
     snprintf(status.fw, sizeof(status.fw), "%s", fx.fw);
     snprintf(status.ha_url, sizeof(status.ha_url), "%s", fx.ha_url);

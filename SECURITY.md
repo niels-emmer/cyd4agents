@@ -66,8 +66,8 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
 - **Three public routes.** `/health`, `/` and `/.well-known/mcp.json` are intentionally
   unauthenticated so a human and an agent can discover the device before they have a token.
   `/health` now returns only `{ok,uptime}` (no firmware version, IP, heap or WiFi state); discovery
-  returns the endpoint/protocol/auth/tool count. No state and no credential. The catch-all is gated,
-  so an unauthenticated caller cannot enumerate routes.
+  returns the endpoint/protocol/auth/DHCP-hostname/tool count. No state and no credential. The
+  catch-all is gated, so an unauthenticated caller cannot enumerate routes.
 - **Long-lived HA token in NVS.** NVS is not encrypted in v1. Anyone who can read flash can read the
   token. Mitigation is HA-side: issue a token scoped to the entities the panel uses, and revoke it if
   the device is lost.

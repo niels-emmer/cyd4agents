@@ -17,7 +17,7 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 | [D11](decisions/D11-partition-is-2mb-app-plus-spiffs-no-ota.md) | 2026-12-06 | Re-partition to 2.0 MB app + ~1.94 MB SPIFFS, no OTA |
 | [D10](decisions/D10-verification-is-the-screen-model-not-a-screenshot.md) | 2026-12-06 | No on-device screenshots; verify via model, simulator and human |
 | [D09](decisions/D09-fresh-repo-copying-reusable-firmware.md) | 2026-12-06 | Fresh repo, copying reusable firmware; Node tooling is build-time only |
-| [D08](decisions/D08-provision-over-serial-no-captive-portal-no-mdns.md) | 2026-12-06 | Provision over the serial console; no captive portal, no mDNS in v1 |
+| [D08](decisions/D08-provision-over-serial-no-captive-portal-no-mdns.md) | 2026-12-06 | Provision over the serial console; no captive portal; no mDNS in v1 — discovery is a DHCP hostname plus a reservation |
 | [D07](decisions/D07-plain-http-and-bearer-no-tls.md) | 2026-12-06 | Plain HTTP + bearer token; no TLS |
 | [D06](decisions/D06-one-shared-screen-last-writer-wins.md) | 2026-12-06 | One shared screen, last-writer-wins; no multi-agent sessions |
 | [D05](decisions/D05-interaction-is-blocking-ask-plus-event-ring.md) | 2026-12-06 | Interaction is a blocking `ask` + `wait_for_answer` + an event ring |

@@ -13,9 +13,11 @@ at `http://<ha-host>:8123`). The v2 integration merged five worker branches
 (the two-slot store, HA validation/attrs/config, the optional hidden title bar, the HTTP fixes, and
 the simulator). The v3 integration merged three more: `ha_scenes` lists all HA scenes via one fixed
 template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 theme presets and
-polished UI. **0.2.3** (current release) moves LVGL to the ESP-IDF heap (D16: about 85 KB idle free
-and 59 KB largest block, up from a 64 KB reserved pool) and ships the security quick wins; the
-development `/debug/*` capture routes are compiled out of release images. An M11 data layer adds the
+polished UI. **0.2.3** moved LVGL to the ESP-IDF heap (D16: about 85 KB idle free
+and 59 KB largest block, up from a 64 KB reserved pool) and shipped the security quick wins; the
+development `/debug/*` capture routes are compiled out of release images. **0.2.4** (current release)
+adds the browser onboarding card/QR and the DHCP hostname `cyd4agents` (D08 — still no mDNS). An M11
+data layer adds the
 `climate`, `multi_status`, `scene_bar` and `message` rows, an idempotent `screen_set` and the richer
 HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
 `help` tool, public discovery and the async `events/wait` handler. **19 tools** are advertised

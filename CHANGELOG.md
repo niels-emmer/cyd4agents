@@ -7,8 +7,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-07
+
+Onboarding release: the browser flasher now generates a device token and ends with a connection card
+(IP, MCP URL, copyable token, agent snippets and a local QR code), and the board announces the DHCP
+hostname `cyd4agents` so it is findable on the LAN. Still no mDNS, no cloud service and no host at
+runtime.
+
 ### Added
 
+- **Browser onboarding connection card and QR.** The setup form at `docs/flasher/` generates a 32-hex
+  device token with `crypto.getRandomValues` on load (a **Regenerate** button makes another, and the
+  field still accepts 16–64 hex or empty for the firmware's one-time printed token). After the
+  `provisioned …` acknowledgement it keeps the serial port open through the reboot, captures
+  `joined "<ssid>" ip=<ip>`, and renders a connection card with the IP, the MCP URL, the token with
+  **Copy**, Claude Code and `mcpServers` snippets, and a locally rendered QR code for the MCP URL.
+  `?demo=1` renders the card with sample values for layout checks and screenshots. The token is never
+  logged, stored, placed in a URL or included in the QR, and the QR library
+  (`qrcode-generator@1.4.4`, MIT) is vendored so the page makes no runtime network call. This is a
+  documentation/flasher change only — the firmware is untouched.
 - **DHCP hostname `cyd4agents` for LAN discovery.** `wifi.c` sets the STA netif hostname (DHCP option
   12) before the station starts, so the router lease shows `cyd4agents` and `cyd4agents.lan` resolves
   where the router registers leases in local DNS; a reservation on MAC `78:1c:3c:2c:62:e4` keeps the

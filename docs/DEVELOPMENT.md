@@ -93,8 +93,12 @@ If no token was ever set, the firmware generates a 32-hex-character token and pr
 `generated api token: …` once; use that as `<device-token>`. A `CYDTOKEN` line shorter than 16 or
 longer than 64 chars is rejected with a warning.
 
-Use a DHCP reservation so that URL is stable — there is no mDNS in v1 (D08). Re-provisioning is the
-fix for a typo; there is no captive portal.
+The board also announces the DHCP hostname `cyd4agents` (option 12), so its lease usually shows that
+name and `cyd4agents.lan` resolves where the router registers leases in local DNS; reserve MAC
+`78:1c:3c:2c:62:e4` so the address is stable. There is still **no mDNS** in v1 (D08), so the IP
+printed above is always the fallback. Re-provisioning is the fix for a typo; there is no captive
+portal. The browser flasher now generates a 32-hex device token and, after the reboot, reads
+`joined "<ssid>" ip=<ip>` to show a connection card (IP, MCP URL, token, agent snippets, QR).
 
 Home Assistant can also be configured at runtime without opening the serial console, which is the
 normal way an agent or a script provisions it after onboarding:

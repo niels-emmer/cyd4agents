@@ -22,7 +22,10 @@ presets and a polished UI. **0.2.3** replaces LVGL's fixed 64 KB pool with the E
 ([D16](docs/decisions/D16-lvgl-clib-malloc.md)) and ships the security quick wins: `/debug/*` is
 compiled out of release images, the MCP heap guard re-checks the decoded tool name, one blocking wait
 runs at a time, `/health` is `{ok,uptime}` only, and the secret scan covers the device token.
-**Home Assistant is configured** on the accepted reference unit, and the **event
+**0.2.4** adds LAN onboarding without mDNS: the browser flasher generates a device token and ends
+with a connection card (IP, MCP URL, copyable token, agent snippets and a QR code), and the board
+announces the DHCP hostname `cyd4agents` (D08), exposed in `device_status`, discovery and the status
+sheet. **Home Assistant is configured** on the accepted reference unit, and the **event
 ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
 is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 

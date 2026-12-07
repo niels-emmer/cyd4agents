@@ -8,8 +8,8 @@ exercised; the image the board runs is the audited image.
 
 > **Historical record.** This section documents the v3 audit at `7cf6559`/`68f6bfa` and the 0.1.0
 > device evidence below. Its 18-tool count, rich `/health` body (`{fw,ip,heap,wifi,uptime}`) and
-> always-available `/debug/*` describe that image, not 0.2.3; see the security quick-wins section at
-> the end for the current state.
+> always-available `/debug/*` describe that image, not 0.2.3 or 0.2.4; see the security quick-wins
+> section and the 0.2.4 note at the end for the current state.
 
 Branches merged on top of `main` (`7cf6559`):
 

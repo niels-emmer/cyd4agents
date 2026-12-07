@@ -37,4 +37,4 @@
 #define BOARD_LCD_BUF_BYTES (BOARD_LCD_H_RES * BOARD_LCD_BUF_LINES * 2)
 _Static_assert(BOARD_LCD_BUF_BYTES <= 15 * 1024, "draw buffer exceeds the I1 bound");
 
-#define CYD_FW_VERSION "0.2.3"
+#define CYD_FW_VERSION "0.2.4"

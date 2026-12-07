@@ -44,6 +44,19 @@ If the simulator ever needs `pngjs`, or provisioning adds `serialport`, pin the 
 the license here, and keep it in `devDependencies` — never `dependencies`. If a proposed dependency
 can be replaced by twenty lines of `node:fs` or a shell command, it is not added.
 
+## Vendored in the browser flasher (served, not shipped to the device)
+
+The static page under `docs/flasher/` runs no build step and fetches nothing at runtime, so the two
+browser libraries it needs are committed as pinned single files, each with its license beside it.
+
+| Package | Pin | License | Use |
+|---|---|---|---|
+| `esp-web-tools` | `10.5.2` (self-contained `install-button.js`) | Apache-2.0 | Web Serial flashing of the three build artifacts |
+| `qrcode-generator` | `1.4.4` (`vendor/qrcode/qrcode.js`) | MIT | Renders the MCP-URL QR in the connection card |
+
+Both are vendored verbatim, loaded as local scripts, and never call a CDN; `docs/flasher/README.md`
+records the SHA-256 of each file and the update procedure.
+
 ## Deliberately absent
 
 - **No Node runtime dependency.** `package.json`, if it exists at all, holds scripts and dev tooling.
@@ -52,7 +65,8 @@ can be replaced by twenty lines of `node:fs` or a shell command, it is not added
   has no PSRAM and HA must be plain HTTP on the LAN (D07).
 - **No web framework / JSON library.** The parser is in-place and bounded (I3); a general JSON
   library would allocate and grow the image.
-- **No mDNS responder.** It did not fit on the prior board and has no consumer here (D08).
+- **No mDNS responder.** Measured at ~50 KB static DRAM would consume the post-D16 heap recovery; v1
+  uses a DHCP hostname plus a reservation instead (D08).
 - **No screenshot/image codec.** The device never encodes an image (D10).
 - **No database / ORM.** State is NVS + two SPIFFS slots.
 - **No MQTT client.** HA is reached over its REST API; MQTT would add a broker dependency and a
