@@ -1,0 +1,31 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 79 },
+  "screen": {
+    "title": "Escapes",
+    "theme": "slate",
+    "rows": [
+      {
+        "id": "deg",
+        "type": "status",
+        "label": "Living",
+        "value": "21.5",
+        "unit": "\u00b0C",
+        "tone": "ok"
+      },
+      {
+        "id": "outside",
+        "type": "status",
+        "label": "Outside",
+        "value": "-3.0",
+        "unit": "\u00b0C",
+        "tone": "muted"
+      },
+      {
+        "id": "note",
+        "type": "message",
+        "sender": "Cyd",
+        "text": "\u2022 build 214 passed"
+      }
+    ]
+  }
+}

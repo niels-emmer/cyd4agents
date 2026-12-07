@@ -39,6 +39,58 @@ static int hex_digit(char c) {
     return -1;
 }
 
+// Reads the four hex digits of a \u escape. Returns false on a truncated or non-hex escape.
+static bool read_hex4(cyd_json_t *json, unsigned *out) {
+    unsigned value = 0;
+    for (int i = 0; i < 4; i++) {
+        if (json->p >= json->end) {
+            return false;
+        }
+        const int digit = hex_digit(*json->p++);
+        if (digit < 0) {
+            return false;
+        }
+        value = (value << 4) | (unsigned)digit;
+    }
+    *out = value;
+    return true;
+}
+
+// Encodes one code point as UTF-8. Returns the byte count (1-4). The baked Montserrat fonts carry
+// U+00B0 (degree) and U+2022 (bullet), so a decoded escape renders instead of showing a box.
+static size_t utf8_encode(unsigned cp, char out[4]) {
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+// Appends `n` bytes only when the whole sequence plus the terminating NUL fits. A sequence that does
+// not fit is dropped whole (never a partial UTF-8 character), matching the single-byte rule below.
+static void emit_bytes(char *out, size_t cap, size_t *used, const char *bytes, size_t n) {
+    if (out == NULL || *used + n + 1 > cap) {
+        return;
+    }
+    memcpy(out + *used, bytes, n);
+    *used += n;
+}
+
 static bool read_escape(cyd_json_t *json, char *out, size_t cap, size_t *used) {
     if (json->p >= json->end) {
         return false;
@@ -68,32 +120,32 @@ static bool read_escape(cyd_json_t *json, char *out, size_t cap, size_t *used) {
             break;
         case 'u': {
             unsigned value = 0;
-            for (int i = 0; i < 4; i++) {
-                if (json->p >= json->end) {
+            if (!read_hex4(json, &value)) {
+                return false;
+            }
+            if (value >= 0xD800 && value <= 0xDBFF) {
+                // A high surrogate is only valid with its low half: two escapes, one code point.
+                if (json->end - json->p < 2 || json->p[0] != '\\' || json->p[1] != 'u') {
                     return false;
                 }
-                const int digit = hex_digit(*json->p++);
-                if (digit < 0) {
+                json->p += 2;
+                unsigned low = 0;
+                if (!read_hex4(json, &low) || low < 0xDC00 || low > 0xDFFF) {
                     return false;
                 }
-                value = (value << 4) | (uint32_t)digit;
+                value = 0x10000u + ((value - 0xD800u) << 10) + (low - 0xDC00u);
+            } else if (value >= 0xDC00 && value <= 0xDFFF) {
+                return false; // a lone low surrogate has no character to stand for
             }
-            if (value < 0x80) {
-                decoded = (char)value;
-            } else {
-                // The shipped fonts are ASCII; a non-ASCII escape becomes '?' rather than broken
-                // UTF-8 the renderer would draw as a box.
-                decoded = '?';
-            }
-            break;
+            char bytes[4];
+            const size_t n = utf8_encode(value, bytes);
+            emit_bytes(out, cap, used, bytes, n);
+            return true;
         }
         default:
             return false; // invalid escape
     }
-    if (out != NULL && *used + 1 < cap) {
-        out[*used] = decoded;
-        (*used)++;
-    }
+    emit_bytes(out, cap, used, &decoded, 1);
     return true;
 }
 
