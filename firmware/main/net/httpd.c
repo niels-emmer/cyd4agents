@@ -821,11 +821,11 @@ static esp_err_t not_found(httpd_req_t *req) {
 // agent or a human can discover it before it has a token.
 
 static esp_err_t discovery_get(httpd_req_t *req) {
-    char body[220];
+    char body[240];
     snprintf(body, sizeof(body),
              "{\"name\":\"cyd4agents\",\"mcp\":\"/mcp\",\"protocol\":\"2025-06-18\","
-             "\"auth\":\"bearer\",\"health\":\"/health\",\"tools\":%d}",
-             CYD_MCP_TOOL_COUNT);
+             "\"auth\":\"bearer\",\"health\":\"/health\",\"hostname\":\"%s\",\"tools\":%d}",
+             CYD_WIFI_HOSTNAME, CYD_MCP_TOOL_COUNT);
     return send_json(req, "200 OK", body);
 }
 

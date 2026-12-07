@@ -38,6 +38,7 @@ static void refresh_status(void) {
         snprintf(status.ip, sizeof(status.ip), "%s", ip);
     }
     status.ha = cyd_ha_connected();
+    snprintf(status.hostname, sizeof(status.hostname), "%s", cyd_wifi_hostname());
     status.heap_kb = (int)(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024);
     status.free_block_kb = (int)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024);
     status.uptime_sec = (uint32_t)(esp_timer_get_time() / 1000000LL);

@@ -117,7 +117,13 @@ On the next boot the device prints where it is:
 joined "<ssid>" ip=<cyd-ip> http://<cyd-ip>/mcp
 ```
 
-and, on first boot with no token set, prints a generated `api token: <32 hex chars>` once. **Write the IP and token down** — you will point your agent at them. There is **no mDNS** in v1, so the address is the IP the router gave it; set a DHCP reservation to keep it stable.
+and, on first boot with no token set, prints a generated `api token: <32 hex chars>` once. **Write the IP and token down** — you will point your agent at them.
+
+**Finding it again.** The device asks the router for the DHCP hostname `cyd4agents`, so its lease
+usually shows that name. On a router that registers leases in local DNS, `cyd4agents.lan` resolves;
+on any router, add a DHCP reservation for the device MAC **`78:1c:3c:2c:62:e4`** (printed on the
+installer card) so the lease never moves. There is **no mDNS** in v1: if neither the name nor local
+DNS works, the IP on the console is the fallback. See [D08](docs/decisions/D08-provision-over-serial-no-captive-portal-no-mdns.md).
 
 The full walkthrough — toolchain details, offsets, the simulator and host tests — is in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
@@ -129,7 +135,7 @@ The device speaks **MCP Streamable HTTP** (JSON-RPC 2.0) at:
 http://<cyd-ip>/mcp        Authorization: Bearer <device-token>
 ```
 
-Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth and tool count before a client has a token).
+Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth, DHCP hostname and tool count before a client has a token).
 
 Once connected, the **19 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 9-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
 
@@ -213,7 +219,7 @@ An agent cannot supply colours or coordinates; a theme is a preset name, never a
 
 - **LAN only, plain HTTP.** The board uses a bearer token but no TLS — it has no PSRAM to spare. Do not expose it to the internet; run it on a trusted network.
 - **Updates are over USB.** There is no OTA partition; a new firmware is `npm run fw:build` then `npm run fw:flash`.
-- **No mDNS.** The device prints its IP; give it a DHCP reservation so the address does not move.
+- **No mDNS.** Discovery is a DHCP hostname (`cyd4agents`, so `cyd4agents.lan` where the router provides local DNS) plus a DHCP reservation on MAC `78:1c:3c:2c:62:e4`; the IP is the fallback.
 - **Text and a small set of built-in symbols.** There are no custom icons, images or free-text input yet.
 - **No chunked request bodies.** The embedded HTTP server answers `Transfer-Encoding: chunked` with `501`, so a client that chunks large POSTs cannot send a whole screen; keep the body measurable (`Content-Length`) or use `screen_edit` one row at a time.
 - **One screen, one question at a time.** A new screen replaces the last (last writer wins), and a new `ask` replaces a pending one.

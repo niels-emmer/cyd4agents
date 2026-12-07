@@ -129,7 +129,7 @@ Names, argument shapes and result shapes are exactly these. There are 19; `tools
 | | `ha_scenes` | — | `[{entity,name}]` |
 | | `ha_config_get` | — | `{url,configured,hasToken}` |
 | | `ha_config_set` | `{url?,token?}` | `{url,configured,hasToken}` |
-| System | `device_status` | — | `{fw,ip,heap,freeBlock,wifi,ha,rev,pendingPrompt}` |
+| System | `device_status` | — | `{fw,ip,hostname,ssid,uptimeSec,heap,freeBlock,wifi,ha,haUrl,rev,pendingPrompt}` |
 | | `set_brightness` | `{percent}` | `{ok}` |
 | Meta | `help` | `{section?}` | `{section,guide}` |
 
@@ -412,17 +412,18 @@ called when the human asked for it.
 No arguments.
 
 ```json
-{"fw":"0.2.3","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
- "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
+{"fw":"0.2.3","ip":"192.168.1.42","hostname":"cyd4agents","ssid":"home","uptimeSec":3600,
+ "heap":79120,"freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
  "rev":7,"pendingPrompt":null}
 ```
 
 `heap` is free heap and `freeBlock` the largest free block, both in bytes. `ssid` is the configured
-WiFi network name (never the password). `uptimeSec` is whole seconds since boot. `haUrl` is the
-configured Home Assistant base URL; the HA token is **never** included. `wifi` and `ha` are JSON
-**booleans** (`ha` is `false` when unconfigured *or* the most recent HA HTTP call failed; `ha_states`'
-`503` distinguishes "not configured"). `pendingPrompt` is `null` or `{"id":<integer>}` (the full
-question is not included).
+WiFi network name (never the password). `hostname` is the DHCP hostname announced on the STA netif
+(`cyd4agents`; see D08) — the lease name, not a live mDNS record. `uptimeSec` is whole seconds since
+boot. `haUrl` is the configured Home Assistant base URL; the HA token is **never** included. `wifi`
+and `ha` are JSON **booleans** (`ha` is `false` when unconfigured *or* the most recent HA HTTP call
+failed; `ha_states`' `503` distinguishes "not configured"). `pendingPrompt` is `null` or
+`{"id":<integer>}` (the full question is not included).
 
 #### `set_brightness`
 
@@ -465,7 +466,7 @@ returns state or a credential.
 |---|---|
 | `GET /health` | `{"ok":true,"uptime":<seconds>}` — liveness only; firmware/IP/heap/WiFi detail is behind the gate (`device_status`) |
 | `GET /` | a minimal HTML landing page describing the device and pointing at `/mcp`, `/health`, `/.well-known/mcp.json` |
-| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}` |
+| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":19}` |
 
 Every other route, including the catch-all, passes the bearer gate. Unknown paths therefore return
 `401` without a token and `404` only when authenticated.
@@ -576,10 +577,11 @@ unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime 
 numbers; the firmware stores them as thousandths internally (the same representation as `stepper`).
 
 Tapping the bottom-right status-strip cluster (the WiFi/HA/alert area) opens a device status sheet
-with SSID, IP, firmware, uptime, free heap/largest block, HA status and URL, the screen revision and
-the pending prompt. It reads the same facts as `device_status`; the HA token is never shown. Close
-and a backdrop tap both dismiss it. The panel redraws only when the model, the status strip or the
-interaction state changes, so a static screen (and a message row) does not flicker on the heartbeat.
+with SSID, the DHCP hostname and IP together on one Network line, firmware, uptime, free heap/largest
+block, HA status and URL, the screen revision and the pending prompt. It reads the same facts as
+`device_status`; the HA token is never shown. Close and a backdrop tap both dismiss it. The panel
+redraws only when the model, the status strip or the interaction state changes, so a static screen
+(and a message row) does not flicker on the heartbeat.
 
 `tone` is `ok` (green), `warn` (amber), `err` (red) or `muted` (grey). Unknown `tone` is a `400`.
 `multi_status` items accept `tone` too.
@@ -691,7 +693,7 @@ curl -s http://<ip>/health
 # {"ok":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
-# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}
+# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":19}
 ```
 
 ### Set a screen over REST

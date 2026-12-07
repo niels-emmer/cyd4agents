@@ -90,6 +90,7 @@ void cyd_presence_set(const char *agent, const char *state, const char *detail) 
     (void)detail;
 }
 const char *cyd_wifi_ip_string(void) { return "192.168.1.50"; }
+const char *cyd_wifi_hostname(void) { return "cyd4agents"; }
 const char *cyd_wifi_ssid(void) { return "Home \"Net\""; }
 size_t heap_caps_get_free_size(uint32_t caps) {
     (void)caps;
@@ -137,6 +138,7 @@ int main(void) {
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(out, "\"fw\":\"" CYD_FW_VERSION "\"");
     CHECK_CONTAINS(out, "\"ip\":\"192.168.1.50\"");
+    CHECK_CONTAINS(out, "\"hostname\":\"cyd4agents\"");
     CHECK_CONTAINS(out, "\"ssid\":\"Home \\\"Net\\\"\"");  // escaped, still valid JSON
     CHECK_CONTAINS(out, "\"uptimeSec\":93");
     CHECK_CONTAINS(out, "\"heap\":12345");

@@ -1540,8 +1540,14 @@ static void build_status_modal(void) {
 
     char line[128];
     add_info_row(card, "SSID", s_status.ssid[0] != '\0' ? s_status.ssid : "-", t->text);
-    add_info_row(card, "IP", s_status.ip[0] != '\0' ? s_status.ip : "offline",
-                 s_status.wifi ? t->text : t->err);
+    // Hostname and address share one row: the sheet has no vertical room for a ninth line, and the
+    // discovery name is most useful right next to the IP it resolves to.
+    if (s_status.wifi) {
+        snprintf(line, sizeof(line), "%s (%s)", s_status.hostname, s_status.ip);
+    } else {
+        snprintf(line, sizeof(line), "%s (offline)", s_status.hostname);
+    }
+    add_info_row(card, "Network", line, s_status.wifi ? t->text : t->err);
     snprintf(line, sizeof(line), "%s  rev %lu", s_status.fw[0] != '\0' ? s_status.fw : "0",
              (unsigned long)cyd_model_rev());
     add_info_row(card, "Firmware", line, t->text);

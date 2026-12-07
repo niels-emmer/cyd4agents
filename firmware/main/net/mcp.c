@@ -185,7 +185,7 @@ static const char TOOLS_JSON[] =
     "\"properties\":{\"url\":{\"type\":\"string\",\"maxLength\":96,\"description\":\"Plain http:// base URL,"
     " e.g. http://homeassistant.local:8123.\"},\"token\":{\"type\":\"string\",\"maxLength\":256,"
     "\"description\":\"HA long-lived access token (write-only).\"}}}},{\"name\":\"device_status\","
-    "\"description\":\"Firmware, IP, WiFi SSID, uptimeSec, free heap, WiFi and HA health, haUrl (never the token),"
+    "\"description\":\"Firmware, IP, DHCP hostname, WiFi SSID, uptimeSec, free heap, WiFi and HA health, haUrl (never the token),"
     " screen rev and pendingPrompt. Use before a large screen or to see whether a prompt is pending.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},"
     "{\"name\":\"set_brightness\","

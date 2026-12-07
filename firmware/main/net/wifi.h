@@ -54,6 +54,11 @@ uint32_t cyd_wifi_backoff_ms(void);
 // device without catching the boot log.
 const char *cyd_wifi_ip_string(void);
 
+// The DHCP hostname announced on the STA netif (DHCP option 12). It is fixed and costs no heap; the
+// router's lease (and local DNS, when the router registers it) can name the device `cyd4agents`.
+#define CYD_WIFI_HOSTNAME "cyd4agents"
+const char *cyd_wifi_hostname(void);
+
 // The configured SSID (never the password). Empty string before credentials are loaded.
 const char *cyd_wifi_ssid(void);
 

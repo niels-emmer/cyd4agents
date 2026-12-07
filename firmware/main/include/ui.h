@@ -23,6 +23,7 @@ typedef enum {
 typedef struct {
     bool wifi;
     char ip[16];
+    char hostname[33];
     bool ha;
     int heap_kb;
     char ssid[33];
