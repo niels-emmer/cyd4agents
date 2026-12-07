@@ -20,6 +20,7 @@ the PPM capture workflow, is [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md).
 | What the panel actually shows | `curl -s -o /tmp/cyd.ppm http://<ip>/debug/screen.ppm -H "Authorization: Bearer <device-token>"` (P6 320×240; **dev build only**) |
 | Replay a tap without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"ok"}'` (**dev build only**) |
 | Answer a pending prompt without touching the glass | `curl -s -X POST http://<ip>/debug/click … -d '{"id":"<option-id>"}'` (**dev build only**; this is why it is not in a release image) |
+| Open or close the device status sheet | `curl -s -X POST http://<ip>/debug/click … -d '{"id":"status"}'` (**dev build only**) |
 | Why a request failed | the response body (`400` names the field; `401` means the token; `405` means the wrong method) |
 
 Only one process may hold the serial port. A stray `screen` session is the most common cause of

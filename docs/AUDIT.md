@@ -240,3 +240,47 @@ once with NVS/SPIFFS preserved. Verified on the accepted unit: fw 0.2.3; `/healt
 absent (404 with token, 401 unauthenticated); uptime monotonic, no reboot. Heap: 88,636 free /
 51,200 block on a 1-row idle screen and 74–81 KB free on a 5-row dashboard (the HA poll allocates
 transiently); D16 records 85,324/59,392 on its build.
+
+---
+
+## 0.2.4 — browser onboarding card and DHCP hostname
+
+Two branches merged into `main` for this release:
+
+- `ao/flasher-onboarding/root` (`9e65b2b`) — the static setup page generates a 32-hex device token,
+  keeps reading the serial port through the reboot to capture `joined "<ssid>" ip=<ip>`, and renders a
+  connection card (IP, MCP URL, token copy, Claude Code/`mcpServers` snippets, local QR). Docs/flasher
+  only; the firmware is untouched.
+- `ao/dhcp-hostname/root` (`40c234d`) — the STA netif announces DHCP hostname `cyd4agents` (option 12),
+  `device_status` and `/.well-known/mcp.json` expose `hostname`, and the status sheet shows
+  `Network: cyd4agents (<ip>)`. D08 is revised: mDNS stays out (~50 KB static DRAM), the reservation
+  MAC is documented.
+
+Commands run for this round:
+
+```
+npm run fw:test                          # 14 binaries, 1201 checks, 0 failures
+npm run sim:check                        # 17 fixtures, 320x240, 0 pixels differ
+npm run check:docs                       # clean (70 markdown files)
+npm run check:secrets                    # clean
+node --test docs/flasher/setup.test.mjs  # 8 pass, 0 fail
+npm run fw:build                         # release; 1,489,504 bytes, 607,648 (29%) free; 0 /debug/ strings
+```
+
+**Integration result (0.2.4).** The release image was flashed with NVS/SPIFFS preserved and the
+published flasher artifact is that image. Verified on the accepted unit at `192.168.101.220`: fw
+0.2.4; `/api/device` and `/.well-known/mcp.json` both report `hostname:"cyd4agents"`; SSID, HA config
+and the device token were unchanged across the flash, and HA answered live (`climate.office_office`
+at 17.0 °C); 19 tools; `help section=rows` returns all 9 row types; `screen_set` and `screen_edit`
+(theme change, add/delete row) with the cached "Office" screen restored; slate, paper and contrast all
+rendered; `/debug/*` absent from the release image (404 with a token).
+
+The status sheet was captured from a temporary `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y` image using
+`POST /debug/click {"id":"status"}` and `GET /debug/screen.ppm`: it renders
+`Network  cyd4agents (192.168.101.220)` on one line inside the card with no clipping. The release
+image was then reflashed and re-verified (fw, hostname, 19 tools, `/debug/*` 404). Uptime increased
+monotonically throughout with no reboot.
+
+The router's own lease/hostname table cannot be read from this host, so the device's report of
+`hostname` (and the DHCP option it sends) is the evidence available in this session; the reservation
+MAC `78:1c:3c:2c:62:e4` is documented for the router-side step.
