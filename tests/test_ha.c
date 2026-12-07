@@ -15,6 +15,8 @@ extern const char *stub_http_url(void);
 extern const char *stub_http_auth(void);
 extern const char *stub_http_post(void);
 extern int stub_http_call_count(void);
+extern const char *stub_ui_last_toast(void);
+extern void stub_ui_reset_toast(void);
 
 static void check_request_charset(void) {
     // domain/service: [a-z0-9_]+
@@ -475,6 +477,71 @@ static void check_connected(void) {
     CHECK(!cyd_ha_connected());
 }
 
+// H2: the tap path queues the HA service call and returns without doing any I/O. The host drain runs
+// the same request the device worker would, and maps a failure to the caller's toast.
+static void check_async(void) {
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
+    cyd_ha_test_async_reset();
+    stub_http_reset();
+    stub_ui_reset_toast();
+
+    // Enqueue is offline: no network request, one job pending.
+    CHECK_EQ_INT(cyd_ha_call_async("light", "toggle", "light.desk_light", NULL, "Toggle failed"),
+                 ESP_OK);
+    CHECK_EQ_INT(stub_http_call_count(), 0);
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 1);
+    CHECK_STR(stub_ui_last_toast(), "");
+
+    // Drain builds the same URL/body as the synchronous path and a success raises no toast.
+    stub_http_set_response("[]", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_OK);
+    CHECK_STR(stub_http_url(), "http://192.168.1.10:8123/api/services/light/toggle");
+    CHECK_CONTAINS(stub_http_post(), "\"entity_id\":\"light.desk_light\"");
+    CHECK_STR(stub_http_auth(), "Bearer tok");
+    CHECK_STR(stub_ui_last_toast(), "");
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 0);
+
+    // A failed call maps to the toast the caller supplied.
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_FAIL);
+    CHECK_EQ_INT(cyd_ha_call_async("scene", "turn_on", "scene.movie", NULL, "Scene failed"),
+                 ESP_OK);
+    CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_FAIL);
+    CHECK_STR(stub_ui_last_toast(), "Scene failed");
+
+    // A data object merges into the body exactly like the sync path.
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    stub_ui_reset_toast();
+    CHECK_EQ_INT(cyd_ha_call_async("climate", "set_temperature", "climate.living",
+                                   "{\"temperature\":21.5}", "Set failed"),
+                 ESP_OK);
+    CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_OK);
+    CHECK_CONTAINS(stub_http_post(), "\"entity_id\":\"climate.living\"");
+    CHECK_CONTAINS(stub_http_post(), "\"temperature\":21.5");
+
+    // The queue is bounded and FIFO; the fifth tap is refused, not silently blocked.
+    cyd_ha_test_async_reset();
+    for (int i = 0; i < 4; i++) {
+        CHECK_EQ_INT(cyd_ha_call_async("light", "toggle", "light.x", NULL, "x"), ESP_OK);
+    }
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 4);
+    CHECK_EQ_INT(cyd_ha_call_async("light", "toggle", "light.x", NULL, "x"), ESP_ERR_TIMEOUT);
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 4);
+    cyd_ha_test_async_reset();
+
+    // Unconfigured and invalid components are refused before anything is queued.
+    cyd_ha_test_set("", "");
+    CHECK_EQ_INT(cyd_ha_call_async("light", "toggle", "light.x", NULL, "x"),
+                 ESP_ERR_INVALID_STATE);
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
+    CHECK_EQ_INT(cyd_ha_call_async("Light", "toggle", "light.x", NULL, "x"),
+                 ESP_ERR_INVALID_ARG);
+    CHECK_EQ_INT(cyd_ha_call_async("light", "toggle", "light/x", NULL, "x"),
+                 ESP_ERR_INVALID_ARG);
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 0);
+}
+
 static void set_screen(const char *doc) {
     char err[128] = "";
     CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
@@ -578,6 +645,7 @@ int main(void) {
     check_format();
     check_config();
     check_http();
+    check_async();
     check_scenes();
     check_attribute();
     check_connected();

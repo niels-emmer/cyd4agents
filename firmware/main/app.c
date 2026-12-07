@@ -139,12 +139,14 @@ static void step_row(const cyd_row_t *row, int direction) {
             domain[dot - row->entity] = '\0';
         }
         snprintf(body, sizeof(body), "{\"%s\":%s}", row->field, data);
-        cyd_ha_call(domain, row->service, row->entity, body);
+        // Queue it: the tap handler must return without waiting on HA (I16).
+        cyd_ha_call_async(domain, row->service, row->entity, body, "Step failed");
     }
 }
 
-// Thermostat Apply: optimistically write the chosen target, then ask HA to set it. The poller
-// reconciles the displayed value on its next pass. A transport failure raises a brief toast.
+// Thermostat Apply: optimistically write the chosen target, then queue the HA set. The poller
+// reconciles the displayed value on its next pass; a transport failure raises a deferred toast from
+// the HA worker, so Apply never blocks the LVGL task (I16).
 static void climate_set_cb(const cyd_row_t *row, int32_t target_m, bool from_lvgl) {
     if (row == NULL) return;
     cyd_model_set_row_climate(row->id, row->climate.current_value_m, row->climate.current_unit,
@@ -155,22 +157,20 @@ static void climate_set_cb(const cyd_row_t *row, int32_t target_m, bool from_lvg
         char body[48];
         cyd_ui_format_milli(target_m, temp, sizeof(temp));
         snprintf(body, sizeof(body), "{\"temperature\":%s}", temp);
-        if (cyd_ha_call("climate", "set_temperature", row->entity, body) != ESP_OK) {
-            cyd_ui_toast("Set failed", CYD_TONE_ERR);
-        }
-        cyd_ui_sync(from_lvgl);
+        cyd_ha_call_async("climate", "set_temperature", row->entity, body, "Set failed");
     }
 }
 
-// Scene button: run scene.turn_on for the named entity; toast on an HA transport failure.
+// Scene button: queue scene.turn_on for the named entity; toast immediately only if it cannot be
+// queued (the HA worker toasts a later transport failure).
 static void scene_cb(const char *entity, bool from_lvgl) {
     if (entity == NULL || entity[0] == '\0') return;
-    esp_err_t result = ESP_ERR_INVALID_STATE;
+    esp_err_t queued = ESP_ERR_INVALID_STATE;
     if (cyd_ha_configured()) {
-        result = cyd_ha_call("scene", "turn_on", entity, NULL);
+        queued = cyd_ha_call_async("scene", "turn_on", entity, NULL, "Scene failed");
     }
     cyd_events_add("scene", "tap", "");
-    if (result != ESP_OK) {
+    if (queued != ESP_OK) {
         cyd_ui_toast("Scene failed", CYD_TONE_ERR);
     }
     cyd_ui_sync(from_lvgl);
@@ -210,7 +210,7 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
                     domain = "scene";
                     service = "turn_on";
                 }
-                cyd_ha_call(domain, service, row->action.entity, NULL);
+                cyd_ha_call_async(domain, service, row->action.entity, NULL, "Action failed");
             }
             break;
 
@@ -220,7 +220,7 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
             cyd_events_add(row->id, "toggle", on ? "on" : "off");
             if (row->entity[0] != '\0' && cyd_ha_configured()) {
                 const char *service = row->service[0] != '\0' ? row->service : "toggle";
-                cyd_ha_call("homeassistant", service, row->entity, NULL);
+                cyd_ha_call_async("homeassistant", service, row->entity, NULL, "Toggle failed");
             }
             break;
         }

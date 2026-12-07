@@ -1736,6 +1736,31 @@ void cyd_ui_toast(const char *text, cyd_tone_t tone) {
     s_toast_until_ms = cyd_events_now_ms() + 2000u;
 }
 
+// Requested from a non-LVGL task (the HA worker) when a queued tap action fails. Touching LVGL
+// directly from that task would race the renderer, so copy the text under the port lock and let
+// LVGL's async mechanism run the real toast on the LVGL task (the same pattern as /debug/click).
+static char s_deferred_toast_text[32];
+static cyd_tone_t s_deferred_toast_tone;
+
+static void deferred_toast_cb(void *arg) {
+    (void)arg;
+    cyd_ui_toast(s_deferred_toast_text, s_deferred_toast_tone);
+    cyd_ui_sync(true);
+}
+
+void cyd_ui_toast_async(const char *text, cyd_tone_t tone) {
+    if (text == NULL) {
+        return;
+    }
+    if (!lvgl_port_lock(1000)) {
+        return;
+    }
+    snprintf(s_deferred_toast_text, sizeof(s_deferred_toast_text), "%s", text);
+    s_deferred_toast_tone = tone;
+    lv_async_call(deferred_toast_cb, NULL);
+    lvgl_port_unlock();
+}
+
 bool cyd_ui_debug_control(const char *action) {
     if (action == NULL) {
         return false;

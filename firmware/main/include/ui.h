@@ -37,11 +37,12 @@ typedef struct {
 // from_lvgl is true when the UI already holds the LVGL lock (a tap handler).
 typedef void (*cyd_ui_action_cb_t)(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl);
 
-// A thermostat Apply. The renderer owns the modal; the action layer performs the HA call and the
-// optimistic model update. `row` is the snapshot the modal was opened with; `target_m` is the
-// clamped choice in thousandths.
+// A thermostat Apply. The renderer owns the modal; the action layer applies the optimistic model
+// update and queues the HA call (it must not block the LVGL task). `row` is the snapshot the modal
+// was opened with; `target_m` is the clamped choice in thousandths.
 typedef void (*cyd_ui_climate_cb_t)(const cyd_row_t *row, int32_t target_m, bool from_lvgl);
-// A scene_bar button tap. The action layer calls scene.turn_on (and may raise a toast on error).
+// A scene_bar button tap. The action layer queues scene.turn_on (and may raise a deferred toast on
+// error); it must not block the LVGL task.
 typedef void (*cyd_ui_scene_cb_t)(const char *entity, bool from_lvgl);
 
 void cyd_ui_init(void);
@@ -60,8 +61,12 @@ void cyd_ui_sync(bool already_locked);
 void cyd_ui_open_climate_modal(const cyd_row_t *row);
 void cyd_ui_open_status_modal(void);
 void cyd_ui_close_status_modal(void);
-// Show a short bottom toast (auto-clears on a later sync). Holds the lock like the other UI calls.
+// Show a short bottom toast (auto-clears on a later sync). The LVGL lock must already be held; used
+// by tap handlers and /debug/click.
 void cyd_ui_toast(const char *text, cyd_tone_t tone);
+// Thread-safe toast request for a task that is not the LVGL task (the HA worker): copies the text
+// and defers the render to the LVGL task. Never touches LVGL from the caller's thread.
+void cyd_ui_toast_async(const char *text, cyd_tone_t tone);
 // Development hook for /debug/click: handles the thermostat and status-modal pseudo ids.
 // Returns true when the id was consumed. Holds the lock via cyd_ui_sync(true).
 bool cyd_ui_debug_control(const char *action);

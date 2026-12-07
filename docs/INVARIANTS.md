@@ -155,9 +155,24 @@ opening the socket when `cyd_boot_net_ok(cyd_net_ready(), true)` fails, and `app
 poller only when the station started. `tests/test_status_wifi.c` pins the boot-order rule on the host.
 Device evidence: an NVS-erased board boots once and stays up 60 s+ (`docs/DEBUGGING.md`, F17).
 
+## Interaction
+
+**I16 — A tap never blocks the LVGL task on the network.** Every UI-initiated Home Assistant call
+(`toggle`, HA `action`/`ha_scene`, `stepper`, scene button, thermostat Apply) is queued to the HA
+worker and returns to the renderer immediately; the LVGL lock is never held across an
+`esp_http_client` request. The optimistic model update and the event-ring record happen first, a
+transport failure is reported by a deferred toast, and the poller reconciles the value. The blocking
+HA path stays only for the MCP/REST surfaces, which run on non-LVGL tasks.
+*Kept by ([D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md)):* `app.c` uses
+`cyd_ha_call_async()`, which copies the intended call into a fixed-size job on a bounded FIFO drained
+by the 8 KB `ha_http` worker (`net/ha.c`). The job owns its strings, so a screen change while it is
+queued cannot dangle, and `cyd_ui_toast_async()` defers any failure toast to the LVGL task. Host
+tests (`tests/test_ha.c`) prove enqueue performs no HTTP, the bound is enforced, and a failure maps
+to the caller's toast.
+
 ## How to use this file
 
-A reviewer checks the invariant that the change touches, not all fifteen. A change that requires
+A reviewer checks the invariant that the change touches, not all sixteen. A change that requires
 breaking one opens a decision first; a change that quietly bends one is a defect even if every test
 is green. Where a mechanism says "host test", that test is part of the same milestone's acceptance
 check in [`PLAN.md`](PLAN.md).

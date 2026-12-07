@@ -67,10 +67,10 @@ instead of resetting.
 
 | Trigger | File |
 |---|---|
-| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I15, each with the mechanism that keeps it true |
+| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I16, each with the mechanism that keeps it true |
 | Touching the HTTP/MCP contract, tool shapes, screen JSON, limits | [`docs/MCP-API.md`](docs/MCP-API.md) — the full wire contract |
 | Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
-| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D15 with rejected alternatives |
+| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D17 with rejected alternatives |
 | Setting up a machine, building, flashing, provisioning, testing over LAN | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 | Starting or ending any work session (docs + security audit ritual) | [`docs/PROCESS.md`](docs/PROCESS.md) |
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |

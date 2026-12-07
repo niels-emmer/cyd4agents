@@ -72,6 +72,16 @@ typedef struct {
 esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entity_id,
                       const char *data_json);
 
+// UI-originated service call: copies the call into a bounded queue drained by the HA worker and
+// returns immediately, so an LVGL tap handler never holds its lock across a network request. The
+// job owns its strings, so changing the screen while it is queued cannot invalidate it. `fail_toast`,
+// when non-NULL, is shown asynchronously if the call fails. Returns ESP_OK when queued;
+// ESP_ERR_INVALID_STATE when HA is unconfigured; ESP_ERR_INVALID_ARG on a bad component; or
+// ESP_ERR_NO_MEM/ESP_ERR_TIMEOUT when the worker cannot be created or the queue is full (a dropped
+// tap). Ordering between queued taps is FIFO.
+esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char *entity_id,
+                            const char *data_json, const char *fail_toast);
+
 // Reads one entity's state into `state` (fixed 48-byte field). `attributes`, when non-NULL, receives
 // the fixed attribute subset above.
 esp_err_t cyd_ha_get_state(const char *entity_id, char *state, size_t state_cap);
@@ -117,6 +127,11 @@ int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t
 void cyd_ha_test_set(const char *url, const char *token);
 // Host-test hook: run one poll cycle synchronously (the real poller is a task).
 void cyd_ha_test_poll_once(void);
+// Host-test hooks for the async tap queue: an enqueue performs no I/O; the test drains one job
+// explicitly through the same request path the device worker uses.
+int cyd_ha_test_async_pending(void);
+esp_err_t cyd_ha_test_async_run_one(void);
+void cyd_ha_test_async_reset(void);
 #endif
 
 // 5 s staggered poll of every entity-bound row; updates the model and reports changes. Polls

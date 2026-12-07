@@ -309,4 +309,21 @@ void nvs_close(nvs_handle_t handle) {
 void cyd_ui_sync(bool already_locked) {
     (void)already_locked;
 }
+
+// ha.c's async tap worker maps a transport failure to a deferred toast; record it so tests can
+// assert the failure mapping without an LVGL task.
+static char g_ui_toast[64];
+
+void cyd_ui_toast_async(const char *text, cyd_tone_t tone) {
+    (void)tone;
+    snprintf(g_ui_toast, sizeof(g_ui_toast), "%s", text != NULL ? text : "");
+}
+
+const char *stub_ui_last_toast(void) {
+    return g_ui_toast;
+}
+
+void stub_ui_reset_toast(void) {
+    g_ui_toast[0] = '\0';
+}
 #endif
