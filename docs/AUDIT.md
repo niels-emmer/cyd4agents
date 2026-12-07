@@ -285,3 +285,83 @@ monotonically throughout with no reboot.
 The router's own lease/hostname table cannot be read from this host, so the device's report of
 `hostname` (and the DHCP option it sends) is the evidence available in this session; the reservation
 MAC `78:1c:3c:2c:62:e4` is documented for the router-side step.
+
+---
+
+## 0.2.5 — unprovisioned boot fix and two-step onboarding
+
+Two branches merged into `main` with `--no-ff` for this release:
+
+- `ao/cyd-boot-loop/nvs-less-boot` (`0f19695`) — lwIP and the default event loop come up
+  unconditionally and once (`cyd_net_init()` in `net/wifi.c`, called first in `app_main()` and
+  idempotently inside `cyd_wifi_start()`); `cyd_httpd_start()` refuses with a logged
+  `ESP_ERR_INVALID_STATE` instead of opening a socket with no stack; the HA poller starts only when
+  the station did. Adds [I15](INVARIANTS.md) and F17 above.
+- `ao/flasher-onboarding-2/root` (`13a11a6`) — the flasher page opens on a two-step flow (Step 1
+  Flash, Step 2 Configure) behind a numbered rail, side by side on a desktop and stacked on a phone;
+  a finished install or the CTA scrolls to the form and focuses the SSID. `docs/flasher` only; the
+  firmware is untouched by it.
+
+Commands run for this round:
+
+```
+npm run fw:test                          # 14 binaries, 1206 checks, 0 failures
+npm run sim:check                        # 17 fixtures, 320x240, 0 pixels differ
+npm run check:docs                       # clean (70 markdown files)
+npm run check:secrets                    # clean
+node --test docs/flasher/setup.test.mjs  # 8 pass, 0 fail
+npm run fw:build                         # release; 1,489,824 bytes (0x16bba0), 29% free; 0 /debug/ strings
+```
+
+**Device verification (0.2.5).** The release image was flashed over 0.2.4 with NVS and SPIFFS
+preserved, and the published flasher artifact is that image.
+
+| Check | Result |
+|---|---|
+| Flash (`scripts/fw-flash.sh /dev/cu.usbserial-2014310`) | wrote + verified **1,489,824 bytes** at 0x10000, bootloader 26,048 B at 0x1000, table 3,072 B at 0x8000 |
+| fw + credentials after the flash | `{"fw":"0.2.5","ssid":"ndoo-juu","wifi":true,"ha":true,"haUrl":"http://192.168.101.252:8123"}` with no re-provisioning: WiFi, HA config and the device token all survived |
+| Dashboard | cached **"Office"** (slate; status + climate rows) restored on boot, `rev 1`, `pendingPrompt:null` |
+| MCP | `tools/list` → **19 tools** |
+| Release surface | `/debug/screen.ppm` → **404** with a token; `/api/device` without a token → **401** |
+
+**The unprovisioned boot — the release's reason to exist.** NVS at `0x9000`/`0x6000` (24,576 B,
+sha256 `d5f04d74…`) was read at 115200, the region erased with `erase_region`, and the console
+captured for **65 s** from the reboot:
+
+- exactly **one** `rst:` line: `rst:0x1 (POWERON_RESET)` — a normal cold boot;
+- **no** `assert failed`, **no** `SW_CPU_RESET`, no `Guru Meditation`/panic, no
+  `RTCWDT_BROWN_OUT_RESET`;
+- the boot log reads `cyd4agents 0.2.5 boot` → `restored cached screen rev=1` (1,237 ms) →
+  `tcp/ip stack ready` (1,536 ms) → `no credentials in NVS` → `httpd: HTTP + MCP listening on :80
+  (26 routes)`;
+- 11 heartbeats, uptime **0 → 60 s**, heap **145,152 → 145,156 B**, free block 110,592 B flat, `rev=1`,
+  `wifi=down ha=down` (no join, as expected with no credentials), one boot banner in the whole
+  capture;
+- exactly one `generated api token:` line — a blank NVS produced a fresh token, by design.
+
+This is the F17 failure gone: that image reset every ~2.6 s with `assert failed:
+tcpip_send_msg_wait_sem … rst:0xc (SW_CPU_RESET)` on the same NVS-less condition. **It is not a power
+supply fix.** A brownout would print `rst:0xf (RTCWDT_BROWN_OUT_RESET)` and none appeared; a larger
+PSU changes nothing about a missing `esp_netif_init()`.
+
+The NVS backup was then written back at 115200 and read back: 24,576 B, same sha256, `cmp` clean. The
+board rejoined (`ssid ndoo-juu`, `wifi true`, `ha true`, HA URL intact), the stored device token was
+accepted again, the "Office" dashboard returned at `rev 1`, and 19 tools were listed; a token-less
+request still returned 401.
+
+**Two-step onboarding page (0.2.5).** Served from `docs/flasher/` (the Pages root) and measured in
+headless Chromium over CDP at two viewports:
+
+| Check | Result |
+|---|---|
+| 1280×800 | `.flow` renders two 508 px columns; Step 1 and Step 2 both above the fold with the *Next: configure the board* CTA fully visible; `scrollWidth === clientWidth === 1280` |
+| 390×844 | one 342 px column; Step 2 starts 16 px below Step 1 (**stacked**); all five inputs 304 px inside the card; `scrollWidth === clientWidth === 390`, no horizontal overflow |
+| CTA (synthetic click) | at 390 it scrolls 726 px so Step 2 sits under the header, adds `is-active` and focuses `setup-ssid`; at 1280 nothing scrolls |
+| Installer finish (synthetic `closed` with `_installState.state = "finished"`) | `install-state` → **Flashed**, `setup-step-state` → **Next**, rail current → **Configure**, same scroll + focus |
+| `?demo=1` | connection card with the *Demo preview* badge, sample IP `192.168.1.42`, MCP endpoint, token and Copy buttons, Claude Code / `mcpServers` snippets, QR **SVG** rendered |
+| Labels | hero `v0.2.5`, install card `cyd4agents 0.2.5 · 4 MB`, release link `Release v0.2.5`, `meta`/`og:description` at v0.2.5, `manifest.json` **0.2.5** |
+| Console | no errors or warnings at either width |
+
+No token was printed: the device token and HA token were read from the 0600 files into shell
+variables and used only in `Authorization` headers; the captured blank-NVS boot log was inspected without
+printing its token line.
