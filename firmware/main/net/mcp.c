@@ -171,12 +171,17 @@ static const char TOOLS_JSON[] =
     "\"description\":\"Set the panel backlight 0-100 percent. Persisted in NVS across reboot. Returns {ok}.\","
     "\"inputSchema\":{\"type\":\"object\",\"required\":[\"percent\"],\"additionalProperties\":false,"
     "\"properties\":{\"percent\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}}}},{\"name\":\"help\","
-    "\"description\":\"Return a compact usage guide: screen JSON shape, theme presets, row types, action kinds, limits,"
-    " the tool list,"
-    " and how to connect an MCP client. Use it when unsure how to call the other tools. Optional section: screen|ro"
-    "ws|actions|tools|client|auth|all (default all).\",\"inputSchema\":{\"type\":\"object\","
+    "\"description\":\"Return the on-device usage guide, so you can drive the device without leaving it."
+    " section=all (default) covers the screen JSON shape, theme presets, row types, action kinds, limits, the tool"
+    " list, client connection recipes and auth. section=rows returns the full 9-row-type reference - status,"
+    " action, toggle, stepper, divider, climate, multi_status, scene_bar, message - with each type's fields,"
+    " limits and what a tap does. Other sections: screen, actions, tools, client, auth. Use it when unsure how to"
+    " call another tool or what to draw.\",\"inputSchema\":{\"type\":\"object\","
     "\"additionalProperties\":false,\"properties\":{\"section\":{\"type\":\"string\",\"enum\":[\"screen\",\"rows\","
-    "\"actions\",\"tools\",\"client\",\"auth\",\"all\"],\"default\":\"all\"}}}}]}";
+    "\"actions\",\"tools\",\"client\",\"auth\",\"all\"],\"default\":\"all\","
+    "\"description\":\"rows = the 9 row types with fields, limits and tap behaviour; all = the whole guide;"
+    " screen = screen JSON and theme; actions = action kinds; tools = the tool list; client = connection"
+    " recipes; auth = bearer rules.\"}}}}]}";
 
 static void append_escaped(char *out, size_t cap, size_t *used, const char *text) {
     for (const char *p = text; *p != '\0' && *used + 2 < cap; p++) {

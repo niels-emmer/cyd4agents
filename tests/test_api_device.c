@@ -1,6 +1,6 @@
-// device_status (/api/device) shape: the WiFi SSID, uptimeSec and HA URL are added, the HA token is
-// never present, and the existing fields keep their names and types. The whole tool is driven
-// through cyd_api_call(), so the real format string is what is under test.
+// Device-facing api.c tools through cyd_api_call(): device_status (/api/device) — the WiFi SSID,
+// uptimeSec and HA URL are added and the HA token is never present; and help — every section fits the
+// 4096-byte buffer mcp.c allocates for one MCP tool result.
 #include <stdint.h>
 #include <string.h>
 
@@ -100,6 +100,27 @@ static cyd_api_result_t status(char *out, size_t cap, char *err, size_t err_cap)
     return cyd_api_call("device_status", "{}", 2, out, cap, err, err_cap);
 }
 
+// --- help ---------------------------------------------------------------------------------------
+// mcp.c calls cyd_api_call() into a malloc(4096) result buffer (firmware/main/net/mcp.c), so a guide
+// that outgrew 4096 would answer -32603 or lose its tail. The rows guide is the big one: the full
+// 9-row-type table an agent asks for when it wants to know what it can draw.
+#define HELP_CAP 4096
+
+static int count_char(const char *text, char wanted) {
+    int seen = 0;
+    for (const char *p = text; *p != '\0'; p++) {
+        if (*p == wanted) seen++;
+    }
+    return seen;
+}
+
+static cyd_api_result_t help_section(const char *section, char *out, size_t cap, char *err,
+                                     size_t err_cap) {
+    char args[48];
+    const int len = snprintf(args, sizeof(args), "{\"section\":\"%s\"}", section);
+    return cyd_api_call("help", args, (size_t)len, out, cap, err, err_cap);
+}
+
 int main(void) {
     char out[1024];
     char err[128];
@@ -133,6 +154,45 @@ int main(void) {
     CHECK_EQ_INT(cyd_ha_get_state("light.desk_light", state, sizeof(state)), ESP_OK);
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(out, "\"ha\":true");
+
+    // Every help section is built into the same 4096-byte result buffer an MCP tools/call uses.
+    static const char *const sections[] = {"all",   "rows",  "screen",  "actions",
+                                          "tools", "client", "auth"};
+    char guide[HELP_CAP];
+    for (size_t i = 0; i < sizeof(sections) / sizeof(sections[0]); i++) {
+        memset(guide, 0, sizeof(guide));
+        CHECK_EQ_INT(help_section(sections[i], guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+        CHECK(strlen(guide) > 0);
+        CHECK(strlen(guide) + 1 < sizeof(guide));  // fits, so no truncation and no -32603
+        CHECK_CONTAINS(guide, "\"guide\":\"");
+        // No-double-quote convention: the 8 structural quotes are all the result may contain, so the
+        // guide is emitted unescaped and the tool-result JSON stays valid.
+        CHECK_EQ_INT(count_char(guide, '"'), 8);
+        // Newlines are the two-byte \\n sequence, never a raw control character in the JSON string.
+        CHECK(strchr(guide, '\n') == NULL);
+    }
+
+    // The rows section is the full 9-type reference: every type named, with the tap behaviour an
+    // agent needs to choose between them.
+    CHECK_EQ_INT(help_section("rows", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+    CHECK_CONTAINS(guide, "\"section\":\"rows\"");
+    static const char *const types[] = {"status",  "action",  "toggle", "stepper", "divider",
+                                        "climate", "multi_status", "scene_bar", "message"};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        CHECK_CONTAINS(guide, types[i]);
+    }
+    CHECK_CONTAINS(guide, "thermostat sheet");   // climate tap
+    CHECK_CONTAINS(guide, "scene.turn_on");      // scene_bar tap
+    CHECK_CONTAINS(guide, "row_update");         // message text patch
+    CHECK(strlen(guide) < sizeof(guide));
+
+    // The whole guide points at the full table instead of repeating it, and an unknown section falls
+    // back to it rather than erroring.
+    CHECK_EQ_INT(help_section("all", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+    CHECK_CONTAINS(guide, "\"section\":\"all\"");
+    CHECK_CONTAINS(guide, "help section=rows");
+    CHECK_EQ_INT(help_section("bogus", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+    CHECK_CONTAINS(guide, "\"section\":\"all\"");
 
     TEST_SUMMARY();
 }
