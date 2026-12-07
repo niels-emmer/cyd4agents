@@ -366,8 +366,8 @@ called when the human asked for it.
 No arguments.
 
 ```json
-{"fw":"0.1.0","ip":"192.168.101.220","ssid":"home","uptimeSec":3600,"heap":79120,
- "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.101.252:8123",
+{"fw":"0.1.0","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
+ "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
  "rev":7,"pendingPrompt":null}
 ```
 
@@ -629,7 +629,7 @@ separate `data` field in v1. Tool-level failures are different: they are HTTP `2
 
 ```sh
 curl -s http://<ip>/health
-# {"fw":"0.1.0","ip":"192.168.101.220","heap":79120,"wifi":true,"uptime":93}
+# {"fw":"0.1.0","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
 # {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":18}

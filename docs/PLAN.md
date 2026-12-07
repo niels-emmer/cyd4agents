@@ -9,7 +9,7 @@ compiles; it is done when its check passes on the real device where the check re
 
 **Repository state (v3 integration):** firmware + docs + host tests + simulator exist and the
 firmware is accepted on hardware (board live on the LAN, `/health` returns live heap; HA configured
-at `http://192.168.101.252:8123`). The v2 integration merged five worker branches
+at `http://<ha-host>:8123`). The v2 integration merged five worker branches
 (the two-slot store, HA validation/attrs/config, the optional hidden title bar, the HTTP fixes, and
 the simulator). The v3 integration merged three more: `ha_scenes` lists all HA scenes via one fixed
 template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 theme presets and
