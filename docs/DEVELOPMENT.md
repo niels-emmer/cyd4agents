@@ -97,9 +97,9 @@ The board also announces the DHCP hostname `cyd4agents` (option 12), so its leas
 name and `cyd4agents.lan` resolves where the router registers leases in local DNS; reserve MAC
 `78:1c:3c:2c:62:e4` so the address is stable. There is still **no mDNS** in v1 (D08), so the IP
 printed above is always the fallback. Re-provisioning is the fix for a typo; there is no captive
-portal. The browser flasher opens on that job as two steps — **Step 1 Flash** and **Step 2
-Configure** — generates a 32-hex device token, and after the reboot reads `joined "<ssid>" ip=<ip>` to
-show a connection card (IP, MCP URL, token, agent snippets, QR). A board with no stored credentials
+portal. The browser flasher does that job: it generates a 32-hex device token and, after the reboot,
+reads `joined "<ssid>" ip=<ip>` to show a connection card (IP, MCP URL, token, agent snippets, QR).
+A board with no stored credentials
 boots to the cached screen (or the compiled welcome screen on a blank SPIFFS) and stays up while you
 type: lwIP is initialised unconditionally before the HTTP server (I15, F17), so there is no reset loop
 to work around.
