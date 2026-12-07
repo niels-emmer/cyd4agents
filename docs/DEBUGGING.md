@@ -43,7 +43,7 @@ Four traps produce identical silence. Check in this order — each was hit for r
    long-lived connection; the `tty` path is what enumeration reports, not what you should open.
 3. **Opening the port reboots the board.** Anything sent in the first ~2.5 s — including a
    provisioning line — is lost. A single attempt always fails; retry after the boot log settles.
-4. **Nothing new after boot.** The firmware logs at boot and heartbeats every 5 s. Attach and wait
+4. **Nothing new after boot.** The firmware logs at boot and heartbeats every ~6 s. Attach and wait
    one heartbeat interval (`screen … --seconds 12` equivalent) before replacing hardware.
 
 ## The device does not appear on serial
@@ -473,7 +473,7 @@ silently eats a setting (this ate a baud change once on the prior project).
 
 1. The app partition is **2.0 MB** (D11); flashing the app image at the wrong offset (`0x10000` is
    correct for this table) leaves the old app in place.
-2. `esptool` writes `bootloader.bin` at `0x0`, `partition-table.bin` at `0x8000`, `cyd4agents.bin` at
-   `0x10000`. A partial flash is a boot loop or an old image.
+2. `esptool` writes `bootloader.bin` at `0x1000`, `partition-table.bin` at `0x8000`, `cyd4agents.bin`
+   at `0x10000`. A partial flash is a boot loop or an old image.
 3. There is no OTA and no rollback: only a USB flash changes the firmware (I12).
 </content>

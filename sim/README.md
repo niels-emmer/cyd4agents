@@ -70,6 +70,10 @@ Fixtures and the reasons they exist:
 | `alert.json` | banner over the screen (sticky `err` alert) |
 | `modal.json` | offline strip (red) plus the blocking `ask` modal (urgent, short question, two options) |
 | `modal-long.json` | a wrapped question: the label wraps to two lines and the buttons start below it (guards the fixed-Y overlap regression) |
+| `empty.json` | title only, no rows: the empty-state layout and the status strip |
+| `theme-slate.json` | the default preset on a full status screen |
+| `theme-paper.json` | the light preset: same layout on a light surface with dark type |
+| `theme-contrast.json` | the high-contrast preset: large type, bigger touch targets, WiFi-offline strip |
 
 Adding a fixture: drop a `*.json` in `sim/fixtures/`, then `npm run sim:check -- --update` to write its
 reference. `sim:check` picks up every `*.json` automatically; there is no list to keep in sync.
