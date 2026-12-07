@@ -15,6 +15,11 @@ CONFIG_FREERTOS_HZ=1000
 
 # Display: 16-bit colour, partially buffered, 20 lines per flush (12.8 KB).
 CONFIG_LV_COLOR_DEPTH_16=y
+# H1: LVGL's built-in allocator reserves a fixed 64 KB pool (CONFIG_LV_MEM_SIZE) in .bss that the
+# ~5 KB of live LVGL objects never fills. Use the ESP-IDF heap instead so that memory is available
+# for the server and the screen store. This is a Kconfig choice: CLIB on, built-in off.
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_LV_USE_BUILTIN_MALLOC=n
 CONFIG_LV_FONT_MONTSERRAT_10=y
 CONFIG_LV_FONT_MONTSERRAT_12=y
 CONFIG_LV_FONT_MONTSERRAT_14=y
