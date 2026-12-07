@@ -106,7 +106,7 @@ int main(void) {
     stub_reset_clock();
     stub_advance_us(93LL * 1000000LL);
     cyd_model_init();
-    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
 
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(out, "\"fw\":\"0.1.0\"");
@@ -117,7 +117,7 @@ int main(void) {
     CHECK_CONTAINS(out, "\"freeBlock\":6789");
     CHECK_CONTAINS(out, "\"wifi\":true");
     CHECK_CONTAINS(out, "\"ha\":false");  // no HA HTTP call has succeeded yet
-    CHECK_CONTAINS(out, "\"haUrl\":\"http://192.168.101.252:8123\"");
+    CHECK_CONTAINS(out, "\"haUrl\":\"http://192.168.1.10:8123\"");
     CHECK_CONTAINS(out, "\"rev\":0");
     CHECK_CONTAINS(out, "\"pendingPrompt\":null");
     CHECK_NOT_CONTAINS(out, "tok");

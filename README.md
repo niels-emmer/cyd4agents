@@ -2,6 +2,9 @@
 
 **A self-contained display and touch surface that your AI agent drives over MCP — on a €15 ESP32 "CYD" board, with no laptop, server or daemon at runtime.**
 
+[![CI](https://github.com/niels-emmer/cyd4agents/actions/workflows/ci.yml/badge.svg)](https://github.com/niels-emmer/cyd4agents/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 ![The CYD showing a slate dashboard: a Living-room temperature, a Kitchen light toggle, a Setpoint stepper and a Good night button](sim/reference/default.png)
 
 ## What it is

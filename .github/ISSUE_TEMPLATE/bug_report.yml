@@ -1,0 +1,100 @@
+name: Bug report
+description: Something on the device, the HTTP/MCP surface or the toolchain does not work.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include WiFi passwords, the Home Assistant long-lived token, the device API token,
+        private IPs or your SSID. Report security vulnerabilities privately via
+        [SECURITY.md](https://github.com/niels-emmer/cyd4agents/blob/main/SECURITY.md), not here.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What is broken, in one or two sentences.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that shows the problem.
+      placeholder: |
+        1. Flash ...
+        2. Send `screen_set` ...
+        3. Tap ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the exact error or status code.
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: The `fw` field from `GET /health`, plus the git commit if you built it yourself.
+      placeholder: "0.1.0 @ c66037f"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: panel
+    attributes:
+      label: Board
+      options:
+        - Sunton ESP32-2432S028R (original micro-USB, ILI9341)
+        - Dual-USB CYD2USB (ST7789 / ILI9342)
+        - Other (describe in the notes)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - MCP (`POST /mcp`)
+        - REST (`/api/*`)
+        - Display / touch
+        - Home Assistant integration
+        - Build, flash or provision
+        - Simulator (`npm run sim`)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and evidence
+      description: |
+        UART log (115200, with DTR and RTS asserted), `GET /health` output, or the result of
+        `npm run fw:test`. Remove secrets and instance data first.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, Docker/image, `esptool` version, and whether the device is on 2.4 GHz WiFi.
+    validations:
+      required: false

@@ -189,7 +189,7 @@ static void check_format(void) {
 
 static void check_config(void) {
     // URL must be plain HTTP and include a host.
-    CHECK(cyd_ha_url_problem("http://192.168.101.10:8123") == NULL);
+    CHECK(cyd_ha_url_problem("http://192.168.1.10:8123") == NULL);
     CHECK(cyd_ha_url_problem("http://homeassistant.local:8123") == NULL);
     CHECK(cyd_ha_url_problem("http://ha:8123/") == NULL);
     CHECK(cyd_ha_url_problem(NULL) != NULL);
@@ -249,7 +249,7 @@ static void check_config(void) {
 // the programmable HTTP double. Regression guard for the F14 stack crash: no input may crash, and
 // every bad outcome must be a structured error.
 static void check_http(void) {
-    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
 
     // Success: URL and Authorization are built from base+path+token, and the body parses.
     stub_http_reset();
@@ -269,7 +269,7 @@ static void check_http(void) {
     CHECK_STR(attrs.unit, "%");
     CHECK_EQ_INT(attrs.brightness, 128);
     CHECK_STR(stub_http_url(),
-              "http://192.168.101.252:8123/api/states/sensor.niels_phone_battery_level");
+              "http://192.168.1.10:8123/api/states/sensor.niels_phone_battery_level");
     CHECK_STR(stub_http_auth(), "Bearer tok");
 
     char json[512];
@@ -320,7 +320,7 @@ static void check_http(void) {
     stub_http_reset();
     stub_http_set_response("[]", 200, ESP_OK);
     CHECK_EQ_INT(cyd_ha_call("light", "toggle", "light.desk_light", NULL), ESP_OK);
-    CHECK_STR(stub_http_url(), "http://192.168.101.252:8123/api/services/light/toggle");
+    CHECK_STR(stub_http_url(), "http://192.168.1.10:8123/api/services/light/toggle");
     CHECK_CONTAINS(stub_http_post(), "\"entity_id\":\"light.desk_light\"");
     CHECK_STR(stub_http_auth(), "Bearer tok");
     stub_http_set_response("", 0, ESP_FAIL);
@@ -335,11 +335,11 @@ static void check_scenes(void) {
 
     // Full path over the HTTP double: the request is the fixed template, and HA's lines map to the
     // documented [{entity,name}] contract.
-    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
     stub_http_reset();
     stub_http_set_response("scene.good_night|Good night\nscene.movie|Movie time\n", 200, ESP_OK);
     CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), 2);
-    CHECK_STR(stub_http_url(), "http://192.168.101.252:8123/api/template");
+    CHECK_STR(stub_http_url(), "http://192.168.1.10:8123/api/template");
     CHECK_STR(stub_http_auth(), "Bearer tok");
     CHECK_CONTAINS(stub_http_post(), "\"template\"");
     CHECK_CONTAINS(stub_http_post(), "{% for s in states.scene %}");
@@ -409,7 +409,7 @@ static void check_scenes(void) {
     // Unconfigured HA has no request to make.
     cyd_ha_test_set("", "");
     CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
-    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
 }
 
 // A multi_status item may bind a named attribute; that value is read out of the same state body.
@@ -439,7 +439,7 @@ static void check_attribute(void) {
 static void check_connected(void) {
     char state[48];
     char json[1024];
-    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
     CHECK(!cyd_ha_connected());
 
     stub_http_reset();
@@ -479,7 +479,7 @@ static void set_screen(const char *doc) {
 // The poller fills climate runtime values (current/target/range/unit) and multi_status items, with
 // no rev churn when nothing changed.
 static void check_poll(void) {
-    cyd_ha_test_set("http://192.168.101.252:8123", "tok");
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
 
     static const char *CLIMATE_SCREEN =
         "{\"rows\":[{\"id\":\"c\",\"type\":\"climate\",\"label\":\"Living\","

@@ -57,7 +57,7 @@ npm run fw:build       # Docker; image 1,465,360 bytes (0x165c10), ~30 % of 2.0 
 | F9 | Info | Dead static `patch_value()`; missing `<stdlib.h>`. | **fixed** (prior) | Removed. |
 | F10 | Info | `ha_states` returned only `state` for bound rows; `attr` unused. | **fixed / narrowed** (prior) | Fixed five-key `attrs` subset + direct entity read. |
 | F11 | Info | Event ring is RAM-only. | **accepted / deferred** | By design (D05). |
-| F12 | Info | Home Assistant unconfigured on the accepted unit. | **closed** | Configured at `http://192.168.101.252:8123`; scenes/states/toggle exercised in this audit. |
+| F12 | Info | Home Assistant unconfigured on the accepted unit. | **closed** | Configured at `http://<ha-host>:8123`; scenes/states/toggle exercised in this audit. |
 | F13 | Medium | `ha_config_set` could change the HA URL without a token, forwarding the stored token to a new host. | **fixed** (prior) | URL change while a token is stored requires the token in the same call; no read path returns it. |
 | F14 | High | With HA configured, the first `/api/ha/states` call overflowed the 6144-byte HTTP worker stack and corrupted the scheduler (`LoadProhibited` in `prvSelectHighestPriorityTaskSMP`). | **fixed** (prior) | All HA I/O on a dedicated 8 KB `ha_http` task; states snapshot heap-allocated; body captured via `HTTP_EVENT_ON_DATA`; `null` attributes treated as absent. |
 | F15 | High | Three latent **device-only stack overflows** in the merged branches, all found on the first flash and fixed: (a) `cyd_app_show_welcome`/`show_ready` kept a second ~2 KB `cyd_screen_t` on the 6144-byte **main** task to preserve the theme, so boot rebooted in a loop; (b) `poll_once()` kept a ~3.7 KB `cyd_screen_t` on the 6144-byte **ha_poll** task, which overflowed on a failed/404 bound entity; (c) `/debug/screen.ppm` called `lv_refr_now()` on the 6144-byte **HTTP worker**, which overflowed rendering a 5-row/stepper screen. The wiring also double-counted the 16 KB transport buffer in the heap guard, so `ha_states` was refused after a PPM capture. | **fixed during integration** | (a) added `cyd_model_theme()` and dropped the second snapshot; (b) `poll_once` heap-allocates its snapshot; (c) the PPM capture runs on a dedicated 14 KB task (503 for a concurrent capture); and the heap guard now runs at the HTTP/MCP entry **before** the response buffer is allocated, so it sees the request's starting heap. Verified on hardware: boot, a 5-row theme screen, all three PPMs, HA sensor/scenes/toggle with no reboot. Host tests cannot catch task-stack depth; this is why the hardware flash is the gate. |
@@ -74,11 +74,11 @@ npm run fw:build       # Docker; image 1,465,360 bytes (0x165c10), ~30 % of 2.0 
 |---|---|
 | Build | `npm run fw:build`: image **1,452,176 bytes (0x162890)**, ~31 % of the 2.0 MB app free |
 | Flash (`scripts/fw-flash.sh /dev/cu.usbserial-2014310`) | wrote + verified 1,452,176 bytes at 0x10000; hard reset OK |
-| `GET /health` | `{"fw":"0.1.0","ip":"192.168.101.220","heap":56164,"wifi":true,"uptime":122}`; uptime climbed continuously, no reboot |
+| `GET /health` | `{"fw":"0.1.0","ip":"192.168.1.42","heap":56164,"wifi":true,"uptime":122}`; uptime climbed continuously, no reboot |
 | MCP `initialize` | **pass** — `protocolVersion 2025-06-18`, `serverInfo.name cyd4agents` |
 | MCP `tools/list` | **pass** — **18 tools**; `screen_set` carries `theme` enum `[slate,paper,contrast]` |
 | `screen_get` after a themed `screen_set` | `{"title":"cyd4agents","theme":"slate","rows":2,"rev":10}` |
-| `GET /api/ha/config` | `{"url":"http://192.168.101.252:8123","configured":true,"hasToken":true}` (no token) |
+| `GET /api/ha/config` | `{"url":"http://192.168.1.10:8123","configured":true,"hasToken":true}` (no token) |
 | `ha_scenes` | **3 real scenes**: `scene.office_all_off` (Lights off), `scene.office_work` (Work mode), `scene.office_teams` (Teleconf mode) |
 | `ha_states sensor.niels_phone_battery_level` | `state:"72"`/`"74"`/`"76"`, `unit_of_measurement:"%"`, `friendly_name` present; worked **after** a PPM capture |
 | `ha_call` reversible toggle (`light.desk_light`) | HA `off → on → off` (device `ha_states` matched each step; direct HA matched); light left **off** (its state at the start); no reboot |
@@ -170,7 +170,7 @@ only** — no push, no PR.
 | `npm run fw:build` | image **1,482,096 bytes (0x169d70)**, 29 % of the 2.0 MB app free |
 | flash | one image, offsets only (no `erase_flash`); NVS/SPIFFS preserved |
 
-Device (192.168.101.220, fw 0.1.0), after flashing the built image:
+Device (192.168.1.42, fw 0.1.0), after flashing the built image:
 
 - **Dashboard capture.** `screen_set` rendered a climate row, a two-cell `multi_status`, a four-button
   `scene_bar`, a `message` and a status row with no overlap or clipping. The poller filled the phone
@@ -179,7 +179,7 @@ Device (192.168.101.220, fw 0.1.0), after flashing the built image:
 - **Thermostat sheet.** `/debug/click {"id":"thermo"}` opened it; the PPM shows `Now 17.5 °C`, a
   `18 °C` target, −/＋ and Cancel/Apply. Plus then Apply changed real HA `climate.office_office`
   target `18.0 → 18.5`; reopening and stepping back restored `18.0`. No reboot (uptime continued).
-- **Status sheet.** `/debug/click {"id":"status"}` opened the sheet showing SSID `ndoo-juu`, IP,
+- **Status sheet.** `/debug/click {"id":"status"}` opened the sheet showing SSID `home`, IP,
   firmware+rev, uptime, heap free/block, `Home Assistant up`, the HA URL and `Prompt none`. No token.
   The same id (or Close / backdrop) dismissed it and the dashboard returned.
 - **No 2 s flicker.** A static screen (no entity-bound rows) held `rev = 11` across 12 s (uptime

@@ -77,7 +77,7 @@ CYDTOKEN <device-token>                              # optional; 16..64 chars
 The device stores them in NVS and prints the address it reports on the next boot:
 
 ```
-joined "<ssid>" ip=192.168.101.220 http://192.168.101.220/mcp
+joined "<ssid>" ip=192.168.1.42 http://192.168.1.42/mcp
 ```
 
 If no token was ever set, the firmware generates a 32-hex-character token and prints

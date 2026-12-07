@@ -1,5 +1,5 @@
 {
-  "status": { "wifi": true, "ip": "192.168.101.220", "ha": true, "heap": 74, "ssid": "home" },
+  "status": { "wifi": true, "ip": "192.168.1.42", "ha": true, "heap": 74, "ssid": "home" },
   "screen": {
     "title": "Dashboard",
     "theme": "slate",

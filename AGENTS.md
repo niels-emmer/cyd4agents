@@ -113,7 +113,7 @@ npm run check:docs    # local Markdown links, heading anchors and the decision i
 `CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`, `CYDTOKEN <device-token>`. HA can
 also be configured at runtime with `ha_config_set` / `POST /api/ha/config`; the token is never
 returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on first boot, a generated
-`api token: <32 hex>` once. The accepted reference unit is at `http://192.168.101.220`; use
+`api token: <32 hex>` once. The accepted reference unit is at `http://<cyd-ip>`; use
 `Authorization: Bearer <device-token>` on `/mcp` and `/api/*`.
 
 - **A UI change is verified by the screen model, the simulator and the panel.** `screen_get` proves
