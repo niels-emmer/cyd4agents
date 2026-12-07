@@ -183,7 +183,10 @@ Device (192.168.101.220, fw 0.1.0), after flashing the built image:
   firmware+rev, uptime, heap free/block, `Home Assistant up`, the HA URL and `Prompt none`. No token.
   The same id (or Close / backdrop) dismissed it and the dashboard returned.
 - **No 2 s flicker.** A static screen (no entity-bound rows) held `rev = 11` across 12 s (uptime
-  338 → 350) and two `/debug/screen.ppm` captures were byte-identical.
+  338 → 350) and two `/debug/screen.ppm` captures were byte-identical. A UART capture (DTR/RTS
+  asserted) then showed exactly one `model: screen set:` line — the single set issued, `rev = 30` —
+  and **0 boot lines**, with the heartbeat reporting `rev = 30` at uptimes 817/823/829 s. Nothing
+  rebuilt during idle and the board did not reboot.
 - **Themes / health.** Slate, paper and contrast all rendered and differed by 213k–230k bytes; no
   reboot. `device_status` reported `ha:true`; heap held at `31,668` free / `23,552` block over 13 s
   (above the 24 KB/18 KB guard floors), so the extra widgets did not leak.
