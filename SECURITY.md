@@ -30,6 +30,7 @@ and — through HA — do anything that particular HA token is allowed to do.
 | **Debug endpoints are compiled out of release images** | `/debug/screen.ppm` and `/debug/click` are wrapped in `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, default `n` in [`firmware/sdkconfig.defaults`](firmware/sdkconfig.defaults). A release image registers no `/debug/*` route, so a token holder cannot replay a tap, trigger an HA action, self-answer an `ask` prompt or dump the framebuffer. A development build may opt in (docs/DEVELOPMENT.md); that build is not a release. |
 | **Heap guard checks the decoded tool name** | The transport's pre-scan matches the literal quoted tool name, which a JSON escape (`screen\u005fset`) evades. `mcp.c` re-checks `cyd_tool_is_heavy()` and `cyd_heap_guard_admit()` on the decoded name at the shared response chokepoint, and `mcp_post()` returns the same structured `503` the pre-scan does, so REST and MCP are symmetric. |
 | **One blocking wait at a time** | `ask`/`wait_for_answer` and `/api/events/wait` take a single atomic waiter slot before cloning the request. A second concurrent wait is refused with `503 {"error":"another blocking wait is in progress"}` instead of parking another 6 KB task; the device has one pending prompt anyway. |
+| **The server starts on every boot; the network surface does not** | Since [I15](docs/INVARIANTS.md) the HTTP server is started even on a board with no stored credentials (it is what removes the unprovisioned reset loop, F17). It has no reachable interface until the station joins, so an unprovisioned board answers nothing over the LAN; once it joins, the bearer gate and the three public routes are exactly as described above. |
 | **Plain HTTP on a trusted LAN** | Deliberate; TLS is absent because the ESP32 has no PSRAM and a server handshake does not fit (D07). Not safe on an untrusted network. |
 | **Secrets only in NVS** | WiFi password, HA long-lived token and device API token are written over the serial console, never compiled in, never in the repo, never in a screen document (I9). |
 | **Bounded parsing** | Fixed buffers, in-place JSON cursor, 4 KB request cap, 3 KB screen cap, 8 rows. Malformed or oversized input is rejected with `400`, not partially applied (I3). |
@@ -82,7 +83,9 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
 
 - Provision with `CYDTOKEN <device-token>` and `CYDHA <base-url> <ha-token>` over serial at 115200.
   Both land in NVS. Do not echo them into shell history if you can avoid it, and never paste them into
-  an agent prompt.
+  an agent prompt. The browser flasher is the same path over USB: the two-step page generates the
+  32-hex token with the platform CSPRNG and writes it down the cable; it is never logged, never put in
+  a URL and never written to browser storage.
 - The repository contains **placeholders only**: `<ssid>`, `<ha-token>`, `<device-token>`.
 - CI runs `npm run check:secrets`. It covers private keys, cloud/forge tokens, the HA JWT shape,
   real-value provisioning lines, `Bearer <16-64 hex>` values, a `device_token` field and any bare

@@ -89,11 +89,11 @@ npm run fw:flash          # host esptool; autodetects /dev/cu.usbserial-*
 ```
 
 **Prefer not to build?** The [browser flasher](https://niels-emmer.github.io/cyd4agents/) writes the
-same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It also carries the setup
-form: it generates a device token, writes your WiFi, Home Assistant and token values over the same
-cable, and when the board reboots it shows a connection card with the IP, the MCP URL, the token with
-a copy button, Claude Code and `mcpServers` snippets and a QR code for the MCP URL. A new board needs
-no terminal at all.
+same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It opens on the whole job in
+two steps — **Step 1 Flash**, then **Step 2 Configure** — and the setup form generates a device token,
+writes your WiFi, Home Assistant and token values over the same cable, and when the board reboots
+shows a connection card with the IP, the MCP URL, the token with a copy button, Claude Code and
+`mcpServers` snippets and a QR code for the MCP URL. A new board needs no terminal at all.
 
 Provisioning from the console is still fully supported — **one line at 115200 baud** (for example
 with `screen` or `cu`). The values below are placeholders, never commit real ones:

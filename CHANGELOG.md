@@ -7,6 +7,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-07
+
+Boot and onboarding release: a board with no stored WiFi credentials no longer resets in a loop, and
+the browser flasher opens on the two steps a new owner needs — flash, then configure — side by side on
+a desktop and stacked on a phone. The firmware is untouched by the onboarding change.
+
 ### Fixed
 
 - **Unprovisioned boot loop (F17).** A board with no stored WiFi credentials (fresh, NVS-erased, or
@@ -21,6 +27,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a blank-SPIFFS board each boot once and stay up 60 s+ with a flat heap; credentials that cannot
   associate keep the server up through the 2/4/8/16/30 s backoff with no reset. Host coverage:
   `tests/test_status_wifi.c` pins the boot-order rule.
+
+### Changed
+
+- **Two-step browser onboarding.** The flasher page now opens on the whole job: **Step 1 — Flash**
+  (the esp-web-tools install button, version line and erase notes) and **Step 2 — Configure** (the
+  WiFi / Home Assistant / device-token form and its *Provision over USB* button) sit in one flow behind
+  a numbered step rail, side by side at desktop widths and stacked on a phone. A finished install
+  flips the step states to *Flashed* / *Next* and scrolls to the form with the cursor in the SSID
+  field; a *Next: configure the board* button under the install card does the same for anyone the
+  auto-advance misses. The screenshot, build guide, checklist, terminal reference and FAQ move below
+  the flow. Token generation, the `CYDPROV` write and the connection card (IP, MCP URL, copyable token,
+  snippets and QR) are unchanged.
 
 ## [0.2.4] - 2026-12-07
 

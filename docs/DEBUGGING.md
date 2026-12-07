@@ -331,7 +331,7 @@ while the panel flushes; a USB port that also powers the flasher can sag. Use a 
 supply and a short cable before touching code. Lowering `esp_wifi_set_max_tx_power()` masks it on one
 board and hides a bad supply on every other.
 
-
+## `/debug/screen.ppm` reboots on a multi-row or stepper screen (dev build)
 
 *Cause:* `cyd_capture_stream` calls `lv_refr_now()` to render a whole frame. It ran on the 6144-byte
 `esp_http_server` worker, and a 5-row/stepper screen needed the same depth the 10 KB LVGL task uses,

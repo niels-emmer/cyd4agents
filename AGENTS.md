@@ -25,7 +25,10 @@ runs at a time, `/health` is `{ok,uptime}` only, and the secret scan covers the 
 **0.2.4** adds LAN onboarding without mDNS: the browser flasher generates a device token and ends
 with a connection card (IP, MCP URL, copyable token, agent snippets and a QR code), and the board
 announces the DHCP hostname `cyd4agents` (D08), exposed in `device_status`, discovery and the status
-sheet. **Home Assistant is configured** on the accepted reference unit, and the **event
+sheet. **0.2.5** fixes the unprovisioned boot loop (F17): the TCP/IP stack comes up unconditionally
+before the HTTP server ([I15](docs/INVARIANTS.md)), so a board with no credentials is a working local
+display instead of a ~2.6 s reset loop, and the flasher page opens on a two-step flash → configure
+flow. **Home Assistant is configured** on the accepted reference unit, and the **event
 ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
 is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 
@@ -56,7 +59,9 @@ two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a m
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits
 (`ask`, `wait_for_answer`, `/api/events/wait`) run off the HTTP worker on both `/mcp` and `/api`. The
 panel renders the cached screen on boot **before the network starts**, so it is a working dashboard
-with no agent and no WiFi.
+with no agent and no WiFi. The TCP/IP stack itself is initialised unconditionally, before the HTTP
+server and whether or not credentials exist (I15), so an unprovisioned board boots to that screen
+instead of resetting.
 
 ## Read before you act
 
