@@ -7,6 +7,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-07
+
+Memory and hardening release: LVGL draws from the ESP-IDF heap instead of a fixed 64 KB pool, lifting
+idle free heap to about **85 KB** (from ~40 KB in 0.2.2), and the security quick wins ship with the
+development `/debug/*` endpoints compiled out of release images.
+
 ### Changed
 
 - **LVGL now allocates from the ESP-IDF heap instead of a fixed 64 KB pool.** LVGL 9.6's default
@@ -17,6 +23,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hardware: 19 tools, `tools/list`, `help`, `screen_set`/`screen_edit`/`row_update`, all three themes,
   the `ask` modal, live HA and °C units, no reboot. See
   [D16](docs/decisions/D16-lvgl-clib-malloc.md).
+
 ### Security
 
 - **`/debug/*` is compiled out of release builds.** `GET /debug/screen.ppm` and `POST /debug/click`

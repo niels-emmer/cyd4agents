@@ -49,9 +49,9 @@ Do this from the commit you are releasing (the tag, not a dirty tree):
 
    | File | Expected |
    |---|---|
-   | `bootloader.bin` | ~26 KB (26,048 bytes at v0.2.2) |
+   | `bootloader.bin` | ~26 KB (26,048 bytes at v0.2.3) |
    | `partition-table.bin` | 3 KB (3,072 bytes) |
-   | `cyd4agents.bin` | ~1.48 MB (1,492,096 bytes at v0.2.2) |
+   | `cyd4agents.bin` | ~1.42 MB (1,489,088 bytes at v0.2.3) |
 
    An app's build log prints the size and free space; a partition-table change is the only reason
    the offsets would move, and it would also change `scripts/fw-flash.sh`.

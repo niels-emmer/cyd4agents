@@ -79,7 +79,7 @@ with an empty body.
 {
   "protocolVersion": "2025-06-18",
   "capabilities": { "tools": {} },
-  "serverInfo": { "name": "cyd4agents", "version": "0.2.2" }
+  "serverInfo": { "name": "cyd4agents", "version": "0.2.3" }
 }
 ```
 
@@ -412,7 +412,7 @@ called when the human asked for it.
 No arguments.
 
 ```json
-{"fw":"0.2.2","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
+{"fw":"0.2.3","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
  "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
  "rev":7,"pendingPrompt":null}
 ```
