@@ -13,7 +13,7 @@ jobs:
     name: host tests (clang)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install clang
         run: sudo apt-get update && sudo apt-get install -y clang
       - name: Run pure-module host tests
@@ -23,7 +23,7 @@ jobs:
     name: simulator visual diff
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install clang and curl
         run: sudo apt-get update && sudo apt-get install -y clang curl
       - name: Render fixtures and diff against committed references
@@ -34,7 +34,7 @@ jobs:
     name: secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Scan tracked files for credentials
         run: npm run check:secrets
 
@@ -42,7 +42,7 @@ jobs:
     name: docs links and anchors
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check local links, anchors and the decision index
         run: npm run check:docs
 
@@ -54,6 +54,6 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build in espressif/idf:release-v6.2
         run: sh scripts/fw-build.sh
