@@ -182,6 +182,108 @@ static int error_response(const char *id, int code, const char *message, char *o
     return 200;
 }
 
+// The two tools that park on the prompt semaphore for up to 25 s. Kept in one place so the transport
+// classifier and the dispatcher cannot disagree about which calls need their own task (F16).
+bool cyd_mcp_tool_defers(const char *name) {
+    return name != NULL && (strcmp(name, "ask") == 0 || strcmp(name, "wait_for_answer") == 0);
+}
+
+bool cyd_mcp_deferred_call(const char *body, size_t len, cyd_mcp_call_t *call) {
+    if (body == NULL || call == NULL) return false;
+    call->id[0] = '\0';
+    call->name[0] = '\0';
+    call->arguments = NULL;
+    call->arguments_len = 0;
+
+    cyd_json_t cursor;
+    cyd_json_init(&cursor, body, len);
+    if (!cyd_json_eat(&cursor, '{')) return false;
+
+    char id[64] = "null";
+    bool have_id = false;
+    char method[40] = "";
+    const char *params = NULL;
+    size_t params_len = 0;
+    bool have_params = false;
+
+    if (!cyd_json_eat(&cursor, '}')) {
+        do {
+            char member[24];
+            if (!cyd_json_member(&cursor, member, sizeof(member))) return false;
+            if (strcmp(member, "id") == 0) {
+                const char *raw = NULL;
+                size_t span = 0;
+                if (!cyd_json_raw(&cursor, &raw, &span) || span >= sizeof(id)) return false;
+                memcpy(id, raw, span);
+                id[span] = '\0';
+                have_id = true;
+            } else if (strcmp(member, "method") == 0) {
+                if (!cyd_json_string(&cursor, method, sizeof(method))) return false;
+            } else if (strcmp(member, "params") == 0) {
+                if (!cyd_json_raw(&cursor, &params, &params_len)) return false;
+                have_params = true;
+            } else if (!cyd_json_skip(&cursor)) {
+                return false;
+            }
+        } while (cyd_json_eat(&cursor, ','));
+        if (!cyd_json_eat(&cursor, '}')) return false;
+    }
+
+    // A notification has no id and is never executed (cyd_mcp_handle answers 202). A malformed or
+    // non-tools/call request falls through to the synchronous dispatcher, which owns its errors.
+    if (!have_id || strcmp(id, "null") == 0) return false;
+    if (strcmp(method, "tools/call") != 0 || !have_params) return false;
+
+    char name[40];
+    if (!args_string(params, params_len, "name", name, sizeof(name))) return false;
+    if (!cyd_mcp_tool_defers(name)) return false;
+
+    const char *arguments = "{}";
+    size_t arguments_len = 2;
+    const char *raw = NULL;
+    size_t raw_len = 0;
+    if (args_find(params, params_len, "arguments", &raw, &raw_len)) {
+        arguments = raw;
+        arguments_len = raw_len;
+    }
+
+    memcpy(call->id, id, strlen(id) + 1);
+    memcpy(call->name, name, strlen(name) + 1);
+    call->arguments = arguments;
+    call->arguments_len = arguments_len;
+    return true;
+}
+
+// One response shape for the synchronous dispatcher and the deferred task: the same result envelope,
+// the same escaping and the same error message fallback. `id` is already validated JSON (a raw span).
+int cyd_mcp_tool_response(const char *id, const char *name, const char *arguments,
+                          size_t arguments_len, char *out, size_t cap) {
+    char *result = malloc(4096);
+    if (result == NULL) {
+        return error_response(id, -32603, "out of memory", out, cap);
+    }
+    char err[128] = "";
+    const cyd_api_result_t code =
+        cyd_api_call(name, arguments, arguments_len, result, 4096, err, sizeof(err));
+    const int head = snprintf(out, cap,
+                              "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":"
+                              "\"text\",\"text\":\"",
+                              id);
+    if (head <= 0 || (size_t)head >= cap) {
+        free(result);
+        return error_response(id, -32603, "response buffer too small", out, cap);
+    }
+    size_t used = (size_t)head;
+    if (code == CYD_API_OK) {
+        append_escaped(out, cap, &used, result);
+    } else {
+        append_escaped(out, cap, &used, err[0] != '\0' ? err : "tool failed");
+    }
+    snprintf(out + used, cap - used, "\"}],\"isError\":%s}}", code == CYD_API_OK ? "false" : "true");
+    free(result);
+    return 200;
+}
+
 int cyd_mcp_handle(const char *body, size_t len, char *out, size_t cap) {
     if (cap > 0) out[0] = '\0';
 
@@ -274,33 +376,15 @@ int cyd_mcp_handle(const char *body, size_t len, char *out, size_t cap) {
         if (!args_string(params, params_len, "name", name, sizeof(name))) {
             return error_response(id, -32602, "params.name is required", out, cap);
         }
-        const char *arguments = NULL;
-        size_t arguments_len = 0;
-        if (!args_find(params, params_len, "arguments", &arguments, &arguments_len)) {
-            arguments = "{}";
-            arguments_len = 2;
+        const char *arguments = "{}";
+        size_t arguments_len = 2;
+        const char *raw = NULL;
+        size_t raw_len = 0;
+        if (args_find(params, params_len, "arguments", &raw, &raw_len)) {
+            arguments = raw;
+            arguments_len = raw_len;
         }
-
-        char *result = malloc(4096);
-        if (result == NULL) {
-            return error_response(id, -32603, "out of memory", out, cap);
-        }
-        char err[128] = "";
-        const cyd_api_result_t code = cyd_api_call(name, arguments, arguments_len, result, 4096, err,
-                                                   sizeof(err));
-        const int head = snprintf(out, cap,
-                                  "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":"
-                                  "\"text\",\"text\":\"",
-                                  id);
-        size_t used = head > 0 ? (size_t)head : 0;
-        if (code == CYD_API_OK) {
-            append_escaped(out, cap, &used, result);
-        } else {
-            append_escaped(out, cap, &used, err[0] != '\0' ? err : "tool failed");
-        }
-        snprintf(out + used, cap - used, "\"}],\"isError\":%s}}", code == CYD_API_OK ? "false" : "true");
-        free(result);
-        return 200;
+        return cyd_mcp_tool_response(id, name, arguments, arguments_len, out, cap);
     }
 
     ESP_LOGW(TAG, "unknown method %s", method);

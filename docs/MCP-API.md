@@ -227,12 +227,12 @@ cancellation, the tool returns an `isError` result with `"prompt was cancelled"`
 
 The **client's** HTTP timeout must still be ≥ 30 s.
 
-> **Known gap.** Only the REST mirrors (`POST /api/ask`, `POST /api/ask/{id}/wait`) run the wait off
-> the HTTP worker (`httpd_req_async_handler_begin()`). An MCP `tools/call` `ask` is dispatched
-> synchronously by `mcp_post()`, so it parks the single `esp_http_server` worker for the whole window
-> and every other route — `/health`, `/debug/screen.ppm`, `/debug/click`, a second `ask` — is
-> unreachable until it returns. Use the REST mirror when another call has to overlap. See
-> [PLAN.md](PLAN.md) G13 and [AUDIT.md](AUDIT.md) F16.
+> **Async dispatch.** An MCP `tools/call` for `ask` or `wait_for_answer` is cloned with
+> `httpd_req_async_handler_begin()` and runs on a short-lived task, exactly like the REST mirror
+> (`POST /api/ask`, `POST /api/ask/{id}/wait`). While it waits, `/health`, `/debug/*`, `tools/list`
+> and a second call stay reachable, and the JSON-RPC response is built by the same
+> `cyd_mcp_tool_response()` as the synchronous path, so the envelope is unchanged. Every other MCP
+> method and tool remains synchronous. See [PLAN.md](PLAN.md) G13 and [AUDIT.md](AUDIT.md) F16.
 
 #### `wait_for_answer`
 

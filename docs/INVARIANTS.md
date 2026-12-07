@@ -90,15 +90,14 @@ and `ha_config_get` has no token field; review of any log statement touching con
 ## Server behaviour
 
 **I10 — Blocking waits never stall an HTTP worker.** `ask` and `wait_for_answer` park on a semaphore;
-`/api/events/wait` parks on the event sequence. The three **REST** routes clone the request with
-`httpd_req_async_handler_begin()`, hand it to a short-lived task, and return the worker immediately.
-The per-call window is ≤ 25 s; the prompt itself lives ≤ 5 min.
-*Kept by:* `events.c` owns the one semaphore; `httpd.c`'s `run_tool_async()` / `events_wait_async()`
-own the clone and always call `httpd_req_async_handler_complete()`. The async task sends exactly one
-response, success or error. Concurrent `ask`s no longer consume the worker pool **over REST**.
-*Known gap:* an MCP `tools/call` `ask` goes through `mcp_post()` → `cyd_mcp_handle()` synchronously and
-does hold the single worker for its window (PLAN G13 / AUDIT F16). Slated for its own change, not
-fixed here.
+`/api/events/wait` parks on the event sequence. Every surface that can start one clones the request
+with `httpd_req_async_handler_begin()`, hands it to a short-lived task, and returns the worker
+immediately: the three **REST** routes and an **MCP** `tools/call` for `ask` or `wait_for_answer`. The
+per-call window is ≤ 25 s; the prompt itself lives ≤ 5 min.
+*Kept by:* `events.c` owns the one semaphore; `httpd.c`'s `run_tool_async()`, `events_wait_async()`
+and `mcp_defer()` own the clone and always call `httpd_req_async_handler_complete()`. The async task
+sends exactly one response, success or error. Concurrent `ask`s no longer consume the worker pool on
+either surface.
 
 **I11 — HA polling uses per-entity reads only.** Every poll is `GET /api/states/<entity_id>`, at most
 8 bound entities, staggered every 5 s. The poller never fetches the full `/api/states` dump or a
