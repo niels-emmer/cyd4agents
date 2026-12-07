@@ -10,6 +10,10 @@ on:
 
 permissions:
   contents: read
+  # deploy-pages lists this run's `github-pages` artifact through the Actions API, so it needs
+  # actions: read; without it the lookup 403s and the deploy fails with "No artifacts named
+  # github-pages were found".
+  actions: read
   pages: write
   id-token: write
 
