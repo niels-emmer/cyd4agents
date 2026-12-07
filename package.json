@@ -1,6 +1,6 @@
 {
   "name": "cyd4agents",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "private": true,
   "description": "Self-contained agent display and touch surface on a CYD (ESP32-2432S028R)",
   "license": "MIT",

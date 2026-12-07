@@ -69,11 +69,13 @@ static inline cyd_led_semantic_t cyd_status_resolve(bool error, bool ha_configur
 //
 // Heavy paths (a screen_set rebuild, an HA request) need a bounded, contiguous allocation. When the
 // firmware is below these floors it must refuse or degrade with a structured error instead of
-// gambling on an allocation and panicking. Thresholds are deliberately above RESP_MAX (16 KB) so a
-// refused operation never first consumes the last block. Host-tested.
+// gambling on an allocation and panicking. The transport no longer holds a 16 KB response buffer
+// (tools/list streams, a tools/call allocates only its 4 KB result, and a screen save reuses that
+// buffer), so the floors sit above 4 KB rather than above 16 KB. That lets a screen write proceed on
+// a fragmented heap that used to answer 503. Host-tested.
 
-#define CYD_HEAP_GUARD_MIN_FREE_BYTES (24u * 1024u)   // free heap floor
-#define CYD_HEAP_GUARD_MIN_BLOCK_BYTES (18u * 1024u)  // largest-free-block floor (> RESP_MAX)
+#define CYD_HEAP_GUARD_MIN_FREE_BYTES (12u * 1024u)  // free heap floor
+#define CYD_HEAP_GUARD_MIN_BLOCK_BYTES (6u * 1024u)  // largest-free-block floor (> one 4 KB result)
 
 typedef enum {
     CYD_HEAP_OK = 0,

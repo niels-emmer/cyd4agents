@@ -35,11 +35,87 @@ int main(void) {
         CHECK_STR(out, "a\n\t\"\\/b");
     }
     {
-        // \u0041 is ASCII 'A'; a non-ASCII escape becomes '?' rather than broken UTF-8.
+        // \u0041 is ASCII 'A'; an escape above 0x7F is UTF-8, not '?'. The baked Montserrat fonts
+        // carry U+00B0 (degree), so °C survives a JSON-escaped screen document.
         cyd_json_t json = open("\"\\u0041\\u00e9\"");
         char out[16];
         CHECK(cyd_json_string(&json, out, sizeof(out)));
-        CHECK_STR(out, "A?");
+        CHECK_STR(out, "A\xC3\xA9");
+    }
+    {
+        // ° -> C2 B0 and • -> E2 80 A2 (2- and 3-byte sequences).
+        cyd_json_t json = open("\"21.5 \\u00b0C\"");
+        char out[32];
+        CHECK(cyd_json_string(&json, out, sizeof(out)));
+        CHECK_STR(out, "21.5 \xC2\xB0" "C");
+        CHECK_EQ_INT(strlen(out), 8);
+        json = open("\"\\u2022 item\"");
+        CHECK(cyd_json_string(&json, out, sizeof(out)));
+        CHECK_STR(out, "\xE2\x80\xA2 item");
+        // Uppercase hex digits are the same escape.
+        json = open("\"\\u00B0\"");
+        CHECK(cyd_json_string(&json, out, sizeof(out)));
+        CHECK_STR(out, "\xC2\xB0");
+    }
+    {
+        // A surrogate pair is one 4-byte code point (U+1F600: F0 9F 98 80); each half alone fails.
+        cyd_json_t json = open("\"\\ud83d\\ude00\"");
+        char out[16];
+        CHECK(cyd_json_string(&json, out, sizeof(out)));
+        CHECK_STR(out, "\xF0\x9F\x98\x80");
+        CHECK_EQ_INT(strlen(out), 4);
+        json = open("\"\\ud83d\"");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+        json = open("\"\\ude00\"");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+        json = open("\"\\ud83dX\"");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+        json = open("\"\\ud83d\\u0041\"");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+    }
+    {
+        // Malformed and truncated hex is rejected, not guessed.
+        char out[16];
+        cyd_json_t json = open("\"\\u00\"");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+        json = open("\"\\u00g0\"");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+        json = open("\"\\u0");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+        json = open("\"\\u");
+        CHECK(!cyd_json_string(&json, out, sizeof(out)));
+    }
+    {
+        // The output cap holds: a code point that does not fit whole is dropped, never half-written,
+        // so the result stays valid UTF-8 and stays NUL-terminated.
+        cyd_json_t json = open("\"a\\u00b0b\"");
+        char out[3]; // 'a' + degree(2) + NUL would need 4: the degree is dropped, 'b' still lands
+        CHECK(cyd_json_string(&json, out, sizeof(out)));
+        CHECK_STR(out, "ab");
+        char tight[3]; // exactly 2 bytes + NUL
+        json = open("\"\\u00b0\"");
+        CHECK(cyd_json_string(&json, tight, sizeof(tight)));
+        CHECK_STR(tight, "\xC2\xB0");
+        char too_small[2];
+        json = open("\"\\u00b0\"");
+        CHECK(cyd_json_string(&json, too_small, sizeof(too_small)));
+        CHECK_STR(too_small, "");
+        // A 4-byte code point needs 5 bytes with the NUL; 4 is one short, so it is dropped whole.
+        char pair_cap4[4];
+        json = open("\"\\ud83d\\ude00\"");
+        CHECK(cyd_json_string(&json, pair_cap4, sizeof(pair_cap4)));
+        CHECK_STR(pair_cap4, "");
+        char pair_cap5[5];
+        json = open("\"\\ud83d\\ude00\"");
+        CHECK(cyd_json_string(&json, pair_cap5, sizeof(pair_cap5)));
+        CHECK_STR(pair_cap5, "\xF0\x9F\x98\x80");
+    }
+    {
+        // Raw UTF-8 passthrough still works, mixed with escapes.
+        cyd_json_t json = open("\"21.5 \xC2\xB0" "C \\u2022 ok\"");
+        char out[32];
+        CHECK(cyd_json_string(&json, out, sizeof(out)));
+        CHECK_STR(out, "21.5 \xC2\xB0" "C \xE2\x80\xA2 ok");
     }
     {
         cyd_json_t json = open("\"abcdef\"");

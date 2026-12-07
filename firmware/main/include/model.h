@@ -156,6 +156,8 @@ void cyd_model_init(void);
 // Copies the current screen under the model lock.
 void cyd_model_snapshot(cyd_screen_t *out);
 uint32_t cyd_model_rev(void);
+// The current row count only (a cyd_screen_t copy is ~5.8 KB, too much for an HTTP worker stack).
+int cyd_model_row_count(void);
 // The current theme only (cheaper than a full snapshot for a compiled screen).
 cyd_theme_t cyd_model_theme(void);
 // Incremented only when the row structure changes (screen_set), so the UI can skip a rebuild.
@@ -172,6 +174,18 @@ void cyd_model_set(const cyd_screen_t *screen);
 esp_err_t cyd_model_parse_json(const char *json, size_t len, cyd_screen_t *out, char *err,
                                size_t err_cap);
 bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap);
+
+// Applies a small screen edit document {title?,theme?,clear?,set?:[row],delete?:[id]} to `screen` in
+// place: clear empties the rows, delete removes ids, set inserts a row or replaces the one with the
+// same id (max 8, unique). Pure and single-threaded: the caller owns the buffer, so a rejection
+// leaves only a discarded scratch copy half-edited.
+esp_err_t cyd_model_apply_edit(cyd_screen_t *screen, const char *json, size_t len, char *err,
+                               size_t err_cap);
+
+// Applies an edit document to the live screen under the model lock. Bumps rev and the structure
+// generation only when the resulting screen differs (so an edit that changes nothing is a no-op),
+// and returns ESP_OK either way.
+esp_err_t cyd_model_edit_json(const char *json, size_t len, char *err, size_t err_cap);
 
 // Patches one row in place. Returns false when the id is unknown or a limit is violated.
 bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err, size_t err_cap);

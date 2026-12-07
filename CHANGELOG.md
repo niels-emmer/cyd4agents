@@ -7,8 +7,84 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-07
+
+Reliability release: edit a screen one row at a time, correct UTF-8 for JSON `\u` escapes, and a
+transport that streams its replies so a fragmented heap can no longer break `tools/list`.
+
 ### Added
 
+- **`screen_edit`: change a screen one row at a time.** The new tool (and `POST /api/screen/edit` on
+  the REST mirror) takes `{title?, theme?, clear?, set?: [row], delete?: [id]}`, inserts or replaces
+  rows by `id`, deletes ids and can clear the rows; a `set` entry uses the same row shape and limits as
+  `screen_set` (max 8 rows, unique ids). Apply order is fixed — `clear`, `delete`, `set`, then
+  `title`/`theme` — and a document whose result equals the current screen is a no-op: no `rev` bump, no
+  rebuild, no SPIFFS write. It exists because `esp_http_server` answers **any**
+  `Transfer-Encoding: chunked` request with `501`, so a client that chunks bodies above ~975 bytes
+  cannot post a whole screen while one row always fits. `tools/list` now advertises **19** tools;
+  `help`, `docs/MCP-API.md` and the README document the new tool and the chunked limitation.
+
+### Fixed
+
+- **JSON `\uXXXX` escapes decode to UTF-8 instead of `?`.** `json.c` replaced every code point above
+  `0x7F` with a question mark, so a screen document whose units were JSON-escaped rendered `?C` while
+  the same document sent as raw UTF-8 rendered `°C`. `\u00b0` now emits `C2 B0` (and `\u2022` emits
+  `E2 80 A2`), a surrogate pair decodes to one 4-byte code point, malformed or truncated hex and a
+  lone surrogate are rejected, and a code point that does not fit the output buffer is dropped whole
+  rather than half-written. Raw UTF-8 passthrough is unchanged. A new `degree` simulator fixture
+  renders `°C` and `•` from escapes.
+- **A fragmented heap no longer breaks `tools/list` or a tool call.** The transport used to allocate a
+  16 KB response buffer per request (`mcp_post`, `run_tool`); a unit that reported a 7424-byte largest
+  free block could not satisfy it, so listing the tools or posting a screen failed. `tools/list` is now
+  streamed straight from the static listing (no allocation at all) and a `tools/call` streams its
+  envelope and escaped result, leaving the 4 KB tool-result buffer as the only allocation. `RESP_MAX`
+  is 4 KB, a screen save reuses that buffer instead of allocating a second one, and the heap-guard
+  floors moved from 24 KB/18 KB to 12 KB/6 KB to match. `tools/list`, `help`, `screen_set`,
+  `screen_edit` and the REST mirror all work from a ~7 KB block now.
+
+### Known limitation
+
+- **Chunked request bodies are still refused with `501`.** `esp_http_server` has no chunk decoder, and
+  this release does not add one. A client that switches to `Transfer-Encoding: chunked` above ~975
+  bytes must use `screen_edit` for a small change instead of `screen_set`; `Content-Length` bodies up
+  to 4 KB work unchanged.
+
+## [0.2.1] - 2026-12-07
+
+Guidance release: the on-device `help` tool now carries the complete row-type reference, so an agent
+can ask the device what it can draw without reading a doc. The browser setup form and refreshed
+screenshots shipped with 0.2.0 are unchanged.
+
+### Added
+
+- **Full 9-row-type table in `help section=rows`.** One line per type — `status`, `action`, `toggle`,
+  `stepper`, `divider`, `climate`, `multi_status`, `scene_bar`, `message` — shaped
+  `name | fields | what a tap does`, with the shared id/label/value limits, title ≤ 32 and the
+  screen ≤ 3072 / request ≤ 4096-byte ceilings. The rows guide is ~2.1 KB, inside the 4096-byte MCP
+  tool-result buffer; `section=all` now points at `rows` instead of repeating the table, the `help`
+  tool description and input schema advertise the section, and an unknown section still falls back
+  to `all`.
+- **Host test for every `help` section.** Each section is built through `cyd_api_call()` into the
+  same 4096-byte buffer an MCP tool result uses, and checked for fit, the expected unescaped JSON
+  shape and the two-byte `\n` convention, plus every row type name and tap behaviour in `rows`.
+
+## [0.2.0]
+
+Second release: everything since 0.1.0 plus **browser-based setup** — the flash page can hand the
+device its WiFi credentials and tokens over the serial line, so a new board needs no terminal.
+
+### Added
+
+- **Browser-based setup over serial (`CYDPROV <json>`).** One line carries any subset of
+  `{"ssid", "password", "ha_url", "ha_token", "device_token"}`; spaces in an SSID or passphrase are
+  finally expressible because the payload is JSON, not a space-separated line. The device validates
+  every field (SSID ≤ 32, password ≤ 64, plain-HTTP URL ≤ 96, HA token ≤ 512, device token 16–64 hex),
+  stores each through the same NVS path as the legacy lines, prints a non-secret acknowledgement
+  (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and restarts so the browser can read the boot log.
+  `CYDRESTART` reboots on demand. The console line buffer grew from 256 to 1024 bytes, because a HA
+  JWT alone is ~200 characters and a full document overflowed it. `CYDWIFI`, `CYDHA` and `CYDTOKEN`
+  still work unchanged.
+- **HA token ceiling raised to 512 characters** across serial, `ha_config_set` and `POST /api/ha/config`.
 - **Dashboard row types.** `climate` (current/target temperature, unit and min/max/step, filled by the
   HA poller), `multi_status` (up to three label/value cells, with entity/attr-bound values polled),
   `scene_bar` (up to four scene buttons) and `message` (sender + two-line text). The parser, validator
@@ -27,6 +103,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   firmware, uptime, free heap/largest block, HA status and URL, screen revision and pending prompt.
   Close and a backdrop tap dismiss it; the HA token is never shown.
 - **Transient toast.** A short bottom toast reports a failed scene or thermostat call.
+- **Setup form on the flasher page.** After flashing, the page can write the board's WiFi
+  credentials, Home Assistant URL and token, and device token itself: a form sends one `CYDPROV` line
+  over the same Web Serial connection, resends it until the board acknowledges
+  (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and reports which groups were stored. Validation
+  mirrors the firmware limits and runs before a port is opened; nothing is uploaded. The serial
+  console instructions remain as a "prefer a terminal?" alternative.
+- **Refreshed screenshots.** The README hero and the flasher page now show one screen holding every
+  dashboard row (status, climate, three-cell status, four-button scene bar, message), rendered from
+  the firmware's own UI code. The classic-rows screen is linked from the README instead of leading it.
 
 ### Changed
 

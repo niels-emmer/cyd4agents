@@ -1,10 +1,11 @@
-// device_status (/api/device) shape: the WiFi SSID, uptimeSec and HA URL are added, the HA token is
-// never present, and the existing fields keep their names and types. The whole tool is driven
-// through cyd_api_call(), so the real format string is what is under test.
+// Device-facing api.c tools through cyd_api_call(): device_status (/api/device) — the WiFi SSID,
+// uptimeSec and HA URL are added and the HA token is never present; and help — every section fits the
+// 4096-byte buffer mcp.c allocates for one MCP tool result.
 #include <stdint.h>
 #include <string.h>
 
 #include "api.h"
+#include "board.h"  // CYD_FW_VERSION, so a version bump does not break this test
 #include "events.h"
 #include "ha.h"
 #include "model.h"
@@ -19,11 +20,15 @@ void cyd_display_backlight(uint8_t percent) { (void)percent; }
 void cyd_status_note_agent_call(void) {}
 void cyd_status_note_error(void) {}
 void cyd_status_clear_error(void) {}
-bool cyd_screen_store_ready(void) { return false; }
+// The two-slot store is not mounted on the host: record what persist_screen() would have written.
+static bool g_store_ready;
+static int g_store_saves;
+static char g_store_doc[4096];
+bool cyd_screen_store_ready(void) { return g_store_ready; }
 esp_err_t cyd_screen_store_save(const char *json, size_t len) {
-    (void)json;
-    (void)len;
-    return ESP_OK;
+    g_store_saves++;
+    snprintf(g_store_doc, sizeof(g_store_doc), "%s", json != NULL ? json : "");
+    return len > 0 ? ESP_OK : ESP_FAIL;
 }
 uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, cyd_tone_t tone,
                         bool sticky, uint32_t timeout_ms) {
@@ -99,6 +104,27 @@ static cyd_api_result_t status(char *out, size_t cap, char *err, size_t err_cap)
     return cyd_api_call("device_status", "{}", 2, out, cap, err, err_cap);
 }
 
+// --- help ---------------------------------------------------------------------------------------
+// mcp.c calls cyd_api_call() into a malloc(4096) result buffer (firmware/main/net/mcp.c), so a guide
+// that outgrew 4096 would answer -32603 or lose its tail. The rows guide is the big one: the full
+// 9-row-type table an agent asks for when it wants to know what it can draw.
+#define HELP_CAP 4096
+
+static int count_char(const char *text, char wanted) {
+    int seen = 0;
+    for (const char *p = text; *p != '\0'; p++) {
+        if (*p == wanted) seen++;
+    }
+    return seen;
+}
+
+static cyd_api_result_t help_section(const char *section, char *out, size_t cap, char *err,
+                                     size_t err_cap) {
+    char args[48];
+    const int len = snprintf(args, sizeof(args), "{\"section\":\"%s\"}", section);
+    return cyd_api_call("help", args, (size_t)len, out, cap, err, err_cap);
+}
+
 int main(void) {
     char out[1024];
     char err[128];
@@ -109,7 +135,7 @@ int main(void) {
     cyd_ha_test_set("http://192.168.1.10:8123", "tok");
 
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
-    CHECK_CONTAINS(out, "\"fw\":\"0.1.0\"");
+    CHECK_CONTAINS(out, "\"fw\":\"" CYD_FW_VERSION "\"");
     CHECK_CONTAINS(out, "\"ip\":\"192.168.1.50\"");
     CHECK_CONTAINS(out, "\"ssid\":\"Home \\\"Net\\\"\"");  // escaped, still valid JSON
     CHECK_CONTAINS(out, "\"uptimeSec\":93");
@@ -132,6 +158,84 @@ int main(void) {
     CHECK_EQ_INT(cyd_ha_get_state("light.desk_light", state, sizeof(state)), ESP_OK);
     CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(out, "\"ha\":true");
+
+
+    // Every help section is built into the same 4096-byte result buffer an MCP tools/call uses.
+    static const char *const sections[] = {"all",   "rows",  "screen",  "actions",
+                                          "tools", "client", "auth"};
+    char guide[HELP_CAP];
+    for (size_t i = 0; i < sizeof(sections) / sizeof(sections[0]); i++) {
+        memset(guide, 0, sizeof(guide));
+        CHECK_EQ_INT(help_section(sections[i], guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+        CHECK(strlen(guide) > 0);
+        CHECK(strlen(guide) + 1 < sizeof(guide));  // fits, so no truncation and no -32603
+        CHECK_CONTAINS(guide, "\"guide\":\"");
+        // No-double-quote convention: the 8 structural quotes are all the result may contain, so the
+        // guide is emitted unescaped and the tool-result JSON stays valid.
+        CHECK_EQ_INT(count_char(guide, '"'), 8);
+        // Newlines are the two-byte \\n sequence, never a raw control character in the JSON string.
+        CHECK(strchr(guide, '\n') == NULL);
+    }
+
+    // The rows section is the full 9-type reference: every type named, with the tap behaviour an
+    // agent needs to choose between them.
+    CHECK_EQ_INT(help_section("rows", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+    CHECK_CONTAINS(guide, "\"section\":\"rows\"");
+    static const char *const types[] = {"status",  "action",  "toggle", "stepper", "divider",
+                                        "climate", "multi_status", "scene_bar", "message"};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        CHECK_CONTAINS(guide, types[i]);
+    }
+    CHECK_CONTAINS(guide, "thermostat sheet");   // climate tap
+    CHECK_CONTAINS(guide, "scene.turn_on");      // scene_bar tap
+    CHECK_CONTAINS(guide, "row_update");         // message text patch
+    CHECK(strlen(guide) < sizeof(guide));
+
+    // The whole guide points at the full table instead of repeating it, and an unknown section falls
+    // back to it rather than erroring.
+    CHECK_EQ_INT(help_section("all", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+    CHECK_CONTAINS(guide, "\"section\":\"all\"");
+    CHECK_CONTAINS(guide, "help section=rows");
+    CHECK_EQ_INT(help_section("bogus", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
+    CHECK_CONTAINS(guide, "\"section\":\"all\"");
+
+
+    // screen_edit (the small-body path for a chunking client): a real change returns
+    // {rev,changed:true,rows}, persists the screen document and redraws; an edit that changes
+    // nothing does neither, and a bad edit is a 400 with the row/field named.
+    {
+        g_store_ready = true;
+        g_store_saves = 0;
+        const char *edit =
+            "{\"title\":\"Den\",\"set\":[{\"id\":\"a\",\"type\":\"status\",\"label\":\"A\","
+            "\"value\":\"21.5 \\u00b0C\",\"unit\":\"\"}]}";
+        CHECK_EQ_INT(cyd_api_call("screen_edit", edit, strlen(edit), out, sizeof(out), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(out, "\"changed\":true");
+        CHECK_CONTAINS(out, "\"rows\":1");
+        CHECK_EQ_INT(g_store_saves, 1);
+        // The degree arrived as a JSON \u escape and was persisted as UTF-8 (C2 B0), which is what
+        // the baked font needs to draw °C instead of ?C.
+        CHECK_CONTAINS(g_store_doc, "\"value\":\"21.5 \xC2\xB0" "C\"");
+        CHECK_CONTAINS(g_store_doc, "\"title\":\"Den\"");
+
+        const uint32_t rev_after = cyd_model_rev();
+        CHECK_EQ_INT(cyd_api_call("screen_edit", edit, strlen(edit), out, sizeof(out), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(out, "\"changed\":false");
+        CHECK_EQ_INT(cyd_model_rev(), rev_after); // no rev churn
+        CHECK_EQ_INT(g_store_saves, 1);           // and no SPIFFS write
+
+        const char *bad = "{\"delete\":[\"nope\"]}";
+        CHECK_EQ_INT(cyd_api_call("screen_edit", bad, strlen(bad), out, sizeof(out), err,
+                                  sizeof(err)),
+                     CYD_API_BAD_REQUEST);
+        CHECK_CONTAINS(err, "unknown row id");
+        CHECK_EQ_INT(g_store_saves, 1);
+    }
+
 
     TEST_SUMMARY();
 }

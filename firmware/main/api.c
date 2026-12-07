@@ -21,7 +21,6 @@
 #include "status/status.h"
 #include "ui.h"
 
-#define API_OUT_MAX 4096
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
     if (err == NULL || cap == 0) return;
@@ -49,14 +48,16 @@ static void json_escape_text(char *dst, size_t cap, const char *src) {
     dst[used] = '\0';
 }
 
-static void persist_screen(void) {
-    if (!cyd_screen_store_ready()) return;
-    char *json = malloc(API_OUT_MAX);
-    if (json == NULL) return;
-    if (cyd_model_to_json(json, API_OUT_MAX)) {
-        cyd_screen_store_save(json, strlen(json));
+// Serialises the screen into the caller's tool-result buffer instead of a second 4 KB allocation.
+// At a fragmented ~7 KB largest block two concurrent 4 KB blocks do not fit, so a save that needed
+// its own buffer could silently skip persistence even though the tool succeeded. Every mutating
+// screen tool already holds a >= 4 KB result buffer when it reaches here, and the {rev} reply is
+// written over the JSON afterwards.
+static void persist_screen(char *buf, size_t cap) {
+    if (!cyd_screen_store_ready() || buf == NULL || cap < 2) return;
+    if (cyd_model_to_json(buf, cap)) {
+        cyd_screen_store_save(buf, strlen(buf));
     }
-    free(json);
 }
 
 static cyd_api_result_t screen_get(char *out, size_t cap, char *err, size_t err_cap) {
@@ -81,11 +82,33 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
     }
     // A document equal to the current one is a no-op: do not rewrite SPIFFS or rebuild the UI.
     if (cyd_model_rev() != before) {
-        persist_screen();
+        persist_screen(out, cap);
         cyd_ui_sync(false);
     }
     cyd_app_mark_agent_screen();
     snprintf(out, cap, "{\"rev\":%lu}", (unsigned long)cyd_model_rev());
+    return CYD_API_OK;
+}
+
+// The small-body screen change: {title?,theme?,clear?,set?:[row],delete?:[id]}. One row is well under
+// the ~975 bytes at which some HTTP clients switch to Transfer-Encoding: chunked, which
+// esp_http_server answers with 501, so this is how such a client edits a screen at all. A document
+// that changes nothing does not bump rev, rebuild the UI or rewrite SPIFFS.
+static cyd_api_result_t screen_edit(const char *args, size_t len, char *out, size_t cap, char *err,
+                                    size_t err_cap) {
+    const uint32_t before = cyd_model_rev();
+    if (cyd_model_edit_json(args, len, err, err_cap) != ESP_OK) {
+        return CYD_API_BAD_REQUEST;
+    }
+    const uint32_t after = cyd_model_rev();
+    const bool changed = after != before;
+    if (changed) {
+        persist_screen(out, cap);
+        cyd_ui_sync(false);
+    }
+    cyd_app_mark_agent_screen();
+    snprintf(out, cap, "{\"rev\":%lu,\"changed\":%s,\"rows\":%d}", (unsigned long)after,
+             changed ? "true" : "false", cyd_model_row_count());
     return CYD_API_OK;
 }
 
@@ -138,7 +161,7 @@ static cyd_api_result_t row_update(const char *args, size_t len, char *out, size
     if (!cyd_model_patch_row(id, &patch, err, err_cap)) {
         return CYD_API_BAD_REQUEST;
     }
-    persist_screen();
+    persist_screen(out, cap);
     cyd_ui_sync(false);
     snprintf(out, cap, "{\"rev\":%lu}", (unsigned long)cyd_model_rev());
     return CYD_API_OK;
@@ -479,10 +502,10 @@ static bool optional_arg_string(const char *args, size_t len, const char *key, c
 
 static cyd_api_result_t ha_config_set_call(const char *args, size_t len, char *out, size_t cap,
                                            char *err, size_t err_cap) {
-    // Both buffers are far larger than ha.c's limits (97 / 257) so a too-long value is rejected by
+    // Both buffers are larger than ha.c's limits (97 / 513) so a too-long value is rejected by
     // cyd_ha_config_set's validation instead of being silently truncated here.
-    char url[512];
-    char token[512];
+    char url[600];
+    char token[600];
     bool has_url = false;
     bool has_token = false;
     if (!optional_arg_string(args, len, "url", url, sizeof(url), &has_url) ||
@@ -514,23 +537,42 @@ static cyd_api_result_t ha_config_set_call(const char *args, size_t len, char *o
 static const char HELP_SCREEN[] =
     "Screen: screen_get returns {rev,title,theme,rows[]}. screen_set replaces it: "
     "screen_set {screen:{title?,theme?,rows:[...]}}. theme is the visual preset: slate (default), "
-    "paper or contrast. row_update patches one row in place: "
+    "paper or contrast. screen_edit is the small-body form: "
+    "screen_edit {title?,theme?,clear?,set?:[row],delete?:[id]} inserts or replaces rows by id and "
+    "deletes by id without re-sending the document (clear:true empties the rows); it returns "
+    "{rev,changed,rows}. row_update patches one row in place: "
     "row_update {id,value|on|tone|label}. The device owns rev; a returned document can be edited and "
     "posted back.";
 
 static const char HELP_ROWS[] =
-    "Rows: at most 8. title<=32, label<=24, item label<=16, scene label<=10, sender<=16, "
-    "text<=120, value<=24, unit<=9, entity<=63; id is a lowercase slug "
-    "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider. theme is slate|paper|contrast. Types: "
-    "status "
-    "{id,label,value,unit?,tone?,entity?,attr?}; action {id,label,action}; toggle "
-    "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
-    "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
-    "unit?,min?,max?,step?} (the poller fills current/target/range); multi_status {id,label,"
-    "items[1-3] of {label,value?,entity?,attr?,unit?,tone?}} (entity/attr values are polled); "
-    "scene_bar {id,label,items[1-4] of {label<=10,entity (scene.*)}}; message "
-    "{id,sender,text} (value is a text alias). Tones: ok|warn|err|muted. Screen document<=3072 "
-    "bytes, request body<=4096.";
+    "Rows: 9 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
+    "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider (a divider has no id); label<=24, "
+    "value<=24, unit<=9, entity<=63; tone ok|warn|err|muted. One line per type: "
+    "name | fields | what a tap does.\\n"
+    "status | id,label,value,unit?,tone?,entity?,attr? | a label/value line with a tone dot; with "
+    "entity/attr the poller keeps value current; a tap emits an event.\\n"
+    "action | id,label,action | a button; a tap runs the action (kinds: section actions) and emits "
+    "an event.\\n"
+    "toggle | id,label,on,entity,service? | a switch; a tap calls the entity with service (default "
+    "homeassistant.toggle) and emits an event.\\n"
+    "stepper | id,label,value,min,max,step,unit?,entity,service,field | -/+ step the value by step "
+    "and clamp it to min..max, call the service with {field:value}, emit an event.\\n"
+    "divider | no id, no fields | a visual separator; nothing to tap.\\n"
+    "climate | id,label,entity (climate.*),current_value?,current_unit?,target_value?,unit?,min?,"
+    "max?,step? | a whole-row tap opens the thermostat sheet; Apply clamps the target to "
+    "min/max/step and calls climate.set_temperature optimistically (the poller reconciles); the "
+    "poller fills current/target/range, defaulting to 5-30 step 0.5 until the first poll.\\n"
+    "multi_status | id,label,items[1-3] of {label,value?,entity?,attr?,unit?,tone?} | up to 3 "
+    "cells (2-3 reads best), item label<=16 above the value, thin dividers; an item with entity is "
+    "polled (attr, else the state), an item without one shows its static value; no tap.\\n"
+    "scene_bar | id,label,items[1-4] of {label<=10,entity (scene.*)} | up to 4 scene buttons (3-4 "
+    "reads best); a tap runs scene.turn_on with pressed feedback and a toast if HA fails; no "
+    "runtime state.\\n"
+    "message | id,sender,text (value is a text alias) | a chat-like two-line card, sender<=16 in "
+    "the accent colour, text<=120; row_update {id,value} replaces the text in place, no rebuild, "
+    "no height change.\\n"
+    "Title<=32; screen document<=3072 bytes, request body<=4096; theme slate|paper|contrast; "
+    "screen_set has the exact schema.";
 
 static const char HELP_ACTIONS[] =
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
@@ -538,10 +580,11 @@ static const char HELP_ACTIONS[] =
     "Event data<=40 chars. A tap runs the action and appends to the event ring.";
 
 static const char HELP_TOOLS[] =
-    "Tools (18): screen_get, screen_set, row_update, alert, dismiss, ask, wait_for_answer, "
-    "cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, ha_config_get, "
-    "ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home Assistant scenes. "
-    "Use ask for a human decision (it blocks "
+    "Tools (19): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
+    "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
+    "ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home "
+    "Assistant scenes. Use screen_edit for a small screen change (a client that chunks a large POST "
+    "gets 501). Use ask for a human decision (it blocks "
     "<=25 s and returns the tap in the same call); use events_get with afterSeq as a cursor "
     "(0=oldest); use presence to show what you are doing.";
 
@@ -549,7 +592,10 @@ static const char HELP_CLIENT[] =
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
     "is 405. Claude Code: claude mcp add --transport http cyd4agents http://<ip>/mcp --header "
     "'Authorization: Bearer <token>'. Stdio-only clients: npx mcp-remote http://<ip>/mcp --header "
-    "'Authorization: Bearer <token>'. Set the client HTTP timeout to >=30 s because ask can block.";
+    "'Authorization: Bearer <token>'. Set the client HTTP timeout to >=30 s because ask can block. "
+    "The server does not accept Transfer-Encoding: chunked (it answers 501), so a client that "
+    "switches to chunked bodies above roughly 975 bytes cannot post a whole screen: keep bodies "
+    "small or use screen_edit.";
 
 static const char HELP_AUTH[] =
     "Auth: every route except GET /health, GET / and GET /.well-known/mcp.json needs "
@@ -560,7 +606,10 @@ static const char HELP_ALL[] =
     "cyd4agents usage guide\\n"
     "Screen: screen_get returns {rev,title,theme,rows[]}. screen_set replaces it: "
     "screen_set {screen:{title?,theme?,rows:[...]}}. theme is slate (default), paper or contrast. "
-    "row_update patches one row in place: "
+    "screen_edit is the small-body form: "
+    "screen_edit {title?,theme?,clear?,set?:[row],delete?:[id]} inserts or replaces rows by id and "
+    "deletes by id (clear:true empties the rows), returns {rev,changed,rows}. row_update patches one "
+    "row in place: "
     "row_update {id,value|on|tone|label}. The device owns rev.\\n"
     "Rows: at most 8. title<=32, label<=24, item label<=16, scene label<=10, sender<=16, "
     "text<=120, value<=24, unit<=9, entity<=63; id is a lowercase slug "
@@ -569,19 +618,21 @@ static const char HELP_ALL[] =
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
     "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
     "unit?,min?,max?,step?}; multi_status {id,label,items[1-3]}; scene_bar {id,label,"
-    "items[1-4] of scene.*}; message {id,sender,text}. Tones: ok|warn|err|muted.\\n"
+    "items[1-4] of scene.*}; message {id,sender,text}. Tones: ok|warn|err|muted. Every row type in "
+    "full, with its fields, limits and what a tap does: help section=rows.\\n"
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
     "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
     "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
     "calls<=25000 ms, event ring 16 entries (overflow counts dropped).\\n"
-    "Tools (18): screen_get, screen_set, row_update, alert, dismiss, ask, wait_for_answer, "
-    "cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, ha_config_get, "
-    "ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home Assistant "
-    "scenes.\\n"
+    "Tools (19): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
+    "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
+    "ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home "
+    "Assistant scenes.\\n"
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
     "is 405. Claude Code: claude mcp add --transport http cyd4agents http://<ip>/mcp --header "
     "'Authorization: Bearer <token>'. Stdio-only: npx mcp-remote http://<ip>/mcp --header "
-    "'Authorization: Bearer <token>'. Client HTTP timeout >=30 s (ask blocks).\\n"
+    "'Authorization: Bearer <token>'. Client HTTP timeout >=30 s (ask blocks). Chunked request "
+    "bodies are refused (501): keep a body under ~975 bytes or use screen_edit.\\n"
     "Auth: every route except GET /health, GET / and GET /.well-known/mcp.json needs "
     "Authorization: Bearer <token>. Discovery: GET /.well-known/mcp.json.";
 
@@ -659,16 +710,17 @@ static cyd_api_result_t brightness_call(const char *args, size_t len, char *out,
 // MCP surface (via mcp.c) and the REST mirror (via httpd.c) gate identically; a new heavy tool must
 // be added here or it will bypass the heap guard.
 bool cyd_tool_is_heavy(const char *tool) {
-    return strcmp(tool, "screen_set") == 0 || strcmp(tool, "row_update") == 0 ||
-           strcmp(tool, "ha_states") == 0 || strcmp(tool, "ha_call") == 0 ||
-           strcmp(tool, "ha_scenes") == 0 || strcmp(tool, "ha_config_set") == 0;
+    return strcmp(tool, "screen_set") == 0 || strcmp(tool, "screen_edit") == 0 ||
+           strcmp(tool, "row_update") == 0 || strcmp(tool, "ha_states") == 0 ||
+           strcmp(tool, "ha_call") == 0 || strcmp(tool, "ha_scenes") == 0 ||
+           strcmp(tool, "ha_config_set") == 0;
 }
 
 // The JSON-RPC body is NUL-terminated by the transport. The tool name appears as a quoted string
 // whichever whitespace the client used, so a quoted-name scan finds a heavy tools/call without a
 // second full parse. A false positive only runs the guard, which is harmless.
 bool cyd_body_calls_heavy_tool(const char *body) {
-    static const char *const names[] = {"screen_set", "row_update", "ha_states",
+    static const char *const names[] = {"screen_set", "screen_edit", "row_update", "ha_states",
                                         "ha_call",    "ha_scenes",   "ha_config_set"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         char pattern[24];
@@ -685,6 +737,7 @@ cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, ch
     if (err != NULL && err_cap > 0) err[0] = '\0';
     if (strcmp(tool, "screen_get") == 0) return screen_get(out, cap, err, err_cap);
     if (strcmp(tool, "screen_set") == 0) return screen_set(args, len, out, cap, err, err_cap);
+    if (strcmp(tool, "screen_edit") == 0) return screen_edit(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "row_update") == 0) return row_update(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "alert") == 0) return alert_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "dismiss") == 0) return dismiss_call(args, len, out, cap, err, err_cap);

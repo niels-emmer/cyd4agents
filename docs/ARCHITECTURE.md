@@ -11,7 +11,7 @@ Node toolchain is build, flash and provision only.
         ▼
  ┌──────────────────────── CYD firmware (ESP-IDF 6.2 + LVGL 9.6) ───────────────────────┐
  │  esp_http_server :80                                                                  │
- │   ├─ /mcp          mcp.c      JSON-RPC: initialize, tools/list (18, static), tools/call   │
+ │   ├─ /mcp          mcp.c      JSON-RPC: initialize, tools/list (19, static), tools/call   │
  │   ├─ /api/*        routes     screen, events, alert, ask, presence, ha, device, config    │
  │   ├─ /debug/*      bearer     screen.ppm (PPM capture), click (replay a tap)              │
  │   ├─ /health / /.well-known/mcp.json  public  liveness, landing page, discovery           │
@@ -47,8 +47,8 @@ So the inversion is the product. It is affordable because the host-facing protoc
   arbitrary document tree.
 - **MCP is a thin dispatcher.** `tools/list` is a `const char[]` in flash; `tools/call` parses the
   envelope and a per-tool handler writes a bounded response. There is no schema engine, no session
-  state and no SSE stream to keep open. The listing is self-describing (18 tools with descriptions
-  and input schemas), so the flash string is ~11.2 KB and the response buffer is 16 KB.
+  state and no SSE stream to keep open. The listing is self-describing (19 tools with descriptions
+  and input schemas), so the flash string is ~14.8 KB and the response buffer is 16 KB.
 - **Deleting WebSocket frees more than the server needs.** The prior firmware spent ~27 KB of static
   DRAM on a WS frame reader, four WS send buffers and the serial host link. The on-device server adds
   ~14 KB static plus ~5 KB of LVGL heap (see the budget below).
@@ -69,7 +69,7 @@ the last screen before the network even starts.
 | `main/ui/` | `ui.c` screen lifecycle and all row renderers (status, action, toggle, stepper, divider, and the dashboard rows climate, multi_status, scene_bar, message), the `ask` modal, the thermostat sheet, the device-status sheet, a transient toast, the alert banner, status strip, an opt-in title bar (off by default), and status-line updates. A change signature gates every sync so the 2 s heartbeat does not redraw a static screen. `theme.h` the three preset token sets (slate default, paper, contrast) with per-preset colours, spacing, fonts and touch targets; `ui_logic.h` the pure clamp/modal-geometry/scene-slot/message/uptime helpers the host tests exercise; `capture.c` the flush hook that streams a PPM for `/debug/screen.ppm`. Owns every rectangle. |
 | `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching (status, action, toggle, stepper, divider, plus the dashboard rows climate, multi_status, scene_bar and message), the poller setters, semantic screen equality for the `screen_set` no-op, and the `theme` enum; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
-| `main/net/` | `wifi.c` NVS credentials, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 18 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines and the device token. |
+| `main/net/` | `wifi.c` NVS credentials, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server`, the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 19 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines (`CYDPROV` JSON, legacy `CYDWIFI`/`CYDHA`/`CYDTOKEN`, `CYDRESTART`) and the device token, with `provision_json.c` holding the pure, host-tested parser and the 1024-byte line buffer. |
 | `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). |
 | `main/status/` | `status.c` state-driven RGB status LED (active-low, refreshed by a timer from WiFi/HA/prompt/agent state, no polling task), the persisted backlight percent (NVS, restored after display init), and the heap guard (`cyd_heap_guard_admit`/`error`, the freeze thresholds). |
 | `json.c`, `args.c` | The bounded JSON cursor and top-level argument lookups shared by the model, MCP and REST paths. |
@@ -164,13 +164,15 @@ host protocol was, because there is no PSRAM to borrow from.
 | HA response buffer (2 KB, reused per request) | 2 KB static |
 | HA scene capture (one fixed template, on demand) | 4 KB static ([D15](decisions/D15-ha-scenes-fixed-template.md)) |
 | Screen model (`cyd_screen_t`, 8 rows) | ~2 KB static |
+| `screen_edit` scratch (one row + the ids seen in a `set`, static so the HTTP worker stack stays small) | ~1 KB static |
 | Event ring (16) + prompt + alerts | ~2 KB static |
 | Parsed JSON scratch (in-place, no extra allocation) | 0 |
 | LVGL row objects (~8 rows × ~3 objects × ~200 B) | ~5 KB heap |
-| **Added** | **~6 KB static + up to ~20 KB transient heap** |
+| **Added** | **~7 KB static + up to ~8 KB transient heap** |
 
-At rest the server is roughly break-even with the freed protocol; a request peaks at one 4 KB body
-plus one 16 KB response allocation, both freed before the handler returns. The boot log prints
+At rest the server is roughly break-even with the freed protocol; a request holds one 4 KB body and,
+for a tool call, one 4 KB tool-result buffer, both freed before the handler returns (the reply is
+streamed, so no whole-response buffer exists). The boot log prints
 `heap=… free_block=…`; a heap guard fails a request gracefully rather than crashing. If it does not
 fit on hardware, the fallbacks are, in order: reduce the response buffer deliberately (and shorten
 the tool listing), reduce rows from 8 to 6, slow the HA poll, or move to the ESP32-S3 (PSRAM)

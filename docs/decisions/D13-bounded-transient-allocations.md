@@ -57,3 +57,19 @@ amend I3 to say so explicitly:
   truncate.
 - Tests/audit check the bound and the free-on-every-path behaviour; a leak in the transport path is a
   defect, not a tuning issue.
+
+## Update (0.2.2) — the response is streamed, not buffered
+
+The 16 KB `RESP_MAX` this decision accepted stopped being allocatable on a fragmented unit (a
+post-0.2.1 device reported a 7424-byte largest free block), which took `tools/list` and REST
+`screen_set` down with it. Rather than raise or keep a large transient, 0.2.2 removes it:
+
+- `tools/list` is streamed in chunks straight from the static `TOOLS_JSON`; it allocates nothing.
+- An MCP `tools/call` streams its envelope and escaped result through a small emitter, so the only
+  allocation is the 4 KB tool-result buffer (`cyd_api_call` was already capped there).
+- A screen save reuses that same 4 KB result buffer instead of allocating a second one.
+- `RESP_MAX` is now 4 KB, and the heap-guard floors dropped from 24 KB/18 KB to 12 KB/6 KB to match
+  the smaller maximum (still above one 4 KB block).
+
+The original rule stands: one checked, bounded transient, freed on every path. It is simply 4 KB now
+and never the whole reply.

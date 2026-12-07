@@ -24,12 +24,12 @@
 
 static const char *TAG = "httpd";
 #define BODY_MAX 4096
-// Transient per-request response buffer (malloc'd, freed when the response is sent). It must hold a
-// whole tools/list reply: the static TOOLS_JSON plus the JSON-RPC envelope. Raised from 8 KB when
-// tool descriptions + schemas became self-describing; the deliberate cost is one ~16 KB allocation
-// for the duration of a request, against ~79 KB free heap at boot. It is never truncated: tools/list
-// fails with -32603 rather than sending a partial listing.
-#define RESP_MAX 16384
+// Transient per-request response buffer (malloc'd, freed when the response is sent). tools/list is
+// streamed straight from the static TOOLS_JSON and an MCP tools/call is streamed through emit_escaped,
+// so this only has to hold one REST tool result, whose producer is itself capped at 4 KB. It used to
+// be 16 KB for the whole listing; at a fragmented ~7 KB largest free block that allocation failed,
+// taking tools/list and REST screen_set down with it. 4 KB is the largest block any request now needs.
+#define RESP_MAX 4096
 
 static bool authorised(httpd_req_t *req) {
     char header[160];
@@ -307,23 +307,23 @@ static esp_err_t send_mcp_result(httpd_req_t *req, int status, const char *body)
 // methods and tools stay synchronous.
 typedef struct {
     httpd_req_t *req;
-    char id[64];
-    char name[40];
+    cyd_mcp_call_t call;
     char *args;
-    size_t args_len;
 } async_mcp_t;
+
+// Streams one response piece to the request. A failed chunk means the client may have gone away; the
+// handler still completes the (possibly async) request cleanly, so the error is deliberately ignored.
+static void http_emit(void *ctx, const char *data, size_t len) {
+    httpd_req_t *req = (httpd_req_t *)ctx;
+    if (req != NULL && len > 0) httpd_resp_send_chunk(req, data, (ssize_t)len);
+}
 
 static void async_mcp_task(void *arg) {
     async_mcp_t *job = (async_mcp_t *)arg;
-    char *out = malloc(RESP_MAX);
-    if (out == NULL) {
-        send_error(job->req, "500 Internal Server Error", "out of memory");
-    } else {
-        const int status =
-            cyd_mcp_tool_response(job->id, job->name, job->args, job->args_len, out, RESP_MAX);
-        send_mcp_result(job->req, status, out);
-        free(out);
-    }
+    httpd_resp_set_status(job->req, "200 OK");
+    httpd_resp_set_type(job->req, "application/json");
+    cyd_mcp_tool_stream(&job->call, http_emit, job->req, NULL);
+    httpd_resp_send_chunk(job->req, NULL, 0);
     free(job->args);
     // Always complete, even when the client disconnected and the send above failed: skipping it
     // would leak the handler/socket, and completing an already-closed request is valid.
@@ -345,10 +345,11 @@ static esp_err_t mcp_defer(httpd_req_t *req, const cyd_mcp_call_t *call) {
     }
     memcpy(args, call->arguments, call->arguments_len);
     args[call->arguments_len] = '\0';
-    memcpy(job->id, call->id, strlen(call->id) + 1);
-    memcpy(job->name, call->name, strlen(call->name) + 1);
+    memcpy(job->call.id, call->id, strlen(call->id) + 1);
+    memcpy(job->call.name, call->name, strlen(call->name) + 1);
+    job->call.arguments = args;
+    job->call.arguments_len = call->arguments_len;
     job->args = args;
-    job->args_len = call->arguments_len;
 
     httpd_req_t *copy = NULL;
     if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
@@ -374,8 +375,8 @@ static esp_err_t mcp_post(httpd_req_t *req) {
     if (body == NULL) {
         return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
     }
-    // Gate a heavy tools/call before allocating the 16 KB response buffer, so the guard measures the
-    // heap the request starts with instead of double-counting the transport buffer (status.h).
+    // Gate a heavy tools/call up front, so the guard measures the heap the request starts with rather
+    // than after the 4 KB tool-result buffer is already held (status.h).
     if (cyd_body_calls_heavy_tool(body) && !cyd_heap_guard_admit("mcp")) {
         free(body);
         return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
@@ -389,25 +390,50 @@ static esp_err_t mcp_post(httpd_req_t *req) {
         free(body);
         return ESP_OK;
     }
-    char *out = malloc(RESP_MAX);
-    if (out == NULL) {
+    // tools/list: stream the static listing straight out of rodata. This reply is ~14.8 KB and used to
+    // need a 16 KB transient allocation, which a fragmented heap cannot satisfy; now it allocates
+    // nothing and chunked framing costs the same bytes on the wire.
+    char list_id[64];
+    if (cyd_mcp_is_tools_list(body, len, list_id, sizeof(list_id))) {
+        char head[96];
+        const int head_len =
+            snprintf(head, sizeof(head), "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":", list_id);
+        httpd_resp_set_status(req, "200 OK");
+        httpd_resp_set_type(req, "application/json");
+        if (head_len > 0 && (size_t)head_len < sizeof(head)) {
+            httpd_resp_send_chunk(req, head, head_len);
+        }
+        size_t tools_len = 0;
+        const char *tools = cyd_mcp_tools_json(&tools_len);
+        httpd_resp_send_chunk(req, tools, (ssize_t)tools_len);
+        httpd_resp_send_chunk(req, "}", 1);
+        httpd_resp_send_chunk(req, NULL, 0);
         free(body);
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return ESP_OK;
     }
-    // The MCP set_brightness tool is dispatched in mcp.c, so mirror it into NVS here as well: the
-    // REST route persists in brightness_post, and F7 must hold on both surfaces. Only a dispatched,
-    // successful tool call qualifies (mcp.c writes "isError":false), so a malformed envelope never
-    // stores a value it did not apply.
-    long brightness = -1;
-    const bool mirror_brightness = cyd_mcp_brightness_percent(body, len, &brightness);
-    const int status = cyd_mcp_handle(body, len, out, RESP_MAX);
+    // Every other tools/call: stream the envelope and the escaped result, so the only allocation is
+    // the 4 KB tool-result buffer inside mcp.c. The set_brightness mirror stays here because the REST
+    // route persists in brightness_post; `ok` is the streamed call's success, not a buffer scan.
+    cyd_mcp_call_t call;
+    if (cyd_mcp_tool_call(body, len, &call)) {
+        long brightness = -1;
+        const bool mirror_brightness = cyd_mcp_brightness_percent(body, len, &brightness);
+        cyd_status_note_agent_call();
+        httpd_resp_set_status(req, "200 OK");
+        httpd_resp_set_type(req, "application/json");
+        bool ok = false;
+        cyd_mcp_tool_stream(&call, http_emit, req, &ok);
+        httpd_resp_send_chunk(req, NULL, 0);
+        if (mirror_brightness && ok) cyd_status_brightness_save((uint8_t)brightness);
+        free(body);
+        return ESP_OK;
+    }
+    // initialize, ping, notifications, unknown methods and malformed calls: small replies that fit a
+    // stack buffer, so the fallback allocates nothing either.
+    char out[1024];
+    const int status = cyd_mcp_handle(body, len, out, sizeof(out));
     free(body);
-    if (mirror_brightness && strstr(out, "\"isError\":false") != NULL) {
-        cyd_status_brightness_save((uint8_t)brightness);
-    }
-    const esp_err_t sent = send_mcp_result(req, status, out);
-    free(out);
-    return sent;
+    return send_mcp_result(req, status, out);
 }
 
 static esp_err_t mcp_get(httpd_req_t *req) {
@@ -452,6 +478,15 @@ static esp_err_t screen_post(httpd_req_t *req) {
     } else {
         sent = send_error(req, "400 Bad Request", "body must be a screen object");
     }
+    free(body);
+    return sent;
+}
+
+static esp_err_t screen_edit_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "screen_edit", body, len);
     free(body);
     return sent;
 }
@@ -772,6 +807,7 @@ static esp_err_t landing_get(httpd_req_t *req) {
 GATED(mcp_post)
 GATED(screen_get)
 GATED(screen_post)
+GATED(screen_edit_post)
 GATED(row_patch)
 GATED(events_get)
 GATED(events_wait)
@@ -803,6 +839,7 @@ static const httpd_uri_t routes[] = {
     {.uri = "/mcp", .method = HTTP_GET, .handler = mcp_get},
     {.uri = "/api/screen", .method = HTTP_GET, .handler = screen_get_gated},
     {.uri = "/api/screen", .method = HTTP_POST, .handler = screen_post_gated},
+    {.uri = "/api/screen/edit", .method = HTTP_POST, .handler = screen_edit_post_gated},
     {.uri = "/api/screen/row/*", .method = HTTP_PATCH, .handler = row_patch_gated},
     {.uri = "/api/events", .method = HTTP_GET, .handler = events_get_gated},
     {.uri = "/api/events/wait", .method = HTTP_POST, .handler = events_wait_gated},

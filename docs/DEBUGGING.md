@@ -181,8 +181,13 @@ debounce in firmware, and keep tap/long-press timing in one place.
    no useful log line.
 4. **AP/client isolation** on guest networks blocks the device from HA and the agent even though it
    is associated.
-5. **Credentials are provisioned over serial** (`CYDWIFI <ssid> <password>` → NVS). Re-provisioning
-   is the fix for a typo; there is no captive portal to fall back on (D08).
+5. **Credentials are provisioned over serial** (`CYDPROV {"ssid","password"}` or the legacy
+   `CYDWIFI <ssid> <password>` → NVS). Re-provisioning is the fix for a typo; there is no captive
+   portal to fall back on (D08).
+6. **Did the `CYDPROV` line land whole?** The buffer is 1024 bytes and an over-long or control-byte
+   line is discarded with `serial line discarded (too long or not printable)`; a rejected document
+   prints `CYDPROV rejected: <reason>` and stores nothing. Silence on both means the bytes never
+   arrived — the port was opened in the first ~2.5 s and reset the board.
 
 ## Device connects, then drops
 
@@ -206,9 +211,9 @@ I (812) cyd: alive uptime=12s heap=41200 free_block=24576 wifi=192.168.1.50 ha=d
 
 - `heap` trending down over minutes is a leak. The HTTP/MCP layer allocates bounded per-request
   buffers and frees them; anything that is not freed (or any allocation in the model path) is a bug.
-- `free_block` much smaller than `heap` means fragmentation; a 16 KB response cannot be allocated even
-  if total heap looks fine. This is the main cost of the per-request buffers (D13, AUDIT.md). A
-  `tools/list` that fails with `-32603` is this symptom, not a bad client.
+- `free_block` much smaller than `heap` means fragmentation. The transport streams replies and a tool
+  call needs only its 4 KB result, so a 7 KB block is workable; the old 16 KB response buffer was the
+  thing that failed first (D13, AUDIT.md).
 - `dram0_0_seg overflowed by N bytes` at link time means a static addition does not fit.
 
 *What to do:* measure before changing. The ordered fallbacks are: reduce rows from 8 to 6, slow the
@@ -218,10 +223,11 @@ gracefully (`503`/`-32603`) rather than panic.
 
 ## A heavy request returns `503 "insufficient memory (heap guard)"`
 
-*Cause:* the heap guard refused a heavy operation because free heap (`< 24 KB`) or the largest free
-block (`< 18 KB`) fell below its floor. That is the guard working: it turns a would-be allocation panic
-into a structured error. `screen_set`, `row_update`, the HA tools and `/debug/screen.ppm` are gated;
-reads (`/health`, `/api/device`, `screen_get`, `events_get`, `ha_config_get`, `help`) are not.
+*Cause:* the heap guard refused a heavy operation because free heap (`< 12 KB`) or the largest free
+block (`< 6 KB`) fell below its floor. That is the guard working: it turns a would-be allocation panic
+into a structured error. `screen_set`, `screen_edit`, `row_update`, the HA tools and
+`/debug/screen.ppm` are gated; reads (`/health`, `/api/device`, `screen_get`, `events_get`,
+`ha_config_get`, `help`) are not.
 
 *What to do:* check `heap`/`freeBlock` in `/api/device` or the heartbeat. A low `freeBlock` with a
 healthy `heap` is fragmentation — often another large response in flight. Reduce the request (fewer
@@ -332,6 +338,18 @@ npx -y mcp-remote http://<ip>/mcp --header "Authorization: Bearer <device-token>
 
 Do not add TLS to the firmware, and do not expose the device through a public tunnel.
 
+## A screen POST returns 501, or a large `screen_set` from an agent fails
+
+*Cause:* the client framed the body with `Transfer-Encoding: chunked`. esp_http_server has no chunk
+decoder and rejects **any** chunked request with `501` ("Transfer-Encoding is not supported" in
+`httpd_parse.c`) — this is a protocol refusal, not the 4 KB body buffer. Some clients switch to
+chunked above roughly 975 bytes, so a 1,144-byte `Content-Length` POST succeeds while the same body
+sent by such a client fails.
+
+*Action:* make the body measurable (send a string or `Buffer`, which sets `Content-Length`), or use
+`screen_edit` — `{title?,theme?,clear?,set?:[row],delete?:[id]}` — and change one small row at a time
+(`POST /api/screen/edit` on REST). Do not add a chunk decoder to the transport for one client.
+
 ## MCP returns 405
 
 *Cause:* the client is using `GET /mcp` for an SSE stream. This server is stateless POST-only; there
@@ -344,16 +362,15 @@ strip custom headers on redirect or on a second request. Confirm with `curl` and
 check the client's header configuration. `CYDTOKEN` is stored in NVS; re-provision if it was never
 set.
 
-## `tools/list` fails with `-32603`
+## `tools/list` fails or truncates
 
-*Cause:* the self-describing tool listing (~11.2 KB) did not fit the per-request response buffer
-(`RESP_MAX`). It is never truncated — the firmware returns an internal error instead of a partial
-listing.
+*Cause:* since 0.2.2 the listing is streamed straight from the static `TOOLS_JSON`, chunk by chunk,
+so it no longer needs a contiguous buffer and cannot fail for want of 16 KB. A truncated listing
+means the *client* or an intermediary mangled a chunked response, not the device.
 
-*Action:* check `free_block` from the heartbeat or `device_status`. A healthy device has ~79 KB free
-heap at boot, so a 16 KB allocation should succeed; a much smaller `free_block` means fragmentation
-from a leak or an unusually busy moment. Do not shrink the listing by deleting schemas; if it must
-grow again, raise `RESP_MAX` deliberately and record the cost (D13).
+*Action:* confirm with a raw `curl` (`Content-Length` absent, `Transfer-Encoding: chunked` present)
+and check the heartbeat for `free_block`. If a tool call itself returns `-32603`, the 4 KB tool-result
+allocation failed; that is fragmentation (see above).
 
 ## `sim:check` fails after a UI change
 

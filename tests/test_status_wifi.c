@@ -73,8 +73,11 @@ int main(void) {
         CHECK(!cyd_heap_guard_ok(0, 0));
 
         // A fragmented heap with plenty of total free bytes is still LOW when the largest block is
-        // too small to hold a 16 KB response.
-        CHECK_EQ_INT(cyd_heap_level(80u * 1024u, 16u * 1024u), CYD_HEAP_LOW);
+        // too small to hold one 4 KB tool result.
+        CHECK_EQ_INT(cyd_heap_level(80u * 1024u, 4u * 1024u), CYD_HEAP_LOW);
+        // The floor itself is above the largest transient allocation, and a 16 KB block is now OK.
+        CHECK(block_floor > 4096u);
+        CHECK_EQ_INT(cyd_heap_level(80u * 1024u, 16u * 1024u), CYD_HEAP_OK);
     }
 
     // --- WiFi exponential backoff --------------------------------------------------------------

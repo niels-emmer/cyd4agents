@@ -69,10 +69,19 @@ There is **no `provision` script yet.** Open the console at 115200 (one process 
 port resets the board) and type the lines:
 
 ```
-CYDWIFI <ssid> <password>
+CYDPROV {"ssid":"<ssid>","password":"<passphrase>","ha_url":"http://homeassistant.local:8123","ha_token":"<ha-token>","device_token":"<device-token>"}
+CYDWIFI <ssid> <password>                            # legacy, no spaces allowed
 CYDHA http://homeassistant.local:8123 <ha-token>     # optional
 CYDTOKEN <device-token>                              # optional; 16..64 chars
 ```
+
+`CYDPROV` is the line the browser flasher's setup page sends: one JSON object with any subset of
+`ssid`, `password`, `ha_url`, `ha_token` and `device_token` (at least one; `ssid` and `password`
+together). Fields are bounded — SSID ≤ 32, password ≤ 64, URL ≤ 96 and plain `http://`, HA token
+≤ 512, device token 16..64 hex — and an invalid document is refused whole with a reason on the console
+and nothing stored. It applies every value through the same NVS path as the legacy lines, prints
+`provisioned wifi=<0/1> ha=<0/1> token=<0/1>` and reboots itself. `CYDRESTART` reboots on demand.
+The line buffer is 1024 bytes; a longer line is discarded rather than parsed in part.
 
 The device stores them in NVS and prints the address it reports on the next boot:
 
@@ -124,7 +133,7 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
   the fixed scene-line parser (entity/name, cap, truncation), `[a-z0-9_]`/`[a-z0-9_.]` validation and
   URL/token problems;
-- **MCP dispatcher** (`mcp.c`) — `initialize`, an 18-tool `tools/list` within the 16 KB bound, the
+- **MCP dispatcher** (`mcp.c`) — `initialize`, a 19-tool streamed `tools/list`, the
   self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
   `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;

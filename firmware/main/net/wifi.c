@@ -148,7 +148,11 @@ static esp_err_t load_credentials(void) {
     return have_ssid && have_pass ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
-static esp_err_t store_credentials(const char *ssid, const char *password) {
+esp_err_t cyd_wifi_store_credentials(const char *ssid, const char *password) {
+    if (ssid == NULL || password == NULL || ssid[0] == '\0' || strlen(ssid) > CYD_WIFI_SSID_MAX ||
+        strlen(password) > CYD_WIFI_PASS_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
     nvs_handle_t handle;
     esp_err_t result = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
     if (result != ESP_OK) {
@@ -162,7 +166,17 @@ static esp_err_t store_credentials(const char *ssid, const char *password) {
         result = nvs_commit(handle);
     }
     nvs_close(handle);
-    return result;
+    if (result != ESP_OK) {
+        return result;
+    }
+    // Before the station starts the in-memory copy is the one cyd_wifi_start() will use, so keep it
+    // in step with NVS. Once started, only a reboot applies the new credentials (deliberately: a
+    // reboot is predictable, and re-associating mid-session would drop the HTTP server).
+    if (!s_started) {
+        snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
+        snprintf(s_password, sizeof(s_password), "%s", password);
+    }
+    return ESP_OK;
 }
 
 esp_err_t cyd_wifi_start(void) {
@@ -218,15 +232,10 @@ bool cyd_wifi_handle_line(const char *line) {
         return true;
     }
     memcpy(ssid_copy, ssid, ssid_len);
-    if (store_credentials(ssid_copy, password) != ESP_OK) {
+    if (cyd_wifi_store_credentials(ssid_copy, password) != ESP_OK) {
         ESP_LOGE(TAG, "could not store credentials");
         return true;
     }
     ESP_LOGI(TAG, "credentials stored for \"%s\" (reboot to join)", ssid_copy);
-    // Deliberately no immediate reconnect: a reboot is predictable and the caller can retry the line.
-    if (!s_started) {
-        snprintf(s_ssid, sizeof(s_ssid), "%s", ssid_copy);
-        snprintf(s_password, sizeof(s_password), "%s", password);
-    }
     return true;
 }

@@ -5,7 +5,7 @@
 [![CI](https://github.com/niels-emmer/cyd4agents/actions/workflows/ci.yml/badge.svg)](https://github.com/niels-emmer/cyd4agents/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The CYD showing a slate dashboard: a Living-room temperature, a Kitchen light toggle, a Setpoint stepper and a Good night button](sim/reference/default.png)
+![The CYD showing a slate dashboard: an outside temperature, a Living-room thermostat row, a car status row with battery, range and charging, four scene buttons and a message from the agent](sim/reference/dashboard.png)
 
 ## What it is
 
@@ -13,11 +13,14 @@ A **CYD** — a _"Cheap Yellow Display"_, the Sunton **ESP32-2432S028R**: a 2.8�
 
 The device **is** the server. Nothing runs on a desktop, laptop or home server at runtime: no daemon to keep awake, no tab to keep open, no account. Power the board, point your agent at its IP, and it works. It even restores its last screen from flash before WiFi comes up — so it is a working dashboard even with no agent and no network.
 
-You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model.
+**[Flash the firmware from your browser →](https://niels-emmer.github.io/cyd4agents/)** — plug in the board, open the page in Chrome or Edge, click install. No Docker, no `esptool`, no build.
+
+
+You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model. The hero above is one screen holding every dashboard row — a status row, a thermostat, three live status cells, a four-button scene bar and a message card; the classic rows (`status`, `toggle`, `stepper`, `action`, `divider`) look like [this](sim/reference/default.png).
 
 ## What your agent can do with it
 
-- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar and a message card. Update one value in place with no flicker.
+- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical.
 - **Set the temperature from the panel.** Tap a climate row for an on-device thermostat sheet: current and target temperature, −/+ steps clamped to the entity's range, then Apply calls `climate.set_temperature`.
 - **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
 - **Ask a question and get the tap.** Yes/no, or up to 4 choices, shown as a modal; the tap returns inside the same tool call. If the call runs out of time first, the question stays up for about 10 s so the agent can keep waiting for it, then clears itself.
@@ -54,8 +57,8 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 | Dashboard | Thermostat |
 |---|---|
-| ![A dashboard with a climate row, a two-cell status row, three scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
-| All four dashboard rows on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
+| ![A dashboard with a status row, a climate row, a three-cell car status row, four scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
+| Every dashboard row type on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
 
 | Device status | Scenes |
 |---|---|
@@ -85,7 +88,22 @@ npm run fw:flash          # host esptool; autodetects /dev/cu.usbserial-*
 # or: npm run fw:flash -- /dev/cu.usbserial-1420
 ```
 
-Then **provision it once over the serial console** at 115200 baud (for example with `screen` or `cu`). Type these lines — the values are placeholders, never commit real ones:
+**Prefer not to build?** The [browser flasher](https://niels-emmer.github.io/cyd4agents/) writes the
+same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It also carries the setup
+form: fill in your WiFi, Home Assistant and device token there and the page writes them over the
+same cable, so a new board needs no terminal at all.
+
+Provisioning from the console is still fully supported — **one line at 115200 baud** (for example
+with `screen` or `cu`). The values below are placeholders, never commit real ones:
+
+```text
+CYDPROV {"ssid":"<ssid>","password":"<passphrase>","ha_url":"http://homeassistant.local:8123","ha_token":"<ha-token>","device_token":"<device-token>"}
+```
+
+`CYDPROV` is the line the browser flasher's setup page sends: any subset of `ssid`, `password`,
+`ha_url`, `ha_token` and `device_token`, so spaces in an SSID or passphrase are fine. It acknowledges
+with `provisioned wifi=<0/1> ha=<0/1> token=<0/1>` and reboots; `CYDRESTART` reboots on demand. The
+equivalent legacy lines, which do not allow spaces, still work:
 
 ```text
 CYDWIFI <ssid> <password>
@@ -113,7 +131,7 @@ http://<cyd-ip>/mcp        Authorization: Bearer <device-token>
 
 Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth and tool count before a client has a token).
 
-Once connected, the **18 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck, the built-in **`help`** tool returns a compact usage guide straight from the device.
+Once connected, the **19 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 9-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
 
 **Claude Code**
 
@@ -159,6 +177,14 @@ npx -y mcp-remote http://<cyd-ip>/mcp --header "Authorization: Bearer <device-to
 
 The endpoint is plain HTTP and `GET /mcp` is `405` (there is no SSE stream), so a client that needs the device to stream events cannot use it directly. For **`ask`**, set the client's HTTP timeout to **≥ 30 s**, because the response is a normal POST body held while it waits for your tap.
 
+A request body must carry `Content-Length`: the embedded HTTP server rejects **any** `Transfer-Encoding: chunked` request with `501` (it has no chunk decoder). Some clients switch to chunked at roughly 975 bytes, which would make a large `screen_set` fail — so there is a **`screen_edit`** tool for exactly that case. It changes the screen one small row at a time instead of re-posting the whole document:
+
+```json
+{"set":[{"id":"living","type":"status","label":"Living","value":"22.1","unit":"\u00b0C","tone":"ok"}]}
+```
+
+`screen_edit` takes `{title?, theme?, clear?, set?: [row], delete?: [id]}`, inserts or replaces rows by `id` (max 8, unique), deletes ids, and returns `{rev,changed,rows}`. A document that changes nothing does not bump `rev` or rewrite the stored screen. The same handler is `POST /api/screen/edit`.
+
 The complete wire contract — every tool, argument, limit, the screen JSON, the REST mirror and error shapes — is in [`docs/MCP-API.md`](docs/MCP-API.md).
 
 ## Home Assistant
@@ -171,7 +197,7 @@ After that:
 - **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`.
 - **Scenes are discoverable.** `ha_scenes` lists every scene so your agent can offer them without guessing entity ids; `ha_call` invokes any service.
 
-Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-18-tools).
+Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-19-tools).
 
 ## Themes
 
@@ -189,6 +215,7 @@ An agent cannot supply colours or coordinates; a theme is a preset name, never a
 - **Updates are over USB.** There is no OTA partition; a new firmware is `npm run fw:build` then `npm run fw:flash`.
 - **No mDNS.** The device prints its IP; give it a DHCP reservation so the address does not move.
 - **Text and a small set of built-in symbols.** There are no custom icons, images or free-text input yet.
+- **No chunked request bodies.** The embedded HTTP server answers `Transfer-Encoding: chunked` with `501`, so a client that chunks large POSTs cannot send a whole screen; keep the body measurable (`Content-Length`) or use `screen_edit` one row at a time.
 - **One screen, one question at a time.** A new screen replaces the last (last writer wins), and a new `ask` replaces a pending one.
 - **Event history is in RAM.** The tap ring is lost on reboot (the screen and brightness are not).
 
