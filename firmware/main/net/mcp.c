@@ -204,29 +204,48 @@ static const char TOOLS_JSON[] =
     " screen = screen JSON and theme; actions = action kinds; tools = the tool list; client = connection"
     " recipes; auth = bearer rules.\"}}}}]}";
 
-static void append_escaped(char *out, size_t cap, size_t *used, const char *text) {
-    for (const char *p = text; *p != '\0' && *used + 2 < cap; p++) {
-        const unsigned char c = (unsigned char)*p;
-        if (c == '"' || c == '\\') {
-            out[(*used)++] = '\\';
-            out[(*used)++] = (char)c;
-        } else if (c == '\n') {
-            out[(*used)++] = '\\';
-            out[(*used)++] = 'n';
-        } else if (c < 0x20) {
-            // Control characters do not appear in tool output; replace rather than emit invalid JSON.
-            out[(*used)++] = ' ';
-        } else {
-            out[(*used)++] = (char)c;
-        }
-    }
-    out[*used] = '\0';
-}
-
+// The response builders below can either fill a caller buffer (tests, small replies) or stream
+// through an emit callback (cyd_mcp_emit_fn, mcp.h). The transport streams so a tools/call never
+// needs a buffer large enough for the whole reply: at a fragmented ~7 KB largest block a 16 KB
+// transient could not be allocated.
 static int error_response(const char *id, int code, const char *message, char *out, size_t cap) {
     snprintf(out, cap, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":%d,\"message\":\"%s\"}}",
              id, code, message);
     return 200;
+}
+
+// Escapes a tool result as a JSON string body, emitting it in small pieces. Quotes and backslashes
+// are doubled, a newline becomes \n and a control byte becomes a space, exactly as the previous
+// one-buffer escaper did; chunks concatenate, so a multi-byte UTF-8 sequence may span two of them.
+static void emit_escaped(cyd_mcp_emit_fn emit, void *ctx, const char *text) {
+    char buf[192];
+    size_t used = 0;
+    for (const char *p = text; *p != '\0'; p++) {
+        if (used + 2 > sizeof(buf)) {
+            emit(ctx, buf, used);
+            used = 0;
+        }
+        const unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\') {
+            buf[used++] = '\\';
+            buf[used++] = (char)c;
+        } else if (c == '\n') {
+            buf[used++] = '\\';
+            buf[used++] = 'n';
+        } else if (c < 0x20) {
+            buf[used++] = ' ';
+        } else {
+            buf[used++] = (char)c;
+        }
+    }
+    if (used > 0) emit(ctx, buf, used);
+}
+
+// The tools/list body is static and ~14.8 KB; it is streamed straight from flash/rodata so listing
+// the tools allocates nothing on the heap.
+const char *cyd_mcp_tools_json(size_t *len) {
+    if (len != NULL) *len = sizeof(TOOLS_JSON) - 1;
+    return TOOLS_JSON;
 }
 
 // The two tools that park on the prompt semaphore for up to 25 s. Kept in one place so the transport
@@ -235,23 +254,27 @@ bool cyd_mcp_tool_defers(const char *name) {
     return name != NULL && (strcmp(name, "ask") == 0 || strcmp(name, "wait_for_answer") == 0);
 }
 
-bool cyd_mcp_deferred_call(const char *body, size_t len, cyd_mcp_call_t *call) {
-    if (body == NULL || call == NULL) return false;
-    call->id[0] = '\0';
-    call->name[0] = '\0';
-    call->arguments = NULL;
-    call->arguments_len = 0;
+// Parses the outer JSON-RPC envelope once. Returns false for anything cyd_mcp_handle must own: a
+// malformed body, or a notification (no id) which is never executed.
+typedef struct {
+    char id[64];
+    char method[40];
+    const char *params;
+    size_t params_len;
+    bool have_params;
+} mcp_envelope_t;
+
+static bool parse_envelope(const char *body, size_t len, mcp_envelope_t *env) {
+    if (body == NULL || env == NULL) return false;
+    bool have_id = false;
+    env->method[0] = '\0';
+    env->params = NULL;
+    env->params_len = 0;
+    env->have_params = false;
 
     cyd_json_t cursor;
     cyd_json_init(&cursor, body, len);
     if (!cyd_json_eat(&cursor, '{')) return false;
-
-    char id[64] = "null";
-    bool have_id = false;
-    char method[40] = "";
-    const char *params = NULL;
-    size_t params_len = 0;
-    bool have_params = false;
 
     if (!cyd_json_eat(&cursor, '}')) {
         do {
@@ -260,75 +283,134 @@ bool cyd_mcp_deferred_call(const char *body, size_t len, cyd_mcp_call_t *call) {
             if (strcmp(member, "id") == 0) {
                 const char *raw = NULL;
                 size_t span = 0;
-                if (!cyd_json_raw(&cursor, &raw, &span) || span >= sizeof(id)) return false;
-                memcpy(id, raw, span);
-                id[span] = '\0';
+                if (!cyd_json_raw(&cursor, &raw, &span) || span >= sizeof(env->id)) return false;
+                memcpy(env->id, raw, span);
+                env->id[span] = '\0';
                 have_id = true;
             } else if (strcmp(member, "method") == 0) {
-                if (!cyd_json_string(&cursor, method, sizeof(method))) return false;
+                if (!cyd_json_string(&cursor, env->method, sizeof(env->method))) return false;
             } else if (strcmp(member, "params") == 0) {
-                if (!cyd_json_raw(&cursor, &params, &params_len)) return false;
-                have_params = true;
+                if (!cyd_json_raw(&cursor, &env->params, &env->params_len)) return false;
+                env->have_params = true;
             } else if (!cyd_json_skip(&cursor)) {
                 return false;
             }
         } while (cyd_json_eat(&cursor, ','));
         if (!cyd_json_eat(&cursor, '}')) return false;
     }
+    if (!have_id || strcmp(env->id, "null") == 0) return false;
+    return true;
+}
 
-    // A notification has no id and is never executed (cyd_mcp_handle answers 202). A malformed or
-    // non-tools/call request falls through to the synchronous dispatcher, which owns its errors.
-    if (!have_id || strcmp(id, "null") == 0) return false;
-    if (strcmp(method, "tools/call") != 0 || !have_params) return false;
+bool cyd_mcp_tool_call(const char *body, size_t len, cyd_mcp_call_t *call) {
+    if (call == NULL) return false;
+    call->id[0] = '\0';
+    call->name[0] = '\0';
+    call->arguments = NULL;
+    call->arguments_len = 0;
 
-    char name[40];
-    if (!args_string(params, params_len, "name", name, sizeof(name))) return false;
-    if (!cyd_mcp_tool_defers(name)) return false;
-
+    mcp_envelope_t env;
+    if (!parse_envelope(body, len, &env)) return false;
+    if (strcmp(env.method, "tools/call") != 0 || !env.have_params) return false;
+    if (!args_string(env.params, env.params_len, "name", call->name, sizeof(call->name))) {
+        return false;
+    }
     const char *arguments = "{}";
     size_t arguments_len = 2;
     const char *raw = NULL;
     size_t raw_len = 0;
-    if (args_find(params, params_len, "arguments", &raw, &raw_len)) {
+    if (args_find(env.params, env.params_len, "arguments", &raw, &raw_len)) {
         arguments = raw;
         arguments_len = raw_len;
     }
-
-    memcpy(call->id, id, strlen(id) + 1);
-    memcpy(call->name, name, strlen(name) + 1);
+    memcpy(call->id, env.id, strlen(env.id) + 1);
     call->arguments = arguments;
     call->arguments_len = arguments_len;
     return true;
 }
 
-// One response shape for the synchronous dispatcher and the deferred task: the same result envelope,
-// the same escaping and the same error message fallback. `id` is already validated JSON (a raw span).
-int cyd_mcp_tool_response(const char *id, const char *name, const char *arguments,
-                          size_t arguments_len, char *out, size_t cap) {
+// True for a well-formed, non-notification tools/list request; writes its id into `id`.
+bool cyd_mcp_is_tools_list(const char *body, size_t len, char *id, size_t id_cap) {
+    mcp_envelope_t env;
+    if (id == NULL || id_cap == 0 || !parse_envelope(body, len, &env)) return false;
+    if (strcmp(env.method, "tools/list") != 0) return false;
+    const size_t n = strlen(env.id);
+    if (n + 1 > id_cap) return false;
+    memcpy(id, env.id, n + 1);
+    return true;
+}
+
+bool cyd_mcp_deferred_call(const char *body, size_t len, cyd_mcp_call_t *call) {
+    return cyd_mcp_tool_call(body, len, call) && cyd_mcp_tool_defers(call->name);
+}
+
+// One response shape for the buffer and streaming paths: the same result envelope, the same escaping
+// and the same error message fallback. `id` is already validated JSON (a raw span).
+static int tool_response_emit(const char *id, const char *name, const char *arguments,
+                              size_t arguments_len, cyd_mcp_emit_fn emit, void *ctx, bool *ok) {
     char *result = malloc(4096);
     if (result == NULL) {
-        return error_response(id, -32603, "out of memory", out, cap);
+        char reply[128];
+        const int n = snprintf(reply, sizeof(reply),
+                               "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32603,"
+                               "\"message\":\"out of memory\"}}",
+                               id);
+        if (n > 0 && (size_t)n < sizeof(reply)) emit(ctx, reply, (size_t)n);
+        if (ok != NULL) *ok = false;
+        return 200;
     }
     char err[128] = "";
     const cyd_api_result_t code =
         cyd_api_call(name, arguments, arguments_len, result, 4096, err, sizeof(err));
-    const int head = snprintf(out, cap,
-                              "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":"
-                              "\"text\",\"text\":\"",
-                              id);
-    if (head <= 0 || (size_t)head >= cap) {
-        free(result);
-        return error_response(id, -32603, "response buffer too small", out, cap);
-    }
-    size_t used = (size_t)head;
-    if (code == CYD_API_OK) {
-        append_escaped(out, cap, &used, result);
-    } else {
-        append_escaped(out, cap, &used, err[0] != '\0' ? err : "tool failed");
-    }
-    snprintf(out + used, cap - used, "\"}],\"isError\":%s}}", code == CYD_API_OK ? "false" : "true");
+    if (ok != NULL) *ok = code == CYD_API_OK;
+
+    char head[160];
+    const int head_len = snprintf(head, sizeof(head),
+                                  "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":"
+                                  "\"text\",\"text\":\"",
+                                  id);
+    if (head_len > 0 && (size_t)head_len < sizeof(head)) emit(ctx, head, (size_t)head_len);
+    emit_escaped(emit, ctx, code == CYD_API_OK ? result : (err[0] != '\0' ? err : "tool failed"));
+    char tail[40];
+    const int tail_len =
+        snprintf(tail, sizeof(tail), "\"}],\"isError\":%s}}", code == CYD_API_OK ? "false" : "true");
+    if (tail_len > 0 && (size_t)tail_len < sizeof(tail)) emit(ctx, tail, (size_t)tail_len);
     free(result);
     return 200;
+}
+
+// Collects emitted pieces into a caller buffer (tests and any small reply). Truncation is bounded by
+// the buffer, never by an allocation, and the result stays NUL-terminated.
+typedef struct {
+    char *out;
+    size_t cap;
+    size_t used;
+} mcp_buf_sink_t;
+
+static void buf_emit(void *ctx, const char *data, size_t len) {
+    mcp_buf_sink_t *sink = (mcp_buf_sink_t *)ctx;
+    if (sink->cap == 0 || sink->used + 1 >= sink->cap) return;
+    size_t room = sink->cap - 1 - sink->used;
+    if (len > room) len = room;
+    memcpy(sink->out + sink->used, data, len);
+    sink->used += len;
+    sink->out[sink->used] = '\0';
+}
+
+int cyd_mcp_tool_response(const char *id, const char *name, const char *arguments,
+                          size_t arguments_len, char *out, size_t cap) {
+    mcp_buf_sink_t sink = {out, cap, 0};
+    if (cap > 0) out[0] = '\0';
+    return tool_response_emit(id, name, arguments, arguments_len, buf_emit, &sink, NULL);
+}
+
+// Streams one tools/call result. The only heap allocation is the 4 KB tool-result buffer; the
+// envelope and the escaped body are sent in small pieces. `ok` reports the tool's success so the
+// transport can keep mirroring set_brightness into NVS.
+int cyd_mcp_tool_stream(const cyd_mcp_call_t *call, cyd_mcp_emit_fn emit, void *ctx, bool *ok) {
+    if (call == NULL || emit == NULL) return 200;
+    return tool_response_emit(call->id, call->name, call->arguments, call->arguments_len, emit, ctx,
+                              ok);
 }
 
 int cyd_mcp_handle(const char *body, size_t len, char *out, size_t cap) {

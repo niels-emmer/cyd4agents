@@ -35,6 +35,21 @@ static int count_occurrences(const char *haystack, const char *needle) {
     return count;
 }
 
+// Collects streamed response pieces so a stream can be compared with the buffer path.
+typedef struct {
+    char *out;
+    size_t cap;
+    size_t used;
+} sink_t;
+
+static void sink_emit(void *ctx, const char *data, size_t len) {
+    sink_t *sink = (sink_t *)ctx;
+    if (sink->used + len >= sink->cap) return;
+    memcpy(sink->out + sink->used, data, len);
+    sink->used += len;
+    sink->out[sink->used] = '\0';
+}
+
 static void check_deferred(const char *request, bool expect, const char *expect_id,
                            const char *expect_name, const char *expect_args, size_t expect_args_len) {
     cyd_mcp_call_t call;
@@ -59,7 +74,8 @@ int main(void) {
     CHECK(strstr(out, "\"protocolVersion\":\"2025-06-18\"") != NULL);
     CHECK(strstr(out, "\"name\":\"cyd4agents\"") != NULL);
 
-    // The self-describing listing: 19 tools, every name present, and it fits RESP_MAX (16 KB).
+    // The self-describing listing: 19 tools, every name present, and the buffer path can still hold
+    // it (the firmware streams it instead of allocating 16 KB).
     status = MCP_CALL("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     CHECK_EQ_INT(status, 200);
     CHECK(strlen(out) < 16384);
@@ -154,6 +170,49 @@ int main(void) {
         CHECK_EQ_INT(cyd_mcp_handle(request, strlen(request), out, sizeof(out)), 200);
         CHECK(strcmp(direct, out) == 0);
         CHECK(strstr(direct, "\"isError\":false") != NULL);
+    }
+
+    // The transport streams rather than buffering the reply. tools/list is served straight from
+    // rodata, and a streamed tools/call must emit exactly the bytes the buffer path produced.
+    {
+        size_t tools_len = 0;
+        const char *tools = cyd_mcp_tools_json(&tools_len);
+        CHECK(tools != NULL);
+        CHECK(tools_len > 14000);
+        CHECK(tools[0] == '{');
+        CHECK(tools[tools_len - 2] == ']');
+        CHECK(tools[tools_len - 1] == '}');
+
+        const char *list = "{\"jsonrpc\":\"2.0\",\"id\":\"L\",\"method\":\"tools/list\"}";
+        char list_id[64];
+        CHECK(cyd_mcp_is_tools_list(list, strlen(list), list_id, sizeof(list_id)));
+        CHECK(strcmp(list_id, "\"L\"") == 0);
+        const char *call_req =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"help\"}}";
+        CHECK(!cyd_mcp_is_tools_list(call_req, strlen(call_req), list_id, sizeof(list_id)));
+        // A notification has no id (cyd_mcp_handle answers 202) and must not take the stream path.
+        const char *note = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}";
+        CHECK(!cyd_mcp_is_tools_list(note, strlen(note), list_id, sizeof(list_id)));
+
+        // Any tool parses, not only the two that defer.
+        cyd_mcp_call_t call;
+        const char *help_req =
+            "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"help\","
+            "\"arguments\":{\"section\":\"rows\"}}}";
+        CHECK(cyd_mcp_tool_call(help_req, strlen(help_req), &call));
+        CHECK(!cyd_mcp_deferred_call(help_req, strlen(help_req), &call));
+        CHECK(strcmp(call.id, "12") == 0);
+        CHECK(strcmp(call.name, "help") == 0);
+
+        char streamed[8000];
+        sink_t sink = {streamed, sizeof(streamed), 0};
+        streamed[0] = '\0';
+        bool ok = false;
+        CHECK_EQ_INT(cyd_mcp_tool_stream(&call, sink_emit, &sink, &ok), 200);
+        CHECK(ok);
+        CHECK_EQ_INT(cyd_mcp_handle(help_req, strlen(help_req), out, sizeof(out)), 200);
+        CHECK(strcmp(streamed, out) == 0);
+        CHECK(strstr(streamed, "\"isError\":false") != NULL);
     }
 
 #undef MCP_CALL

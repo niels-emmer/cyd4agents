@@ -48,9 +48,9 @@ HTTP is plain, on the LAN, by design (D07). Do not expose the device to the inte
 | Content type | `application/json` |
 | Protocol version | `2025-06-18` |
 | Session | none (stateless) |
-| Streaming | none; no SSE, no chunked event stream |
+| Streaming | no SSE/event stream; a reply may use chunked framing (`tools/list` and a tool call stream in pieces) |
 | Body limit | 4096 bytes |
-| Response buffer | `RESP_MAX` = 16 KB, allocated per request and freed before completion |
+| Response buffer | `RESP_MAX` = 4 KB, the largest tool result; replies stream in pieces and `tools/list` uses no buffer |
 | `GET /mcp` | `405 Method Not Allowed`, `Allow: POST` |
 
 The JSON-RPC envelope is the standard one:
@@ -79,16 +79,16 @@ with an empty body.
 {
   "protocolVersion": "2025-06-18",
   "capabilities": { "tools": {} },
-  "serverInfo": { "name": "cyd4agents", "version": "0.2.0" }
+  "serverInfo": { "name": "cyd4agents", "version": "0.2.2" }
 }
 ```
 
 Each tool in `tools/list` has a model-actionable `description` and an `inputSchema`. `screen_set`
 describes the whole screen document (title + typed rows), `screen_edit` the small-body edit
 document, and `ask.options` the option objects, so an agent does not need this document to form a
-valid call. The listing is ~14.8 KB; it must fit `RESP_MAX` whole, and a listing that did not fit
-would be `-32603`, never truncated. That leaves ~1.5 KB of headroom under the 16 KB buffer, so a new
-tool has to be terse or the buffer has to grow.
+valid call. The listing is ~14.8 KB and is streamed in chunks straight from the static string, so it
+allocates nothing and imposes no size ceiling on a new tool; the response framing is chunked
+(`Transfer-Encoding: chunked`), which an MCP client reads transparently.
 
 `tools/call` result wraps the tool's JSON as text, which is what MCP clients expect:
 
@@ -406,7 +406,7 @@ called when the human asked for it.
 No arguments.
 
 ```json
-{"fw":"0.2.0","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
+{"fw":"0.2.2","ip":"192.168.1.42","ssid":"home","uptimeSec":3600,"heap":79120,
  "freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
  "rev":7,"pendingPrompt":null}
 ```
@@ -619,7 +619,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Request body | ≤ 4096 bytes | HTTP layer |
 | Screen document | ≤ 3072 bytes | parser |
 | Edit document (`screen_edit`) | ≤ 3072 bytes; `set`/`delete` ≤ 8 entries each | parser |
-| Response buffer | 16 KB (`RESP_MAX`) | transport |
+| Response buffer | 4 KB (`RESP_MAX`, one tool result); replies otherwise stream | transport |
 | Bound HA entities polled | ≤ 8 (status/toggle/climate rows + entity-bound `multi_status` items) | poller |
 | Event ring | 16 entries | events |
 | Event `data` | ≤ 40 chars | ring entry |
@@ -680,7 +680,7 @@ separate `data` field in v1. Tool-level failures are different: they are HTTP `2
 
 ```sh
 curl -s http://<ip>/health
-# {"fw":"0.2.0","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
+# {"fw":"0.2.2","ip":"192.168.1.42","heap":79120,"wifi":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
 # {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","tools":19}
@@ -833,7 +833,7 @@ the target as already true.
 
 | Area | Target | v1 reality |
 |---|---|---|
-| Request/response buffers | one static buffer | bounded, checked per-request allocation (4 KB body, 16 KB response), accepted by [D13](decisions/D13-bounded-transient-allocations.md) |
+| Request/response buffers | one static buffer | bounded, checked per-request allocation (4 KB body) plus a streamed reply and one 4 KB tool-result buffer, accepted by [D13](decisions/D13-bounded-transient-allocations.md) |
 | HA attributes | full `attrs` object | fixed subset of eight keys so the 2 KB HA buffer holds it; `status.attr` reserved, `multi_status` item `attr` polled |
 | HA scene list | derived from bound screen rows | all scenes via one fixed, caller-input-free `/api/template` on demand (4 KB capture, ≤48), amending I11 by [D15](decisions/D15-ha-scenes-fixed-template.md) |
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |

@@ -21,7 +21,6 @@
 #include "status/status.h"
 #include "ui.h"
 
-#define API_OUT_MAX 4096
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
     if (err == NULL || cap == 0) return;
@@ -49,14 +48,16 @@ static void json_escape_text(char *dst, size_t cap, const char *src) {
     dst[used] = '\0';
 }
 
-static void persist_screen(void) {
-    if (!cyd_screen_store_ready()) return;
-    char *json = malloc(API_OUT_MAX);
-    if (json == NULL) return;
-    if (cyd_model_to_json(json, API_OUT_MAX)) {
-        cyd_screen_store_save(json, strlen(json));
+// Serialises the screen into the caller's tool-result buffer instead of a second 4 KB allocation.
+// At a fragmented ~7 KB largest block two concurrent 4 KB blocks do not fit, so a save that needed
+// its own buffer could silently skip persistence even though the tool succeeded. Every mutating
+// screen tool already holds a >= 4 KB result buffer when it reaches here, and the {rev} reply is
+// written over the JSON afterwards.
+static void persist_screen(char *buf, size_t cap) {
+    if (!cyd_screen_store_ready() || buf == NULL || cap < 2) return;
+    if (cyd_model_to_json(buf, cap)) {
+        cyd_screen_store_save(buf, strlen(buf));
     }
-    free(json);
 }
 
 static cyd_api_result_t screen_get(char *out, size_t cap, char *err, size_t err_cap) {
@@ -81,7 +82,7 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
     }
     // A document equal to the current one is a no-op: do not rewrite SPIFFS or rebuild the UI.
     if (cyd_model_rev() != before) {
-        persist_screen();
+        persist_screen(out, cap);
         cyd_ui_sync(false);
     }
     cyd_app_mark_agent_screen();
@@ -102,7 +103,7 @@ static cyd_api_result_t screen_edit(const char *args, size_t len, char *out, siz
     const uint32_t after = cyd_model_rev();
     const bool changed = after != before;
     if (changed) {
-        persist_screen();
+        persist_screen(out, cap);
         cyd_ui_sync(false);
     }
     cyd_app_mark_agent_screen();
@@ -160,7 +161,7 @@ static cyd_api_result_t row_update(const char *args, size_t len, char *out, size
     if (!cyd_model_patch_row(id, &patch, err, err_cap)) {
         return CYD_API_BAD_REQUEST;
     }
-    persist_screen();
+    persist_screen(out, cap);
     cyd_ui_sync(false);
     snprintf(out, cap, "{\"rev\":%lu}", (unsigned long)cyd_model_rev());
     return CYD_API_OK;

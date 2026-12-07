@@ -271,7 +271,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **HTTPS to HA won't fit** | Require plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` → `401`). If HA is TLS-only internally, stop and revisit (D04); `ha_config_set` rejects `https://`. |
 | **MCP client rejects a plain-HTTP remote** | Document `npx -y mcp-remote http://<ip>/mcp` as the per-client bridge; it runs on the agent side, not in the product. |
 | **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer` and `events/wait` on **both** the MCP and REST surfaces (F16); one pending prompt; 25 s cap. |
-| **A 16 KB response cannot be allocated** | The buffer is one checked allocation; failure is `500`/`-32603`, never a truncated listing; `free_block` is exposed and monitored. |
+| **A response buffer cannot be allocated** | Replies stream (`tools/list` from rodata, a tool result through an emitter); a tool call's only allocation is its checked 4 KB result and failure is `500`/`-32603`, never a truncated reply; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
 | **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,465,360 bytes / 0x165c10, ~30 % free). |
 | **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |

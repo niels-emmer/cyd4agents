@@ -26,15 +26,17 @@ fields) with a `400` naming the field; `ui/ui.c` is the only code that lays out 
 
 **I3 — JSON parse and write are bounded; transport buffers are bounded and transient.** The request
 body is capped at 4 KB and the screen document at 3 KB; parsing is an in-place cursor over the receive
-buffer with strict bounds; the response buffer is capped at a compile-time `RESP_MAX` (16 KB).
-Malformed or oversized input is rejected whole, never partially applied. The model/protocol path does
-not allocate; the HTTP/MCP transport takes one checked, bounded buffer per request and frees it before
-the response completes (accepted by [D13](decisions/D13-bounded-transient-allocations.md), which
-amends the original "never malloc" wording).
+buffer with strict bounds; replies are streamed from small bounded pieces rather than built in one
+whole-response buffer. Malformed or oversized input is rejected whole, never partially applied. The
+model/protocol path does not allocate; the HTTP/MCP transport takes one checked, bounded body per
+request and frees it before the response completes, and a tool call's only other allocation is its
+4 KB result (accepted by [D13](decisions/D13-bounded-transient-allocations.md), which amends the
+original "never malloc" wording).
 *Kept by:* `model_json.c` is the only screen-document parser; host tests feed truncated, oversized,
 wrong-typed and unknown-field documents and assert rejection with no model change. `httpd.c`/`mcp.c`
-allocate `BODY_MAX` (4096) and `RESP_MAX` (16 KB) once per request, check every allocation, and fail
-with `500`/`-32603` rather than truncating. A leak or an unbounded allocation is a defect.
+allocate `BODY_MAX` (4096) per request and stream the reply (`tools/list` from rodata, a tool result
+through an emit callback), check every allocation, and fail with `500`/`-32603` rather than
+truncating. A leak or an unbounded allocation is a defect.
 
 **I4 — One pending prompt at a time.** There is exactly one `ask` slot. A new `ask` replaces the
 pending one; the replaced call resolves as replaced and emits an event. There is no queue of prompts,
@@ -120,8 +122,8 @@ tool named "update".
 
 **I13 — `tools/list` is a static flash string.** The 19-tool listing is a `const char[]` compiled
 into the image. It is not generated per request, not stored in RAM, and not assembled from a table at
-runtime. The response buffer (`RESP_MAX`, 16 KB) must hold it whole; a listing that does not fit is a
-`-32603`, never a truncated tool list.
+runtime. The transport streams it in chunks straight from the constant, so listing the tools allocates
+nothing on the heap and cannot fail for want of a 16 KB block.
 *Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (19) is shared with
 `/.well-known/mcp.json`. A device check (`tools/list`) returns 19 tools and the same bytes each call.
 `tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:

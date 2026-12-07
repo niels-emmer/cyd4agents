@@ -16,8 +16,7 @@ int cyd_mcp_handle(const char *body, size_t len, char *out, size_t cap);
 // synchronous (I10, F16).
 bool cyd_mcp_tool_defers(const char *name);
 
-// A parsed tools/call that should run off the worker. `arguments` points into the request body and
-// is valid only while that body is.
+// A parsed tools/call. `arguments` points into the request body and is valid only while that body is.
 typedef struct {
     char id[64];
     char name[40];
@@ -25,11 +24,27 @@ typedef struct {
     size_t arguments_len;
 } cyd_mcp_call_t;
 
-// Parses the body once and returns true only for a well-formed, non-notification tools/call whose
-// name defers. The caller copies what it needs before returning from the HTTP handler.
+// Receives one piece of a streamed response. Pieces concatenate into the HTTP body.
+typedef void (*cyd_mcp_emit_fn)(void *ctx, const char *data, size_t len);
+
+// Parses the body once and returns true for a well-formed, non-notification tools/call of any tool.
+bool cyd_mcp_tool_call(const char *body, size_t len, cyd_mcp_call_t *call);
+
+// As above, narrowed to the two tools whose implementation blocks on a human (ask, wait_for_answer).
 bool cyd_mcp_deferred_call(const char *body, size_t len, cyd_mcp_call_t *call);
 
-// Runs one tools/call and builds the full JSON-RPC response exactly as cyd_mcp_handle() would.
+// True for a well-formed, non-notification tools/list request; writes its JSON-valid id into `id`.
+// Lets the transport stream the listing without ever building it in a buffer.
+bool cyd_mcp_is_tools_list(const char *body, size_t len, char *id, size_t id_cap);
+
+// The static tools/list body (`{"tools":[...]}`), with its length. Read-only rodata, never copied.
+const char *cyd_mcp_tools_json(size_t *len);
+
+// Runs one tools/call and writes the full JSON-RPC response exactly as cyd_mcp_handle() would.
 // Shared by the synchronous dispatcher and the deferred task so both surfaces produce one shape.
 int cyd_mcp_tool_response(const char *id, const char *name, const char *arguments,
                           size_t arguments_len, char *out, size_t cap);
+
+// Streams one tools/call result through `emit`; the only heap allocation is the 4 KB tool-result
+// buffer. `ok` (optional) reports whether the tool succeeded.
+int cyd_mcp_tool_stream(const cyd_mcp_call_t *call, cyd_mcp_emit_fn emit, void *ctx, bool *ok);

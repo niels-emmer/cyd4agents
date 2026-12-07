@@ -61,8 +61,8 @@ Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
 
 ## Surfaces
 
-- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, **18 tools**: `screen_get`,
-  `screen_set`, `row_update`, `alert`, `dismiss`, `ask`, `wait_for_answer`, `cancel_prompt`,
+- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, **19 tools**: `screen_get`,
+  `screen_set`, `screen_edit`, `row_update`, `alert`, `dismiss`, `ask`, `wait_for_answer`, `cancel_prompt`,
   `events_get`, `presence`, `ha_states`, `ha_call`, `ha_scenes`, `ha_config_get`, `ha_config_set`,
   `device_status`, `set_brightness`, `help`. `tools/list` carries a description and input schema for
   each.

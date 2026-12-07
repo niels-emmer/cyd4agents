@@ -7,6 +7,48 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-07
+
+Reliability release: edit a screen one row at a time, correct UTF-8 for JSON `\u` escapes, and a
+transport that streams its replies so a fragmented heap can no longer break `tools/list`.
+
+### Added
+
+- **`screen_edit`: change a screen one row at a time.** The new tool (and `POST /api/screen/edit` on
+  the REST mirror) takes `{title?, theme?, clear?, set?: [row], delete?: [id]}`, inserts or replaces
+  rows by `id`, deletes ids and can clear the rows; a `set` entry uses the same row shape and limits as
+  `screen_set` (max 8 rows, unique ids). Apply order is fixed — `clear`, `delete`, `set`, then
+  `title`/`theme` — and a document whose result equals the current screen is a no-op: no `rev` bump, no
+  rebuild, no SPIFFS write. It exists because `esp_http_server` answers **any**
+  `Transfer-Encoding: chunked` request with `501`, so a client that chunks bodies above ~975 bytes
+  cannot post a whole screen while one row always fits. `tools/list` now advertises **19** tools;
+  `help`, `docs/MCP-API.md` and the README document the new tool and the chunked limitation.
+
+### Fixed
+
+- **JSON `\uXXXX` escapes decode to UTF-8 instead of `?`.** `json.c` replaced every code point above
+  `0x7F` with a question mark, so a screen document whose units were JSON-escaped rendered `?C` while
+  the same document sent as raw UTF-8 rendered `°C`. `\u00b0` now emits `C2 B0` (and `\u2022` emits
+  `E2 80 A2`), a surrogate pair decodes to one 4-byte code point, malformed or truncated hex and a
+  lone surrogate are rejected, and a code point that does not fit the output buffer is dropped whole
+  rather than half-written. Raw UTF-8 passthrough is unchanged. A new `degree` simulator fixture
+  renders `°C` and `•` from escapes.
+- **A fragmented heap no longer breaks `tools/list` or a tool call.** The transport used to allocate a
+  16 KB response buffer per request (`mcp_post`, `run_tool`); a unit that reported a 7424-byte largest
+  free block could not satisfy it, so listing the tools or posting a screen failed. `tools/list` is now
+  streamed straight from the static listing (no allocation at all) and a `tools/call` streams its
+  envelope and escaped result, leaving the 4 KB tool-result buffer as the only allocation. `RESP_MAX`
+  is 4 KB, a screen save reuses that buffer instead of allocating a second one, and the heap-guard
+  floors moved from 24 KB/18 KB to 12 KB/6 KB to match. `tools/list`, `help`, `screen_set`,
+  `screen_edit` and the REST mirror all work from a ~7 KB block now.
+
+### Known limitation
+
+- **Chunked request bodies are still refused with `501`.** `esp_http_server` has no chunk decoder, and
+  this release does not add one. A client that switches to `Transfer-Encoding: chunked` above ~975
+  bytes must use `screen_edit` for a small change instead of `screen_set`; `Content-Length` bodies up
+  to 4 KB work unchanged.
+
 ## [0.2.1] - 2026-12-07
 
 Guidance release: the on-device `help` tool now carries the complete row-type reference, so an agent

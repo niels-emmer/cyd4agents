@@ -168,10 +168,11 @@ host protocol was, because there is no PSRAM to borrow from.
 | Event ring (16) + prompt + alerts | ~2 KB static |
 | Parsed JSON scratch (in-place, no extra allocation) | 0 |
 | LVGL row objects (~8 rows × ~3 objects × ~200 B) | ~5 KB heap |
-| **Added** | **~7 KB static + up to ~20 KB transient heap** |
+| **Added** | **~7 KB static + up to ~8 KB transient heap** |
 
-At rest the server is roughly break-even with the freed protocol; a request peaks at one 4 KB body
-plus one 16 KB response allocation, both freed before the handler returns. The boot log prints
+At rest the server is roughly break-even with the freed protocol; a request holds one 4 KB body and,
+for a tool call, one 4 KB tool-result buffer, both freed before the handler returns (the reply is
+streamed, so no whole-response buffer exists). The boot log prints
 `heap=… free_block=…`; a heap guard fails a request gracefully rather than crashing. If it does not
 fit on hardware, the fallbacks are, in order: reduce the response buffer deliberately (and shorten
 the tool listing), reduce rows from 8 to 6, slow the HA poll, or move to the ESP32-S3 (PSRAM)

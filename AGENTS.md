@@ -135,8 +135,9 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 - **Screens carry geometry and values, never pixels.** A screen document is a title and up to 8 rows;
   the firmware owns every rectangle. An agent cannot place anything at absolute coordinates (I2).
 - **The model is fixed arrays and JSON is parsed in place.** `cyd_screen_t` is fixed arrays and the
-  parser is a bounded cursor. The transport allocates one checked, bounded body (4 KB) and response
-  (16 KB) per request and frees them before the reply completes; that is the accepted design under
+  parser is a bounded cursor. The transport allocates one checked, bounded 4 KB body per request and
+  streams the reply: `tools/list` straight from its static string, a `tools/call` through a small
+  emitter, so no whole-response buffer exists. That is the accepted design under
   I3/[D13](docs/decisions/D13-bounded-transient-allocations.md), not a licence for unbounded or
   leaking allocation. No allocation happens per model row.
 - **The device is the single state owner.** There is no host daemon, no shadow copy and no

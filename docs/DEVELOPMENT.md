@@ -133,7 +133,7 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
   the fixed scene-line parser (entity/name, cap, truncation), `[a-z0-9_]`/`[a-z0-9_.]` validation and
   URL/token problems;
-- **MCP dispatcher** (`mcp.c`) — `initialize`, an 18-tool `tools/list` within the 16 KB bound, the
+- **MCP dispatcher** (`mcp.c`) — `initialize`, a 19-tool streamed `tools/list`, the
   self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
   `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
