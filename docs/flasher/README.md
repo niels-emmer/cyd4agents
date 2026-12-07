@@ -14,6 +14,7 @@ Published by [`.github/workflows/pages.yml`](../../.github/workflows/pages.yml) 
 | Path | What |
 |---|---|
 | `index.html` | The page. Inline CSS, no build step, no external fonts. |
+| `setup.js` | The setup form: writes one `CYDPROV` line over Web Serial and waits for the acknowledgement. |
 | `manifest.json` | esp-web-tools manifest: chip family and the three part offsets. |
 | `bin/bootloader.bin` | ESP-IDF second-stage bootloader, offset `0x1000` (4096). |
 | `bin/partition-table.bin` | Partition table, offset `0x8000` (32768). |
@@ -91,5 +92,16 @@ Do this from the commit you are releasing (the tag, not a dirty tree):
   `b7d41724d6e9d941ef7d3a56532c834393fa1518cbd93395b343acfecd686dde`. It is Apache-2.0; the license
   text sits beside it. Bump the pin deliberately and re-check the file size and the button in a
   browser.
-- **This page does not touch the firmware.** It only serves prebuilt artifacts. Changing rendering,
-  tools or the protocol is a firmware change and goes through the normal README/CI path.
+- **The setup form is the browser half of `CYDPROV`.** `setup.js` mirrors the firmware's field limits
+  (`firmware/main/include/provision_json.h`, host-tested in `tests/test_provision.c`): SSID ≤ 32,
+  passphrase ≤ 64, plain-`http://` URL ≤ 96, HA token ≤ 512, device token 16–64 hex, at least one
+  field, and SSID/passphrase as a pair. Change both together, and check that an invalid value is
+  rejected in the page before a port is opened.
+- **The form resends until the board answers.** The CH340 link drops bytes: on hardware a 300-byte
+  line arrived as 39/167/843-byte fragments with a lazy poll. Each attempt carries identical values
+  through the same NVS store, so a repeat is harmless; the form stops at
+  `provisioned wifi=<0|1> ha=<0|1> token=<0|1>` and the board restarts itself. It also releases DTR
+  and RTS after opening, because with both asserted this board's RX path goes mute.
+- **This page does not touch the firmware.** It only serves prebuilt artifacts and, through the setup
+  form, the provisioning line. Changing rendering, tools or the protocol is a firmware change and
+  goes through the normal README/CI path.

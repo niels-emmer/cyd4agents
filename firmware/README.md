@@ -27,7 +27,8 @@ gamma sequence; do not remove it. Full write-up: [`docs/DISPLAY-HARDWARE.md`](..
 ## Provisioning (serial, 115200)
 
 The console and provisioning share UART0. The one-line JSON form is what the browser flasher's setup
-page sends; the older space-separated lines still work unchanged.
+form sends (`docs/flasher/setup.js` over Web Serial); the older space-separated lines still work
+unchanged.
 
 ```
 CYDPROV {"ssid":"My Home Net","password":"pa ss word","ha_url":"http://homeassistant.local:8123","ha_token":"<long-lived-token>","device_token":"<16..64 hex>"}

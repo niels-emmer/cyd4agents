@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Setup form on the flasher page.** After flashing, the page can now write the board's WiFi
+  credentials, Home Assistant URL and token, and device token itself: a form sends one `CYDPROV` line
+  over the same Web Serial connection, resends it until the board acknowledges
+  (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and reports which groups were stored. Validation
+  mirrors the firmware limits and runs before a port is opened; nothing is uploaded. The serial
+  console instructions remain as a "prefer a terminal?" alternative.
+
 ## [0.2.0]
 
 Second release: everything since 0.1.0 plus **browser-based setup** — the flash page can hand the

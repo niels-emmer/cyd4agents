@@ -148,7 +148,8 @@
   .device figcaption { margin: 10px 4px 0; font-size: 12.5px; color: var(--muted); }
 
   /* ---------- sections ---------- */
-  section { padding: 20px 0 44px; }
+  /* Anchors land clear of the sticky header. */
+  section { padding: 20px 0 44px; scroll-margin-top: 78px; }
   .section-head { margin-bottom: 22px; }
   .section-head h2 {
     margin: 0 0 8px; font-size: clamp(1.4rem, 2.6vw, 1.75rem); letter-spacing: -.015em; font-weight: 750;
@@ -240,6 +241,44 @@
   .aside-card p { margin: 0 0 8px; color: var(--muted); font-size: .92rem; }
   .aside-card p:last-child { margin-bottom: 0; }
 
+  /* ---------- setup form ---------- */
+  .setup-grid { display: grid; grid-template-columns: 1.22fr .78fr; gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .setup-grid { grid-template-columns: 1fr; } }
+  .setup-form {
+    background: var(--panel); border: 1px solid var(--line-soft); border-radius: 16px; padding: 26px;
+  }
+  .setup-form fieldset { border: 0; padding: 0; margin: 0 0 20px; }
+  .setup-form fieldset:last-of-type { margin-bottom: 4px; }
+  .setup-form legend {
+    padding: 0; margin-bottom: 10px; font-size: 12px; font-weight: 650;
+    letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+  }
+  .setup-form .optional { text-transform: none; letter-spacing: 0; font-weight: 500; color: #6C7F91; margin-left: 6px; }
+  .field { display: grid; gap: 6px; margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+  .field label { font-size: .9rem; font-weight: 600; }
+  .field input {
+    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: #0B1118; color: var(--text); font: inherit; font-size: .94rem;
+  }
+  .field input::placeholder { color: #5A6B7C; }
+  .field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(34, 211, 238, .16); }
+  .field input[aria-invalid="true"] { border-color: #7F3B43; box-shadow: 0 0 0 3px rgba(252, 165, 165, .12); }
+  .field .hint { margin: 0; font-size: .82rem; line-height: 1.5; color: var(--muted); }
+  .field .hint.err { color: var(--warn); }
+  .field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .field-pair { grid-template-columns: 1fr; } }
+  .setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 18px; }
+  .setup-actions .btn[disabled] { opacity: .55; cursor: not-allowed; }
+  .setup-actions .btn[disabled]:hover { background: var(--accent); color: var(--accent-ink); }
+  .setup-status { font-size: .9rem; color: var(--muted); max-width: 46ch; }
+  .setup-status.ok { color: #8CE9C0; }
+  .setup-status.err { color: var(--warn); }
+  .setup-status.busy { color: var(--accent); }
+  .setup-note { margin: 14px 0 0; font-size: .82rem; line-height: 1.55; color: #6C7F91; }
+  .setup-aside .aside-card p { font-size: .9rem; }
+  .setup-aside pre { margin: 10px 0 12px; padding: 12px 14px; font-size: 12px; }
+
   /* ---------- after flashing ---------- */
   .after {
     background: var(--panel); border: 1px solid var(--line-soft); border-radius: 16px; padding: 26px;
@@ -285,6 +324,7 @@
   @media (max-width: 520px) { .site-footer .wrap { flex-direction: column; align-items: flex-start; } }
 </style>
 <script type="module" src="vendor/esp-web-tools/install-button.js"></script>
+<script type="module" src="setup.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -302,6 +342,7 @@
     <nav class="site-nav" aria-label="Primary">
       <a href="#install">Install</a>
       <a href="#how">How to flash</a>
+      <a href="#setup">Set up</a>
       <a href="#faq">FAQ</a>
       <a href="https://github.com/niels-emmer/cyd4agents/blob/main/README.md" rel="noopener">Docs</a>
       <a class="nav-gh" href="https://github.com/niels-emmer/cyd4agents" rel="noopener">
@@ -430,7 +471,7 @@
           </li>
           <li>
             <div><strong>A 2.4&nbsp;GHz WiFi network</strong>
-              <span>The ESP32 has no 5&nbsp;GHz radio. You will enter the credentials after flashing.</span></div>
+              <span>The ESP32 has no 5&nbsp;GHz radio. You will enter the credentials in the setup form after flashing.</span></div>
           </li>
         </ul>
         <aside class="aside-card">
@@ -450,33 +491,99 @@
       </div>
     </section>
 
-    <section id="after" aria-labelledby="after-title">
+    <section id="setup" aria-labelledby="setup-title">
       <div class="section-head">
         <span class="kicker">One-time setup</span>
-        <h2 id="after-title">After flashing</h2>
-        <p>The firmware boots with no network credentials. Provision it once over the serial console; it keeps them in NVS from then on.</p>
-      </div>
-      <div class="after">
+        <h2 id="setup-title">After flashing: give it your network</h2>
         <p>
-          Open the serial port at <strong>115200 baud</strong> (for example with <code class="inline">screen</code>
-          or <code class="inline">cu</code>) and type:
+          The board boots with no credentials. Fill this in once and it is written over the same USB
+          cable — no terminal, no second tool. The values go into NVS and survive every future flash.
         </p>
-<pre><span class="c"># placeholders — never commit real values</span>
-CYDWIFI<span> &lt;ssid&gt; &lt;password&gt;</span>
-CYDHA<span> http://homeassistant.local:8123 &lt;ha-token&gt;</span>   <span class="c"># optional</span>
-CYDTOKEN<span> &lt;device-token&gt;</span>                            <span class="c"># optional; generated if omitted</span></pre>
-        <p class="note">
-          On the next boot the board prints <code class="inline">joined "&lt;ssid&gt;" ip=&lt;ip&gt; http://&lt;ip&gt;/mcp</code>,
-          and on first boot prints a generated <code class="inline">api token: &lt;32 hex&gt;</code> once. Write both down
-          and point your agent at <code class="inline">http://&lt;ip&gt;/mcp</code>. There is no mDNS, so give the
-          board a DHCP reservation.
-        </p>
-        <p class="note" style="margin-bottom:0">
-          Full walkthrough:
-          <a href="https://github.com/niels-emmer/cyd4agents/blob/main/README.md#set-up-on-your-cyd" rel="noopener">README — Set up on your CYD</a>
-          ·
-          <a href="https://github.com/niels-emmer/cyd4agents/blob/main/docs/DEVELOPMENT.md" rel="noopener">docs/DEVELOPMENT.md</a>
-        </p>
+      </div>
+      <div class="setup-grid">
+        <form class="setup-form" id="setup-form" novalidate>
+          <fieldset>
+            <legend>WiFi</legend>
+            <div class="field-pair">
+              <div class="field">
+                <label for="setup-ssid">Network name (SSID)</label>
+                <input id="setup-ssid" name="ssid" type="text" autocomplete="off" spellcheck="false"
+                       maxlength="32" placeholder="My Home Net" aria-describedby="setup-ssid-hint">
+                <p class="hint" id="setup-ssid-hint">2.4&nbsp;GHz only. Spaces are fine.</p>
+              </div>
+              <div class="field">
+                <label for="setup-password">WiFi password</label>
+                <input id="setup-password" name="password" type="password" autocomplete="off"
+                       maxlength="64" placeholder="Leave empty for an open network" aria-describedby="setup-password-hint">
+                <p class="hint" id="setup-password-hint">Up to 64 characters.</p>
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Home Assistant<span class="optional">optional</span></legend>
+            <div class="field">
+              <label for="setup-ha-url">Base URL</label>
+              <input id="setup-ha-url" name="ha_url" type="text" inputmode="url" autocomplete="off"
+                     spellcheck="false" maxlength="96" placeholder="http://homeassistant.local:8123"
+                     aria-describedby="setup-ha-url-hint">
+              <p class="hint" id="setup-ha-url-hint">Plain <code class="inline">http://</code> on your LAN — the board has no TLS client, so an https URL is refused.</p>
+            </div>
+            <div class="field">
+              <label for="setup-ha-token">Long-lived access token</label>
+              <input id="setup-ha-token" name="ha_token" type="password" autocomplete="off"
+                     maxlength="512" placeholder="Profile → Security → Long-lived access tokens"
+                     aria-describedby="setup-ha-token-hint">
+              <p class="hint" id="setup-ha-token-hint">Stored write-only: the board never returns or logs it.</p>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Device token<span class="optional">optional</span></legend>
+            <div class="field">
+              <label for="setup-device-token">Bearer token your agent will use</label>
+              <input id="setup-device-token" name="device_token" type="text" autocomplete="off"
+                     spellcheck="false" maxlength="64" placeholder="16–64 hex characters"
+                     aria-describedby="setup-device-token-hint">
+              <p class="hint" id="setup-device-token-hint">Leave it empty and the board generates one, printing it once on the serial console.</p>
+            </div>
+          </fieldset>
+
+          <div class="setup-actions">
+            <button class="btn btn-primary" type="submit" id="setup-submit">Provision over USB</button>
+            <p class="setup-status" id="setup-status" role="status" aria-live="polite">Ready when the board is plugged in.</p>
+          </div>
+          <p class="setup-note">
+            The form writes one <code class="inline">CYDPROV</code> line to the open serial port, waits
+            for the board's acknowledgement, and the board then restarts on its own. Nothing is uploaded:
+            the values travel down the USB cable.
+          </p>
+        </form>
+
+        <div class="setup-aside">
+          <aside class="aside-card">
+            <h3>Prefer a terminal?</h3>
+            <p>The same settings are one line on the serial console at 115200 baud:</p>
+<pre>CYDPROV<span> {"ssid":"…","password":"…",
+  "ha_url":"http://homeassistant.local:8123",
+  "ha_token":"…","device_token":"…"}</span></pre>
+            <p>
+              Every field is optional and spaces are fine. The board answers
+              <code class="inline">provisioned wifi=1 ha=1 token=1</code> and restarts.
+              <code class="inline">CYDRESTART</code> reboots it on demand, and the older
+              <code class="inline">CYDWIFI</code>/<code class="inline">CYDHA</code>/<code class="inline">CYDTOKEN</code>
+              lines still work.
+            </p>
+            <p>
+              After the reboot it prints <code class="inline">joined "&lt;ssid&gt;" ip=&lt;ip&gt;</code>.
+              There is no mDNS, so give the board a DHCP reservation and point your agent at
+              <code class="inline">http://&lt;ip&gt;/mcp</code>.
+            </p>
+            <p>
+              <a href="https://github.com/niels-emmer/cyd4agents/blob/main/README.md#set-up-on-your-cyd" rel="noopener">README — Set up on your CYD</a>
+            </p>
+          </aside>
+        </div>
       </div>
     </section>
 
@@ -545,6 +652,22 @@ CYDTOKEN<span> &lt;device-token&gt;</span>                            <span clas
               No. There is no OTA partition — this is a deliberate v1 choice to keep the 4&nbsp;MB flash
               budget for the application. Come back to this page and flash over USB for each release;
               keeping NVS means your provisioning survives the update.
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>Do I need a terminal to set it up?</summary>
+          <div class="answer">
+            <p>
+              No. After flashing, use <a href="#setup">the setup form</a>: it writes your WiFi,
+              Home Assistant and device token over the same USB cable, waits for the board to
+              acknowledge, and the board restarts on its own. Nothing is uploaded.
+            </p>
+            <p>
+              A serial console at 115200 baud still works if you prefer it — the same values are one
+              <code class="inline">CYDPROV</code> line, and the older
+              <code class="inline">CYDWIFI</code>/<code class="inline">CYDHA</code>/<code class="inline">CYDTOKEN</code>
+              lines are unchanged.
             </p>
           </div>
         </details>

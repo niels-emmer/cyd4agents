@@ -89,10 +89,12 @@ npm run fw:flash          # host esptool; autodetects /dev/cu.usbserial-*
 ```
 
 **Prefer not to build?** The [browser flasher](https://niels-emmer.github.io/cyd4agents/) writes the
-same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It still needs the one-time
-serial provisioning below.
+same firmware over USB from Chrome or Edge — no Docker and no `esptool`. It also carries the setup
+form: fill in your WiFi, Home Assistant and device token there and the page writes them over the
+same cable, so a new board needs no terminal at all.
 
-Then **provision it once over the serial console** at 115200 baud (for example with `screen` or `cu`). Type these lines — the values are placeholders, never commit real ones:
+Provisioning from the console is still fully supported — **one line at 115200 baud** (for example
+with `screen` or `cu`). The values below are placeholders, never commit real ones:
 
 ```text
 CYDPROV {"ssid":"<ssid>","password":"<passphrase>","ha_url":"http://homeassistant.local:8123","ha_token":"<ha-token>","device_token":"<device-token>"}
