@@ -35,6 +35,19 @@ static int count_occurrences(const char *haystack, const char *needle) {
     return count;
 }
 
+static void check_deferred(const char *request, bool expect, const char *expect_id,
+                           const char *expect_name, const char *expect_args, size_t expect_args_len) {
+    cyd_mcp_call_t call;
+    const bool got = cyd_mcp_deferred_call(request, strlen(request), &call);
+    CHECK_EQ_INT(got, expect);
+    if (!expect || !got) return;
+    CHECK(strcmp(call.id, expect_id) == 0);
+    CHECK(strcmp(call.name, expect_name) == 0);
+    CHECK_EQ_INT(call.arguments_len, expect_args_len);
+    CHECK(call.arguments != NULL);
+    if (call.arguments != NULL) CHECK(memcmp(call.arguments, expect_args, expect_args_len) == 0);
+}
+
 int main(void) {
     char out[20000];
 
@@ -76,6 +89,58 @@ int main(void) {
     status = MCP_CALL("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}");
     CHECK_EQ_INT(status, 200);
     CHECK(strstr(out, "-32601") != NULL);
+
+    // --- F16: only ask/wait_for_answer defer, and the parser copies nothing out of the body -------
+    CHECK(cyd_mcp_tool_defers("ask"));
+    CHECK(cyd_mcp_tool_defers("wait_for_answer"));
+    CHECK(!cyd_mcp_tool_defers("cancel_prompt"));
+    CHECK(!cyd_mcp_tool_defers("events_get"));
+    CHECK(!cyd_mcp_tool_defers("help"));
+    CHECK(!cyd_mcp_tool_defers(NULL));
+
+    check_deferred(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\","
+        "\"arguments\":{\"question\":\"Q?\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]}}}",
+        true, "7", "ask", "{\"question\":\"Q?\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]}",
+        strlen("{\"question\":\"Q?\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]}"));
+    // A string id is echoed raw, quotes included, exactly as the synchronous path does.
+    check_deferred(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"wait_for_answer\","
+        "\"arguments\":{\"promptId\":3,\"timeoutMs\":1000}},\"id\":\"abc\"}",
+        true, "\"abc\"", "wait_for_answer", "{\"promptId\":3,\"timeoutMs\":1000}",
+        strlen("{\"promptId\":3,\"timeoutMs\":1000}"));
+    // Omitted arguments default to the empty object.
+    check_deferred(
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\"}}", true,
+        "8", "ask", "{}", 2);
+    // Every other method/tool stays synchronous, including a notification and a null id.
+    check_deferred(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"cancel_prompt\","
+        "\"arguments\":{\"promptId\":7}}}",
+        false, "", "", "", 0);
+    check_deferred("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}", false, "", "", "", 0);
+    check_deferred(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"ask\","
+        "\"arguments\":{}}}",
+        false, "", "", "", 0);
+    check_deferred(
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\","
+        "\"arguments\":{}}}",
+        false, "", "", "", 0);
+    check_deferred("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":", false, "",
+                   "", "", 0);
+
+    // The deferred task and the synchronous dispatcher must produce byte-identical envelopes.
+    {
+        char direct[1024];
+        const char *request =
+            "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\","
+            "\"arguments\":{}}}";
+        CHECK_EQ_INT(cyd_mcp_tool_response("11", "ask", "{}", 2, direct, sizeof(direct)), 200);
+        CHECK_EQ_INT(cyd_mcp_handle(request, strlen(request), out, sizeof(out)), 200);
+        CHECK(strcmp(direct, out) == 0);
+        CHECK(strstr(direct, "\"isError\":false") != NULL);
+    }
 
 #undef MCP_CALL
     TEST_SUMMARY();

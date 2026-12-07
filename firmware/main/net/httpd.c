@@ -291,6 +291,83 @@ static esp_err_t health_get(httpd_req_t *req) {
 
 // --- MCP ---------------------------------------------------------------------------------------
 
+static esp_err_t send_mcp_result(httpd_req_t *req, int status, const char *body) {
+    if (status == 202) {
+        httpd_resp_set_status(req, "202 Accepted");
+        return httpd_resp_send(req, NULL, 0);
+    }
+    return send_json(req, status == 200 ? "200 OK" : "400 Bad Request", body);
+}
+
+// An MCP `tools/call` `ask` or `wait_for_answer` parks for up to 25 s. It used to be dispatched
+// synchronously on mcp_post()'s worker, so while it waited every other route — /health,
+// /debug/screen.ppm, /debug/click, a second call — was unreachable (F16 / PLAN G13). Those two tools
+// now take the same route as the REST mirror: clone the request, copy the id and arguments out of the
+// body, run the unchanged api.c tool on a short-lived task, and return the worker at once. All other
+// methods and tools stay synchronous.
+typedef struct {
+    httpd_req_t *req;
+    char id[64];
+    char name[40];
+    char *args;
+    size_t args_len;
+} async_mcp_t;
+
+static void async_mcp_task(void *arg) {
+    async_mcp_t *job = (async_mcp_t *)arg;
+    char *out = malloc(RESP_MAX);
+    if (out == NULL) {
+        send_error(job->req, "500 Internal Server Error", "out of memory");
+    } else {
+        const int status =
+            cyd_mcp_tool_response(job->id, job->name, job->args, job->args_len, out, RESP_MAX);
+        send_mcp_result(job->req, status, out);
+        free(out);
+    }
+    free(job->args);
+    // Always complete, even when the client disconnected and the send above failed: skipping it
+    // would leak the handler/socket, and completing an already-closed request is valid.
+    httpd_req_async_handler_complete(job->req);
+    free(job);
+    vTaskDelete(NULL);
+}
+
+// Returns ESP_OK when the async task owns the response (or the clone was answered here). Returns
+// ESP_FAIL only while the original request is still ours to answer, so mcp_post() can fall back to
+// the synchronous dispatcher and behaviour is never worse.
+static esp_err_t mcp_defer(httpd_req_t *req, const cyd_mcp_call_t *call) {
+    async_mcp_t *job = malloc(sizeof(*job));
+    if (job == NULL) return ESP_FAIL;
+    char *args = malloc(call->arguments_len + 1);
+    if (args == NULL) {
+        free(job);
+        return ESP_FAIL;
+    }
+    memcpy(args, call->arguments, call->arguments_len);
+    args[call->arguments_len] = '\0';
+    memcpy(job->id, call->id, strlen(call->id) + 1);
+    memcpy(job->name, call->name, strlen(call->name) + 1);
+    job->args = args;
+    job->args_len = call->arguments_len;
+
+    httpd_req_t *copy = NULL;
+    if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
+        free(args);
+        free(job);
+        return ESP_FAIL;
+    }
+    job->req = copy;
+    if (xTaskCreate(async_mcp_task, "mcp_tool", ASYNC_TOOL_STACK, job, tskIDLE_PRIORITY + 5, NULL) !=
+        pdPASS) {
+        // The clone is already ours and the worker will not answer it, so answer here exactly once.
+        send_error(copy, "500 Internal Server Error", "out of memory");
+        httpd_req_async_handler_complete(copy);
+        free(args);
+        free(job);
+    }
+    return ESP_OK;
+}
+
 static esp_err_t mcp_post(httpd_req_t *req) {
     size_t len = 0;
     char *body = read_body(req, &len);
@@ -302,6 +379,15 @@ static esp_err_t mcp_post(httpd_req_t *req) {
     if (cyd_body_calls_heavy_tool(body) && !cyd_heap_guard_admit("mcp")) {
         free(body);
         return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
+    }
+    // Classify once: an `ask`/`wait_for_answer` tools/call is handed to its own task, every other
+    // request stays on the synchronous path. If the clone cannot be taken, fall through so the call
+    // is answered synchronously rather than failing.
+    cyd_mcp_call_t deferred;
+    if (cyd_mcp_deferred_call(body, len, &deferred) && mcp_defer(req, &deferred) == ESP_OK) {
+        cyd_status_note_agent_call();
+        free(body);
+        return ESP_OK;
     }
     char *out = malloc(RESP_MAX);
     if (out == NULL) {
@@ -319,13 +405,7 @@ static esp_err_t mcp_post(httpd_req_t *req) {
     if (mirror_brightness && strstr(out, "\"isError\":false") != NULL) {
         cyd_status_brightness_save((uint8_t)brightness);
     }
-    esp_err_t sent;
-    if (status == 202) {
-        httpd_resp_set_status(req, "202 Accepted");
-        sent = httpd_resp_send(req, NULL, 0);
-    } else {
-        sent = send_json(req, status == 200 ? "200 OK" : "400 Bad Request", out);
-    }
+    const esp_err_t sent = send_mcp_result(req, status, out);
     free(out);
     return sent;
 }

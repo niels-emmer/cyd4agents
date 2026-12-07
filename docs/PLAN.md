@@ -29,7 +29,7 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,464,432 bytes** (`0x165870`), ~30 % of
+`check:docs` and the CI jobs exist. Latest measured image: **1,465,360 bytes** (`0x165c10`), ~30 % of
 the 2.0 MB app partition free (ask-modal build; the +12 KB over v3 is the Montserrat 10/12 fonts).
 
 ## M1 — on-device server bring-up
@@ -87,9 +87,10 @@ requests do not deadlock; ring overflow is counted; a second `ask` replaces the 
 
 **Status: delivered.** Ring/`events_get`, alerts/banner, `ask`/`wait_for_answer`/`cancel_prompt`,
 presence, `user_call` and LED escalation work on hardware. **`ask`, `wait_for_answer` and
-`POST /api/events/wait` run off the HTTP worker over REST** via the async handler (F3), so a waiting
-call does not consume a worker; an MCP `tools/call` `ask` still parks the single worker (G13). Ring
-overflow is host-tested and `dropped` is returned by `events_get`.
+`POST /api/events/wait` run off the HTTP worker on both surfaces**: the REST routes and an MCP
+`tools/call` for `ask`/`wait_for_answer` clone the request via the async handler (F3/F16, G13), so a
+waiting call does not consume a worker. Ring overflow is host-tested and `dropped` is returned by
+`events_get`.
 
 ## M5 — Home Assistant
 
@@ -224,7 +225,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 |---|---|---|
 | G1 | Screen store was single-slot | **met** — two-slot write/read-back/NVS pointer (I6, F4) |
 | G2 | HTTP/MCP use per-request `malloc` | **accepted** — bounded and checked; [D13](decisions/D13-bounded-transient-allocations.md) amends I3 |
-| G3 | `ask` blocked an HTTP worker | **met over REST** — async handler for `/api/ask`, `/api/ask/{id}/wait`, `events/wait` (I10, F3); MCP `tools/call` still blocks the worker (G13) |
+| G3 | `ask` blocked an HTTP worker | **met** — async handler for `/api/ask`, `/api/ask/{id}/wait`, `events/wait` (I10, F3) and for the MCP `tools/call` `ask`/`wait_for_answer` path (F16) |
 | G4 | `ha_call` args not charset-validated | **met** — `[a-z0-9_]+` / `[a-z0-9_.]+` validation + host tests (F1) |
 | G5 | Brightness not persisted | **met** — NVS save/restore on both surfaces (F7) |
 | G6 | Public `/` alias and unauthenticated `404` | **superseded** — three designed public routes; catch-all gated (D14, F6) |
@@ -234,7 +235,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G10 | HA `attrs` unused / no any-entity read | **met** — fixed attribute subset + direct entity read (F10) |
 | G11 | HA unconfigured on the accepted unit | **met** — configured and exercised on the accepted unit; the F14 crash found on the first call is fixed and re-verified |
 | G12 | Offline/unknown value shows `-`, not an em dash `—` | **accepted deviation** — the baked Montserrat fonts lack the em dash; widening the font range costs flash (M10 known gap) |
-| G13 | An MCP `tools/call` `ask` parks the single `esp_http_server` worker for up to 25 s | **deferred** — only the REST mirrors are async (`run_tool_async()`); `mcp_post()` → `cyd_mcp_handle()` is synchronous, so `/health`, `/debug/*` and a second call are unreachable mid-ask. Recorded in [AUDIT.md](AUDIT.md) F16 and [MCP-API.md](MCP-API.md); needs its own change (async MCP dispatch), not this merge |
+| G13 | An MCP `tools/call` `ask` parks the single `esp_http_server` worker for up to 25 s | **met** — `mcp_post()` classifies the request once and clones only `tools/call` `ask`/`wait_for_answer` with `httpd_req_async_handler_begin()`, copying the id/arguments before the body is freed; a 6 KB task runs the unchanged tool and the shared `cyd_mcp_tool_response()` builds the same envelope. Every other method/tool stays synchronous, and a failed begin falls back to sync. Device-verified: `/health`, `tools/list` and `/debug/screen.ppm` answered mid-ask, and a second ask was rejected in 0.28 s. [AUDIT.md](AUDIT.md) F16, [MCP-API.md](MCP-API.md) |
 
 ## Risks
 
@@ -243,10 +244,10 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **DRAM too tight** (no PSRAM) | Delete the host protocol (~27 KB freed); fixed static buffers plus one bounded transient response buffer (D13); 8 rows max; measure boot `heap`/`free_block`; heap guard; fall back to 6 rows or the S3 variant. |
 | **HTTPS to HA won't fit** | Require plain HTTP on the LAN (`curl -i http://<ha>:8123/api/` → `401`). If HA is TLS-only internally, stop and revisit (D04); `ha_config_set` rejects `https://`. |
 | **MCP client rejects a plain-HTTP remote** | Document `npx -y mcp-remote http://<ip>/mcp` as the per-client bridge; it runs on the agent side, not in the product. |
-| **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer`, `events/wait`; one pending prompt; 25 s cap. |
+| **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer` and `events/wait` on **both** the MCP and REST surfaces (F16); one pending prompt; 25 s cap. |
 | **A 16 KB response cannot be allocated** | The buffer is one checked allocation; failure is `500`/`-32603`, never a truncated listing; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,464,432 bytes / 0x165870, ~30 % free). |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,465,360 bytes / 0x165c10, ~30 % free). |
 | **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |

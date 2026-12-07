@@ -97,11 +97,12 @@ Steps 1–6 are the whole feature, and none of them involves a second machine.
 
 1. An agent calls `ask` with a question and options. `events.c` records the single pending prompt and
    `ui/ui.c` draws the modal over the current screen.
-2. The **REST mirror** clones the request with `httpd_req_async_handler_begin()` and hands it to a
-   short-lived task, so the HTTP worker is free immediately (I10). The task parks on a semaphore for
-   up to 25 s and writes the response; the answer still returns in the same call. `/api/events/wait`
-   uses the same pattern. An MCP `tools/call` `ask`, by contrast, is dispatched synchronously and
-   parks the single `esp_http_server` worker for the window (known gap, PLAN G13 / AUDIT F16).
+2. Both surfaces clone the request with `httpd_req_async_handler_begin()` and hand it to a
+   short-lived task, so the HTTP worker is free immediately (I10): the **REST mirror** for
+   `/api/ask` and `/api/ask/{id}/wait`, and the **MCP dispatcher** for a `tools/call` whose tool is
+   `ask` or `wait_for_answer`. The task parks on a semaphore for up to 25 s and writes the response;
+   the answer still returns in the same call. `/api/events/wait` uses the same pattern, and every
+   other MCP method/tool stays synchronous.
 3. XPT2046 interrupt → `touch/` debounces and maps the point to an option rectangle in the modal.
 4. On a tap, `events.c` resolves the waiter with the option id, appends an `answer` event to the ring,
    and `ui/ui.c` removes the modal.

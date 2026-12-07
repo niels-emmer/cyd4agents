@@ -13,14 +13,18 @@ Branches merged on top of `main` (`7cf6559`):
 - `ao/ui-polish/root` (`589c42b`) — M10 theme presets (slate/paper/contrast), symbol icons, status
   strip, modal/banner motion and 8-row scroll.
 
+A follow-up local change on `main` (`68f6bfa`) fixed F16 / PLAN G13: MCP `tools/call` for `ask` and
+`wait_for_answer` now runs on a short-lived task like the REST mirror. That image is the one flashed
+at the end of this audit.
+
 Commands run for this audit:
 
 ```
-npm run fw:test        # 11 binaries, 585 checks, 0 failures
+npm run fw:test        # 11 binaries, 618 checks, 0 failures
 npm run sim:check      # 9 fixtures, 320x240, 0 pixels differ
 npm run check:secrets  # clean
-npm run check:docs     # clean (33 markdown files)
-npm run fw:build       # Docker; image 1,464,432 bytes (0x165870), ~30 % of 2.0 MB app free
+npm run check:docs     # clean (65 markdown files)
+npm run fw:build       # Docker; image 1,465,360 bytes (0x165c10), ~30 % of 2.0 MB app free
 ```
 
 ## Ten-point checklist
@@ -32,10 +36,10 @@ npm run fw:build       # Docker; image 1,464,432 bytes (0x165870), ~30 % of 2.0 
 | 3 | Secrets only in NVS | **pass** | HA URL/token and the device token live in the `cyd` NVS namespace. No read path returns the HA token (`ha_config_get` reports only `hasToken`); a URL change while a token is stored requires the token in the same call. The HA token is never logged; `ha_scenes` and the LED/heap code touch no credential. |
 | 4 | Bounded JSON | **pass with accepted deviations** | Body ≤ 4096, screen ≤ 3072, 8 rows, `theme` is an enum, field caps enforced; malformed/oversized input rejected whole (host-tested). Transport uses one checked per-request body (4 KB) and response (16 KB) allocation, freed on every path — accepted by [D13](decisions/D13-bounded-transient-allocations.md). The `ha_scenes` capture is a **4 KB static** buffer ([D15](decisions/D15-ha-scenes-fixed-template.md)). |
 | 5 | No full framebuffer | **pass** | `BOARD_LCD_BUF_BYTES = 320×20×2 = 12,800`, `_Static_assert ≤ 15 KB`; no 320×240×2 allocation. PPM capture streams flushed bands through a static 6 KB chunk. |
-| 6 | Async asks | **pass over REST (F16)** | `POST /api/ask`, `POST /api/ask/{id}/wait` and `/api/events/wait` clone the request with `httpd_req_async_handler_begin()`, run on a short-lived task and always complete it. An MCP `tools/call` `ask` is still dispatched synchronously by `mcp_post()` and holds the single worker (F16, PLAN G13). |
+| 6 | Async asks | **pass (F16 fixed)** | Every blocking wait clones the request with `httpd_req_async_handler_begin()`, runs on a short-lived task and always completes it: REST `POST /api/ask`, `POST /api/ask/{id}/wait` and `/api/events/wait`, and now an MCP `tools/call` for `ask` or `wait_for_answer`. `mcp_post()` classifies with one parse (`cyd_mcp_deferred_call()`), copies the id/arguments out of the body, and returns the worker; the task runs the unchanged `api.c` tool and builds the same JSON-RPC envelope through `cyd_mcp_tool_response()`. All other methods/tools stay synchronous, and a failed begin falls back to the synchronous path. |
 | 7 | Per-entity HA | **pass (D15 exception)** | `ha.c` polls `GET /api/states/<entity>` per bound row, 5 s, ≤8, never the dump, 2 KB buffer. `ha_scenes` is the sole on-demand exception: one **fixed** `POST /api/template` with no caller input, a 4 KB capture, ≤48 scenes, never on a timer ([D15](decisions/D15-ha-scenes-fixed-template.md), amends I11). `ha_call` validates `domain`/`service` (`[a-z0-9_]+`) and `entity_id` (`[a-z0-9_.]+`). All HA I/O runs on the dedicated 8 KB `ha_http` task; the poller's screen snapshot is heap-allocated (F15). |
-| 8 | Tests and simulator | **pass** | `npm run fw:test`: **11 binaries, 585 checks, 0 failures**. `npm run sim:check`: **9 fixtures** at 320×240, 0/76800 pixels differ (the wrapped-question `modal-long` added). On device: all three themes captured via `/debug/screen.ppm` and differ. CI runs both. |
-| 9 | Docs integrity | **pass** | `npm run check:docs`: 33 Markdown files, links/anchors/index clean. |
+| 8 | Tests and simulator | **pass** | `npm run fw:test`: **11 binaries, 618 checks, 0 failures**, including the F16 classifier/parser in `tests/test_mcp.c`. `npm run sim:check`: **9 fixtures** at 320×240, 0/76800 pixels differ (the wrapped-question `modal-long` added). On device: all three themes captured via `/debug/screen.ppm` and differ. CI runs both. |
+| 9 | Docs integrity | **pass** | `npm run check:docs`: 65 Markdown files, links/anchors/index clean. |
 | 10 | Threat model current | **pass** | `threat-models/device.md` covers the three public routes, the fixed scene template (no injection surface), the heap guard, HA validation, write-only token and async waits. |
 
 ## Findings
@@ -44,7 +48,7 @@ npm run fw:build       # Docker; image 1,464,432 bytes (0x165870), ~30 % of 2.0 
 |---|---|---|---|---|
 | F1 | Medium | `ha_call` interpolated `domain`/`service`/`entity_id` into the URL/body with only length bounds. | **fixed** (prior) | `cyd_ha_valid_name()` / `cyd_ha_valid_entity()`; host tests in `tests/test_ha.c`. |
 | F2 | Low | HTTP/MCP allocated body/response per request; I3 said "never malloc". | **accepted** | Bounded, checked, freed; [D13](decisions/D13-bounded-transient-allocations.md). |
-| F3 | Medium | `ask`/`wait_for_answer` held an HTTP worker; `/api/events/wait` polled on a worker. | **fixed over REST (prior)** | Async handler + short-lived task for all three REST routes; MCP `tools/call` is still synchronous, recorded as F16. |
+| F3 | Medium | `ask`/`wait_for_answer` held an HTTP worker; `/api/events/wait` polled on a worker. | **fixed (prior + F16)** | Async handler + short-lived task for the three REST routes, and now for the MCP `tools/call` `ask`/`wait_for_answer` path too (F16). |
 | F4 | Low | Screen store was a single file, no read-back or second slot. | **fixed** (prior) | Two slots, inactive-slot write, read-back, NVS pointer; `tests/test_store.c`. |
 | F5 | Low | Bearer compare was `strcmp`. | **fixed** (prior) | Constant-time `cyd_ct_equal`, host-tested. |
 | F6 | Low | `GET /` was a public health alias; `/*` returned an unauthenticated `404`. | **superseded** (prior) | Landing page + discovery; catch-all gated. [D14](decisions/D14-intentional-public-routes.md). |
@@ -57,15 +61,14 @@ npm run fw:build       # Docker; image 1,464,432 bytes (0x165870), ~30 % of 2.0 
 | F13 | Medium | `ha_config_set` could change the HA URL without a token, forwarding the stored token to a new host. | **fixed** (prior) | URL change while a token is stored requires the token in the same call; no read path returns it. |
 | F14 | High | With HA configured, the first `/api/ha/states` call overflowed the 6144-byte HTTP worker stack and corrupted the scheduler (`LoadProhibited` in `prvSelectHighestPriorityTaskSMP`). | **fixed** (prior) | All HA I/O on a dedicated 8 KB `ha_http` task; states snapshot heap-allocated; body captured via `HTTP_EVENT_ON_DATA`; `null` attributes treated as absent. |
 | F15 | High | Three latent **device-only stack overflows** in the merged branches, all found on the first flash and fixed: (a) `cyd_app_show_welcome`/`show_ready` kept a second ~2 KB `cyd_screen_t` on the 6144-byte **main** task to preserve the theme, so boot rebooted in a loop; (b) `poll_once()` kept a ~3.7 KB `cyd_screen_t` on the 6144-byte **ha_poll** task, which overflowed on a failed/404 bound entity; (c) `/debug/screen.ppm` called `lv_refr_now()` on the 6144-byte **HTTP worker**, which overflowed rendering a 5-row/stepper screen. The wiring also double-counted the 16 KB transport buffer in the heap guard, so `ha_states` was refused after a PPM capture. | **fixed during integration** | (a) added `cyd_model_theme()` and dropped the second snapshot; (b) `poll_once` heap-allocates its snapshot; (c) the PPM capture runs on a dedicated 14 KB task (503 for a concurrent capture); and the heap guard now runs at the HTTP/MCP entry **before** the response buffer is allocated, so it sees the request's starting heap. Verified on hardware: boot, a 5-row theme screen, all three PPMs, HA sensor/scenes/toggle with no reboot. Host tests cannot catch task-stack depth; this is why the hardware flash is the gate. |
-| F16 | Medium | An **MCP `tools/call` `ask`** runs its blocking wait synchronously on the single `esp_http_server` worker (`mcp_post()` → `cyd_mcp_handle()` → `cyd_api_call()`), so while it waits up to 25 s every other route is unreachable: `/health`, `/debug/screen.ppm`, `/debug/click`, a second `ask`. Encountered while exercising the 10 s-grace dismiss path with a curl capture/tap sent mid-call. I10/F3 describe the **REST** async mirror; the MCP surface was never converted. | **deferred (known gap)** | Send `/debug/*` probes **after** the call returns, or use the async `POST /api/ask` mirror when another call must overlap. Fixing it means async MCP dispatch, which changes the JSON-RPC response path and is out of scope for the modal merge. Recorded in [PLAN.md](PLAN.md) G13 and [MCP-API.md](MCP-API.md), and in the I10 note. |
+| F16 | Medium | An **MCP `tools/call` `ask`** ran its blocking wait synchronously on the single `esp_http_server` worker (`mcp_post()` → `cyd_mcp_handle()` → `cyd_api_call()`), so while it waited up to 25 s every other route was unreachable: `/health`, `/debug/screen.ppm`, `/debug/click`, a second `ask`. Encountered while exercising the 10 s-grace dismiss path with a curl capture/tap sent mid-call. I10/F3 described the **REST** async mirror; the MCP surface was never converted. | **fixed** | `mcp_post()` parses the body once, and only a non-notification `tools/call` whose name is `ask` or `wait_for_answer` is cloned with `httpd_req_async_handler_begin()`. The id and `arguments` are copied before the body is freed; a task on the same 6 KB `ASYNC_TOOL_STACK` pattern as REST runs the unchanged `api.c` tool, builds the response through the shared `cyd_mcp_tool_response()` (byte-identical envelope), sends it and always calls `httpd_req_async_handler_complete()`. A failed begin or allocation falls back to the synchronous path, and a failed task creation answers the clone once. Host tests cover the classifier, parser and envelope parity (`tests/test_mcp.c`). On device: a 25 s MCP ask left `/health` at 0.04–0.10 s, `tools/list` at 0.12–1.39 s (18 tools) and `/debug/screen.ppm` (230,415 bytes) answering; a second ask was rejected in 0.28 s with `another request is waiting for an answer`; the first returned the tapped option; client-disconnect and 10 s-grace cleanup left `pendingPrompt:null`; uptime climbed with no reboot. Recorded in [PLAN.md](PLAN.md) G13 and [MCP-API.md](MCP-API.md). |
 
-## Device verification (final image flashed once for delivery)
+## Device verification (images flashed for delivery)
 
-> The table below records the M10 integration image (**1,452,176 bytes**). The later ask-modal work
+> The first table records the M10 integration image (**1,452,176 bytes**). The later ask-modal work
 > (`ao/ask-modal` @ `4f06c10`) was flashed over it and builds to **1,464,432 bytes (0x165870)**, the
-> extra being the Montserrat 10/12 fonts it bakes. That modal image is what the device runs now; the
-> merge into `main` changed `firmware/` **not at all**, so it is the same binary and no reflash was
-> needed.
+> extra being the Montserrat 10/12 fonts it bakes. The F16 follow-up below is the image flashed for
+> this audit: **1,465,360 bytes (0x165c10)**.
 
 | Check | Result |
 |---|---|
@@ -83,6 +86,24 @@ npm run fw:build       # Docker; image 1,464,432 bytes (0x165870), ~30 % of 2.0 
 | `device_status` | `heap 35464, freeBlock 27648, wifi true, ha true, rev 10` (during a request; `/health` idle heap 56164) |
 | `help` (screen) | guide includes the `theme` field and the slate/paper/contrast presets |
 | Serial during all calls | no `Guru`, no `Rebooting`, no stack-overflow line; heartbeat `alive uptime=… heap=… free_block=…` |
+
+### F16 follow-up image (MCP async asks)
+
+| Check | Result |
+|---|---|
+| Build | `npm run fw:build`: image **1,465,360 bytes (0x165c10)**, 30 % of the 2.0 MB app free (+928 bytes over the modal image) |
+| Flash (`scripts/fw-flash.sh /dev/cu.usbserial-2014310`) | wrote + verified 1,465,360 bytes at 0x10000; hard reset; boot returned with a fresh uptime, which then climbed **22 → 487 s** |
+| MCP `ask` (25 s) + probes in flight | `/health` **200 in 0.039 s** and **0.097 s**; `tools/list` **200, 18 tools, 0.122 s / 1.388 s**; `/debug/screen.ppm` **200, 230,415 bytes** (`P6 320 240`) in 14.0 s — all while the ask was pending |
+| Second MCP `ask` while the first waits | **200 in 0.282 s**, `isError:true`, `"another request is waiting for an answer"` — a second MCP request is processed mid-wait |
+| Ask resolves on tap | `/debug/click {"id":"yes"}` → **200**; the pending call returned `{"promptId":2,"option":"yes"}` (`ASK_TOTAL 4.077 s`) |
+| MCP `wait_for_answer` | prompt 9, 15 s window; `/health` answered during the wait; tap `yes` → returned `{"promptId":9,"option":"yes"}` in **2.313 s** |
+| Timeout + 10 s grace | MCP `ask 1500 ms` returned `{promptId:3,timeout:true}`; `pendingPrompt` `{id:3}` immediately, `null` 11 s later; `prompt_expired` event `"Grace check?"`; `screen_get` restored the **Smilde** dashboard (`rev 1`) |
+| Client disconnect | prompt 5 created, client left at 3 s; still pending after the 10 s call window, `null` after the grace with `prompt_expired` `"Disconnect cleanup #2?"`; idle heap back to **67,908 bytes**; no reboot |
+| No pending prompt left | final `/api/device` → `"pendingPrompt":null`, heap 51,416 during the request (67,908 on `/health`) |
+
+The LAN was lossy during this session (idle `/health` had intermittent timeouts), so the concurrency
+proof relies on a second MCP request succeeding mid-wait plus in-flight `/health`, `tools/list` and
+PPM responses, not on raw latency alone.
 
 No token was printed: the device token and HA token were read from the 0600 files into shell
 variables and used only in `Authorization` headers.
@@ -106,9 +127,8 @@ variables and used only in `Authorization` headers.
 ## Remaining findings
 
 F11 (RAM-only event ring, by design) and the em-dash placeholder (`-`; the baked fonts lack the glyph,
-recorded as an M10 known gap) remain as accepted deviations. **F16** (an MCP `tools/call` `ask` holds
-the single HTTP worker for its window; only the REST mirrors are async) is a newly recorded, deferred
-gap — it does not affect the device's normal single-client use and is not fixed here. No credential is
-in the repository. F12 is closed. The heap guard's refusal path is host-tested (thresholds) and
-code-reviewed; it was not forced on hardware because exhausting the heap on a live device is not a
-safe test.
+recorded as an M10 known gap) remain as accepted deviations. **F16 is fixed**: an MCP `tools/call`
+`ask`/`wait_for_answer` no longer holds the HTTP worker, and the host and device checks above are the
+evidence. No credential is in the repository. F12 is closed. The heap guard's refusal path is
+host-tested (thresholds) and code-reviewed; it was not forced on hardware because exhausting the heap
+on a live device is not a safe test.

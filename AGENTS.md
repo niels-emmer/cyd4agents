@@ -47,8 +47,9 @@ rows), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_htt
 validated service calls and write-only runtime config against HA's REST API) and `store/` (a
 two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits
-(`ask`, `wait_for_answer`, `/api/events/wait`) run off the HTTP worker. The panel renders the cached
-screen on boot **before the network starts**, so it is a working dashboard with no agent and no WiFi.
+(`ask`, `wait_for_answer`, `/api/events/wait`) run off the HTTP worker on both `/mcp` and `/api`. The
+panel renders the cached screen on boot **before the network starts**, so it is a working dashboard
+with no agent and no WiFi.
 
 ## Read before you act
 
@@ -144,7 +145,8 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 - **One pending prompt, one shared screen.** A new `ask` replaces the pending one; concurrent writers
   are last-writer-wins. Multi-agent sessions are deferred (D06).
 - **Blocking waits never stall the server.** `ask`, `wait_for_answer` and `/api/events/wait` use
-  `httpd_req_async_handler_begin()` and a short-lived task (I10); the worker returns before the wait.
+  `httpd_req_async_handler_begin()` and a short-lived task on both the MCP and REST surfaces (I10);
+  the worker returns before the wait. An MCP `tools/call` is only deferred for those two tools.
 - **HA reads are per-entity; scene listing is the one on-demand exception.** Bound rows poll
   `GET /api/states/<entity>` only — never the full `/api/states` dump, which does not fit the 2 KB
   response buffer (I11). `ha_scenes` is the sole exception: one fixed, caller-input-free
