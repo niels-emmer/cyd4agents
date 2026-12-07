@@ -263,9 +263,12 @@ back **inside the same tool call**.
 
 After a timeout the prompt is held for a 10 s grace; continue with `wait_for_answer` within it. With
 no waiter for 10 s it is dismissed, the modal clears, and a `prompt_expired` event is appended. A new
-`ask` while one is pending replaces it and the replaced call resolves `{promptId,replaced:true}` with a
-`replaced` event. The prompt is also auto-cancelled after 5 minutes. If a waiter loses a race to a
-cancellation, the tool returns an `isError` result with `"prompt was cancelled"`.
+`ask` while a prompt is pending and **no call is waiting** replaces it and resolves
+`{promptId,replaced:true}` with a `replaced` event. While an `ask`/`wait_for_answer` call is actively
+waiting (the single waiter slot is held), a second blocking call is refused with `503` and does not
+replace the prompt; `cancel_prompt` is synchronous and still works. The prompt is also auto-cancelled
+after 5 minutes. If a waiter loses a race to a cancellation, the tool returns an `isError` result
+with `"prompt was cancelled"`.
 
 The **client's** HTTP timeout must still be ≥ 30 s.
 
