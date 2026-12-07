@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "entity.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
@@ -176,10 +177,88 @@ static void scene_cb(const char *entity, bool from_lvgl) {
     cyd_ui_sync(from_lvgl);
 }
 
+// Entity sheet button: optimistic local state first, then queue the fixed HA service. The queue is
+// non-blocking and the poller reconciles, so a slow or unreachable HA never freezes the panel (I16).
+static void entity_set_cb(const cyd_row_t *row, int action, bool from_lvgl) {
+    if (row == NULL || row->type != CYD_ROW_ENTITY) {
+        cyd_ui_sync(from_lvgl);
+        return;
+    }
+    cyd_entity_action_t actions[CYD_ENTITY_OPTIONS_MAX];
+    const int count = cyd_entity_actions(row, actions, CYD_ENTITY_OPTIONS_MAX);
+    if (action < 0 || action >= count) {
+        cyd_ui_sync(from_lvgl);
+        return;
+    }
+    const cyd_entity_action_t *chosen = &actions[action];
+    int32_t number_m = row->value_m;
+
+    switch (chosen->op) {
+        case CYD_ENTITY_OP_ON:
+            cyd_model_set_row_value(row->id, "on", CYD_TONE_OK);
+            break;
+        case CYD_ENTITY_OP_OFF:
+            cyd_model_set_row_value(row->id, "off", CYD_TONE_MUTED);
+            break;
+        case CYD_ENTITY_OP_OPEN:
+            cyd_model_set_row_value(row->id, "open", CYD_TONE_OK);
+            break;
+        case CYD_ENTITY_OP_CLOSE:
+            cyd_model_set_row_value(row->id, "closed", CYD_TONE_MUTED);
+            break;
+        case CYD_ENTITY_OP_LOCK:
+            cyd_model_set_row_value(row->id, "locked", CYD_TONE_MUTED);
+            break;
+        case CYD_ENTITY_OP_UNLOCK:
+            cyd_model_set_row_value(row->id, "unlocked", CYD_TONE_OK);
+            break;
+        case CYD_ENTITY_OP_START:
+            cyd_model_set_row_value(row->id, "cleaning", CYD_TONE_OK);
+            break;
+        case CYD_ENTITY_OP_PAUSE:
+            cyd_model_set_row_value(row->id, "paused", CYD_TONE_MUTED);
+            break;
+        case CYD_ENTITY_OP_DOCK:
+            cyd_model_set_row_value(row->id, "docked", CYD_TONE_MUTED);
+            break;
+        case CYD_ENTITY_OP_SELECT:
+            if (chosen->option >= 0 && chosen->option < row->item_count) {
+                cyd_model_set_row_value(row->id, row->entity_options[chosen->option].label,
+                                        CYD_TONE_OK);
+            }
+            break;
+        case CYD_ENTITY_OP_STEP_UP:
+        case CYD_ENTITY_OP_STEP_DOWN: {
+            char text[24];
+            cyd_ui_format_milli(number_m, text, sizeof(text));
+            cyd_model_set_row_entity(row->id, text, number_m, CYD_TONE_OK, false);
+            break;
+        }
+        default:
+            // STOP / PLAY_PAUSE / NEXT / PREVIOUS / ACTIVATE: the poller shows the true state.
+            break;
+    }
+    cyd_events_add(row->id, "tap", chosen->service);
+
+    if (cyd_ha_configured()) {
+        char body[48];
+        if (cyd_entity_action_body(row, chosen, number_m, body, sizeof(body))) {
+            const char *data = strcmp(body, "{}") == 0 ? NULL : body;
+            const esp_err_t queued =
+                cyd_ha_call_async(chosen->domain, chosen->service, row->entity, data, "Action failed");
+            if (queued != ESP_OK) {
+                cyd_ui_toast("Action failed", CYD_TONE_ERR);
+            }
+        }
+    }
+    cyd_ui_sync(from_lvgl);
+}
+
 void cyd_app_register_ui(void) {
     cyd_ui_set_action_cb(cyd_app_action);
     cyd_ui_set_climate_cb(climate_set_cb);
     cyd_ui_set_scene_cb(scene_cb);
+    cyd_ui_set_entity_cb(entity_set_cb);
 }
 
 void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
@@ -190,6 +269,11 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
             // The thermostat sheet is UI-owned; the action layer only opens it. Apply comes back
             // through climate_set_cb().
             cyd_ui_open_climate_modal(row);
+            return;
+
+        case CYD_ROW_ENTITY:
+            // The entity sheet is UI-owned too; a button press comes back through entity_set_cb().
+            cyd_ui_open_entity_modal(row);
             return;
 
         case CYD_ROW_ACTION:

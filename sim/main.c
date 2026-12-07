@@ -63,6 +63,7 @@ typedef struct {
     char ha_url[97];
     bool status_modal;
     char climate_modal[CYD_ID_LEN];
+    char entity_modal[CYD_ID_LEN];
 
     // screen sub-document span, pointing into the fixture buffer
     const char *screen;
@@ -239,6 +240,8 @@ static bool parse_fixture(cyd_json_t *json, fixture_t *fx) {
             cyd_json_bool(json, &fx->status_modal);
         } else if (strcmp(name, "climateModal") == 0) {
             cyd_json_string(json, fx->climate_modal, sizeof(fx->climate_modal));
+        } else if (strcmp(name, "entityModal") == 0) {
+            cyd_json_string(json, fx->entity_modal, sizeof(fx->entity_modal));
         } else if (!cyd_json_skip(json)) {
             return false;
         }
@@ -322,6 +325,16 @@ int main(int argc, char **argv) {
         for (int i = 0; i < view.row_count; i++) {
             if (strcmp(view.rows[i].id, fx.climate_modal) == 0) {
                 cyd_ui_open_climate_modal(&view.rows[i]);
+                break;
+            }
+        }
+    }
+    if (fx.entity_modal[0] != '\0') {
+        static cyd_screen_t view;
+        cyd_model_snapshot(&view);
+        for (int i = 0; i < view.row_count; i++) {
+            if (strcmp(view.rows[i].id, fx.entity_modal) == 0) {
+                cyd_ui_open_entity_modal(&view.rows[i]);
                 break;
             }
         }

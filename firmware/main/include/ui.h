@@ -44,11 +44,16 @@ typedef void (*cyd_ui_climate_cb_t)(const cyd_row_t *row, int32_t target_m, bool
 // A scene_bar button tap. The action layer queues scene.turn_on (and may raise a deferred toast on
 // error); it must not block the LVGL task.
 typedef void (*cyd_ui_scene_cb_t)(const char *entity, bool from_lvgl);
+// An entity sheet button. `action` is an index into cyd_entity_actions() for the row; the action
+// layer maps it to one fixed HA service, writes the optimistic state and queues cyd_ha_call_async.
+// It must not block the LVGL task (I16).
+typedef void (*cyd_ui_entity_cb_t)(const cyd_row_t *row, int action, bool from_lvgl);
 
 void cyd_ui_init(void);
 void cyd_ui_set_action_cb(cyd_ui_action_cb_t cb);
 void cyd_ui_set_climate_cb(cyd_ui_climate_cb_t cb);
 void cyd_ui_set_scene_cb(cyd_ui_scene_cb_t cb);
+void cyd_ui_set_entity_cb(cyd_ui_entity_cb_t cb);
 void cyd_ui_set_status(const cyd_ui_status_t *status);
 
 // Redraws from the model. Pass already_locked=true only from inside an LVGL event handler.
@@ -61,6 +66,8 @@ void cyd_ui_sync(bool already_locked);
 void cyd_ui_open_climate_modal(const cyd_row_t *row);
 void cyd_ui_open_status_modal(void);
 void cyd_ui_close_status_modal(void);
+// Opens the domain-appropriate entity sheet for an `entity` row (the LVGL lock must be held).
+void cyd_ui_open_entity_modal(const cyd_row_t *row);
 // Show a short bottom toast (auto-clears on a later sync). The LVGL lock must already be held; used
 // by tap handlers and /debug/click.
 void cyd_ui_toast(const char *text, cyd_tone_t tone);

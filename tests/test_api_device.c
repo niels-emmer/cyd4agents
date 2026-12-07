@@ -179,19 +179,40 @@ int main(void) {
         CHECK(strchr(guide, '\n') == NULL);
     }
 
-    // The rows section is the full 9-type reference: every type named, with the tap behaviour an
+    // The rows section is the full 10-type reference: every type named, with the tap behaviour an
     // agent needs to choose between them.
     CHECK_EQ_INT(help_section("rows", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(guide, "\"section\":\"rows\"");
     static const char *const types[] = {"status",  "action",  "toggle", "stepper", "divider",
-                                        "climate", "multi_status", "scene_bar", "message"};
+                                        "climate", "multi_status", "scene_bar", "message",
+                                        "entity"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
         CHECK_CONTAINS(guide, types[i]);
     }
     CHECK_CONTAINS(guide, "thermostat sheet");   // climate tap
     CHECK_CONTAINS(guide, "scene.turn_on");      // scene_bar tap
     CHECK_CONTAINS(guide, "row_update");         // message text patch
+    CHECK_CONTAINS(guide, "entity");             // generic HA entity row
     CHECK(strlen(guide) < sizeof(guide));
+
+    // ha_entities: the domain whitelist is enforced before any request, and a whitelisted domain
+    // returns the fixed-template list.
+    {
+        char ents[1024];
+        static const char *const bad = "{\"domain\":\"climate\"}";
+        CHECK_EQ_INT(cyd_api_call("ha_entities", bad, strlen(bad), ents, sizeof(ents), err,
+                                 sizeof(err)),
+                     CYD_API_BAD_REQUEST);
+        CHECK_CONTAINS(err, "unsupported domain");
+        static const char *const ok = "{\"domain\":\"light\",\"limit\":1}";
+        stub_http_reset();
+        stub_http_set_response("light.desk|on|Desk lamp\nlight.floor|off|Floor\n", 200, ESP_OK);
+        CHECK_EQ_INT(cyd_api_call("ha_entities", ok, strlen(ok), ents, sizeof(ents), err,
+                                 sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(ents, "\"entity\":\"light.desk\"");
+        CHECK_NOT_CONTAINS(ents, "light.floor");  // limit=1
+    }
 
     // The whole guide points at the full table instead of repeating it, and an unknown section falls
     // back to it rather than erroring.

@@ -314,6 +314,13 @@ static bool row_payload_equal(const cyd_row_t *a, const cyd_row_t *b) {
         case CYD_ROW_MESSAGE:
             return text_equal(a->message.sender, b->message.sender) &&
                    text_equal(a->message.text, b->message.text);
+        case CYD_ROW_ENTITY:
+            for (int i = 0; i < a->item_count && i < CYD_ENTITY_OPTIONS_MAX; i++) {
+                if (!text_equal(a->entity_options[i].label, b->entity_options[i].label)) {
+                    return false;
+                }
+            }
+            return true;
         default:
             return true;
     }
@@ -408,6 +415,40 @@ bool cyd_model_set_row_item_value(const char *id, int item_index, const char *va
                      sizeof(row->multi_items[item_index].value), value);
             s_screen.rev++;
             changed = true;
+        }
+        break;
+    }
+    unlock();
+    return changed;
+}
+
+bool cyd_model_set_row_entity(const char *id, const char *value, int32_t value_m, cyd_tone_t tone,
+                              bool on) {
+    bool changed = false;
+    lock();
+    for (int i = 0; i < s_screen.row_count; i++) {
+        cyd_row_t *row = &s_screen.rows[i];
+        if (row->type != CYD_ROW_ENTITY || strcmp(row->id, id) != 0) {
+            continue;
+        }
+        if (value != NULL && strcmp(row->value, value) != 0) {
+            copy_str(row->value, sizeof(row->value), value);
+            changed = true;
+        }
+        if (row->value_m != value_m) {
+            row->value_m = value_m;
+            changed = true;
+        }
+        if (row->tone != tone) {
+            row->tone = tone;
+            changed = true;
+        }
+        if (row->on != on) {
+            row->on = on;
+            changed = true;
+        }
+        if (changed) {
+            s_screen.rev++;
         }
         break;
     }

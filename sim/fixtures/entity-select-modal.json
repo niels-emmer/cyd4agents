@@ -1,0 +1,12 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 75, "ssid": "home" },
+  "entityModal": "mode",
+  "screen": {
+    "title": "Office",
+    "theme": "slate",
+    "rows": [
+      { "id": "mode", "type": "entity", "label": "Mode", "entity": "input_select.office_mode", "options": ["Work", "Focus", "Movie", "Off"], "value": "Focus", "tone": "ok" },
+      { "id": "hint", "type": "status", "label": "Tap the row", "value": "opens the sheet", "tone": "muted" }
+    ]
+  }
+}

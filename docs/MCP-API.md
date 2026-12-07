@@ -69,7 +69,7 @@ with an empty body.
 | `initialize` | `{protocolVersion, capabilities, serverInfo}` | Echoes `2025-06-18`; the server does not negotiate down in v1 |
 | `notifications/initialized` | — | Notification; `202`, empty body |
 | `ping` | `{}` | Liveness inside an authenticated connection |
-| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 19 tools, from a static flash string (I13) |
+| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 20 tools, from a static flash string (I13) |
 | `tools/call` | `{content:[{type:"text",text:"<json>"}], isError?}` | `text` is the tool's JSON result |
 | anything else | error `-32601` | `Method not found` |
 
@@ -106,9 +106,9 @@ structured `{"error":"...","detail":"..."}` in `text`. A protocol-level failure 
 
 ---
 
-## The 19 tools
+## The 20 tools
 
-Names, argument shapes and result shapes are exactly these. There are 19; `tools/list` and
+Names, argument shapes and result shapes are exactly these. There are 20; `tools/list` and
 `/.well-known/mcp.json` share one count (`CYD_MCP_TOOL_COUNT`), so a mismatch is a defect (I13).
 
 | Group | Tool | Arguments | Result |
@@ -127,6 +127,7 @@ Names, argument shapes and result shapes are exactly these. There are 19; `tools
 | HA | `ha_states` | `{entity?,domain?}` | `[{entity,state,attrs}]` |
 | | `ha_call` | `{domain,service,entity_id?,data?}` | `{ok}` |
 | | `ha_scenes` | — | `[{entity,name}]` |
+| | `ha_entities` | `{domain,limit?}` | `[{entity,name,state}]` |
 | | `ha_config_get` | — | `{url,configured,hasToken}` |
 | | `ha_config_set` | `{url?,token?}` | `{url,configured,hasToken}` |
 | System | `device_status` | — | `{fw,ip,hostname,ssid,uptimeSec,heap,freeBlock,wifi,ha,haUrl,rev,pendingPrompt}` |
@@ -378,6 +379,25 @@ agent can discover scenes without guessing entity ids; it never fetches the full
 (I11, [D15](decisions/D15-ha-scenes-fixed-template.md)). A transport failure, non-2xx or malformed
 body is `503`; an empty `200` body is a valid empty list. Unconfigured HA is `503`.
 
+#### `ha_entities`
+
+| Argument | Type | Required | Notes |
+|---|---|---|---|
+| `domain` | string | yes | One of the entity-row domains: `light`, `switch`, `fan`, `cover`, `lock`, `media_player`, `vacuum`, `scene`, `select`, `input_select`, `number`, `input_number` |
+| `limit` | integer | no | `1..48`, default `48` |
+
+Returns every Home Assistant entity in that domain as
+`[{"entity":"light.desk","name":"Desk lamp","state":"on"}]`. Use it to find real entity ids before a
+`screen_set` with `entity` rows.
+
+The list is read on demand through one **fixed** server-side `POST /api/template` per domain (a
+compile-time template with the domain literal embedded; no caller text is interpolated, a 4 KB
+capture, at most 48 entries), so it never fetches the full `/api/states` dump (I11, D15's rule). The
+`state` rides along on the same request.
+
+An unsupported or missing `domain` is `400` before any request is made. A transport failure or
+non-2xx is `503`; an empty `200` body is a valid empty list. Unconfigured HA is `503`.
+
 #### `ha_config_get`
 
 No arguments. Returns the effective endpoint configuration:
@@ -446,11 +466,12 @@ Returns `{"section":"all","guide":"…"}` with a compact, accurate usage guide: 
 row types, action kinds, limits, the tool list, client connection recipes and auth. It is a static
 string, so it works before any other call and does not depend on the screen state.
 
-`section=rows` returns the **full 9-row-type reference**: one line per type, shaped
+`section=rows` returns the **full 10-row-type reference**: one line per type, shaped
 `name | fields | what a tap does`, covering `status`, `action`, `toggle`, `stepper`, `divider`,
 `climate` (whole-row tap opens the thermostat sheet), `multi_status` (up to 3 polled cells),
-`scene_bar` (up to 4 scene buttons) and `message` (chat-like card whose text `row_update` patches in
-place), plus the shared id/label/value limits. `section=all` summarises the types and points at
+`scene_bar` (up to 4 scene buttons), `message` (chat-like card whose text `row_update` patches in
+place) and `entity` (a generic Home Assistant control whose tap opens a domain sheet), plus the
+shared id/label/value limits. `section=all` summarises the types and points at
 `rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
 ~2.1 KB, which fits the 4096-byte MCP tool-result buffer with ~2 KB to spare; an unknown `section`
 falls back to `all` rather than erroring.
@@ -466,7 +487,7 @@ returns state or a credential.
 |---|---|
 | `GET /health` | `{"ok":true,"uptime":<seconds>}` — liveness only; firmware/IP/heap/WiFi detail is behind the gate (`device_status`) |
 | `GET /` | a minimal HTML landing page describing the device and pointing at `/mcp`, `/health`, `/.well-known/mcp.json` |
-| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":19}` |
+| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":20}` |
 
 Every other route, including the catch-all, passes the bearer gate. Unknown paths therefore return
 `401` without a token and `404` only when authenticated.
@@ -501,6 +522,7 @@ itself**, not `{"screen": …}`.
 | `GET /api/ha/states?entity=&domain=` | query | `ha_states` |
 | `POST /api/ha/call` | `{domain,service,entity_id?,data?}` | `ha_call` |
 | `GET /api/scenes` | — | `ha_scenes` |
+| `GET /api/ha/entities?domain=&limit=` | query | `ha_entities` |
 | `GET /api/ha/config` | — | `ha_config_get` |
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
@@ -553,7 +575,12 @@ The dashboard row types are ordinary rows in the same document:
       {"label":"Coffee","value":"2 cups"}]},
     {"id":"scenes","type":"scene_bar","label":"Scenes","items":[
       {"label":"Work","entity":"scene.office_work"}]},
-    {"id":"note","type":"message","sender":"Claude","text":"Build finished"}
+    {"id":"note","type":"message","sender":"Claude","text":"Build finished"},
+    {"id":"lamp","type":"entity","label":"Desk lamp","entity":"light.office_desk"},
+    {"id":"mode","type":"entity","label":"Mode","entity":"input_select.office_mode",
+     "options":["Work","Movie","Off"]},
+    {"id":"volume","type":"entity","label":"Volume","entity":"number.office_volume",
+     "min":0,"max":100,"step":5}
   ]
 }
 ```
@@ -570,9 +597,12 @@ The dashboard row types are ordinary rows in the same document:
 | `climate` | `id`, `label`, `entity` (`climate.*`), `current_value?`, `current_unit?`, `target_value?`, `unit?`, `min?`, `max?`, `step?` | Whole-row tap opens the on-device thermostat sheet. Apply clamps the chosen target to `min`/`max`/`step`, calls `climate.set_temperature`, and updates the target optimistically; the poller reconciles it. The poller fills `current_value`/`current_unit` from `current_temperature` + `unit_of_measurement`, `target_value`/`unit` from `temperature`, and `min`/`max`/`step` from `min_temp`/`max_temp`/`target_temp_step`. Defaults until the first poll: 5–30, step 0.5. |
 | `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. Rendered as up to three cells with a small label above the value and thin dividers. |
 | `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity with pressed feedback; an HA failure raises a brief toast. Item labels are ≤ 10 chars; no runtime state. |
+| `entity` | `id`, `label`, `entity`, `domain?`, `options?`, `min?`, `max?`, `step?` | Whole-row tap opens a domain-appropriate sheet. `domain` is inferred from the entity prefix (and must match if supplied). The poller keeps the live state current and maps the tone (`on`/`open`/`unlocked`/`playing`/`cleaning` → ok, `off`/`closed`/`locked`/`docked` → muted, `unavailable`/`unknown` → err). Sheet controls per domain: `light`/`switch`/`fan` On/Off (`homeassistant.turn_on`/`turn_off`); `cover` Open/Stop/Close (`cover.*`); `lock` Lock/Unlock; `media_player` Play-Pause/Next/Previous; `vacuum` Start/Pause/Dock; `scene` Activate (`scene.turn_on`); `select`/`input_select` one button per `options` entry (1–4, `select_option`); `number`/`input_number` a `min`/`max`/`step` stepper (`set_value`). Every action updates the row optimistically and is queued off the LVGL task (I16); a failure toasts and the poller reconciles. |
 | `message` | `id`, `sender`, `text` (`value` is a text alias) | None; a 12 px two-line message card (sender in the accent colour, text in the text colour, ellipsis beyond two lines). `sender` ≤ 16 and `text` ≤ 120 chars. A `row_update` with `value` replaces the displayed text in place with no rebuild and no height change. |
 
-`climate`, `multi_status`, `scene_bar` and `message` are the dashboard row types. Existing rows are
+`climate`, `multi_status`, `scene_bar`, `message` and `entity` are the dashboard row types.
+`climate` keeps its own row for the thermostat sheet; `entity` is the generic control for every other
+whitelisted domain (it deliberately rejects `climate.*`). Existing rows are
 unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime values are JSON
 numbers; the firmware stores them as thousandths internally (the same representation as `stepper`).
 
@@ -616,6 +646,8 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `scene_bar` item label | ≤ 10 chars | parser |
 | `message` `sender` / `text` | ≤ 16 / ≤ 120 chars | parser |
 | `multi_status` / `scene_bar` items | 1–3 / 1–4 | parser |
+| `entity` `options` | 1–4 entries, each ≤ 24 chars (select/input_select only; no quotes/backslashes) | parser |
+| `ha_entities` result | ≤ 48 entries | device |
 | `value` | ≤ 24 chars | parser |
 | `unit` | ≤ 9 chars | parser |
 | `entity` | ≤ 63 chars, `[a-z0-9_.]+` | parser |
@@ -693,7 +725,7 @@ curl -s http://<ip>/health
 # {"ok":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
-# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":19}
+# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":20}
 ```
 
 ### Set a screen over REST

@@ -18,6 +18,8 @@ extern int stub_http_call_count(void);
 extern const char *stub_ui_last_toast(void);
 extern void stub_ui_reset_toast(void);
 
+static void set_screen(const char *doc);
+
 static void check_request_charset(void) {
     // domain/service: [a-z0-9_]+
     CHECK(cyd_ha_valid_name("light"));
@@ -95,6 +97,24 @@ static void check_parse(void) {
     CHECK(!null_attrs.has_current_temperature);
     CHECK(!null_attrs.has_temperature);
     CHECK(!null_attrs.has_unit);
+
+    // A WLED light's attributes (effect list) can overflow the 2 KB capture. `state` precedes them,
+    // so a body cut off mid-attributes still yields the state an entity/status row needs.
+    static const char *TRUNCATED =
+        "{\"entity_id\":\"light.wled\",\"state\":\"on\",\"attributes\":{"
+        "\"effect_list\":[\"Solid\",\"Blink\",\"Breathe\",\"Wipe\",\"Fade\"";
+    char trunc_state[48] = "";
+    cyd_ha_attrs_t trunc_attrs;
+    CHECK(cyd_ha_parse_state(TRUNCATED, strlen(TRUNCATED), trunc_state, sizeof(trunc_state),
+                             &trunc_attrs));
+    CHECK_STR(trunc_state, "on");
+    // Without an attributes request the same truncated body also keeps the state.
+    char bare_state[48] = "";
+    CHECK(cyd_ha_parse_state(TRUNCATED, strlen(TRUNCATED), bare_state, sizeof(bare_state), NULL));
+    CHECK_STR(bare_state, "on");
+    // A body with no state at all is still a parse failure.
+    static const char *NO_STATE = "{\"entity_id\":\"light.wled\",\"attributes\":{";
+    CHECK(!cyd_ha_parse_state(NO_STATE, strlen(NO_STATE), trunc_state, sizeof(trunc_state), NULL));
 
     // A climate entity: the numeric attributes parse too, including its range.
     static const char *CLIMATE =
@@ -419,6 +439,145 @@ static void check_scenes(void) {
 }
 
 // A multi_status item may bind a named attribute; that value is read out of the same state body.
+// ha_entities: one fixed template per whitelisted domain, a bounded parser, and the same
+// structured-error contract as ha_scenes.
+static void check_entities(void) {
+    char json[4096];
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
+
+    stub_http_reset();
+    stub_http_set_response("light.desk|on|Desk lamp\nlight.floor|off|Floor\n", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_entities_json("light", 0, json, sizeof(json)), 2);
+    CHECK_STR(stub_http_url(), "http://192.168.1.10:8123/api/template");
+    CHECK_STR(stub_http_auth(), "Bearer tok");
+    // The template embeds the whitelisted domain and never caller text.
+    CHECK_CONTAINS(stub_http_post(), "{% for s in states.light %}");
+    CHECK_CONTAINS(stub_http_post(), "{{ s.entity_id }}|{{ s.state }}|{{ s.name }}");
+    CHECK_CONTAINS(json, "\"entity\":\"light.desk\"");
+    CHECK_CONTAINS(json, "\"name\":\"Desk lamp\"");
+    CHECK_CONTAINS(json, "\"state\":\"on\"");
+
+    // A domain outside the whitelist is refused before any request, not by the template.
+    stub_http_reset();
+    CHECK_EQ_INT(cyd_ha_entities_json("climate", 0, json, sizeof(json)), -1);
+    CHECK_EQ_INT(cyd_ha_entities_json("sensor", 0, json, sizeof(json)), -1);
+    CHECK_EQ_INT(cyd_ha_entities_json(NULL, 0, json, sizeof(json)), -1);
+    CHECK_EQ_INT(stub_http_call_count(), 0);
+
+    // Every whitelisted domain has its own fixed template.
+    static const char *const DOMAINS[] = {"light",   "switch",       "fan",    "cover",
+                                          "lock",    "media_player", "vacuum", "scene",
+                                          "select",  "input_select", "number", "input_number"};
+    for (size_t i = 0; i < sizeof(DOMAINS) / sizeof(DOMAINS[0]); i++) {
+        stub_http_reset();
+        stub_http_set_response("", 200, ESP_OK);
+        CHECK_EQ_INT(cyd_ha_entities_json(DOMAINS[i], 0, json, sizeof(json)), 0);
+        char needle[64];
+        snprintf(needle, sizeof(needle), "states.%s", DOMAINS[i]);
+        CHECK_CONTAINS(stub_http_post(), needle);
+    }
+
+    // The pure parser: pipes survive in the name, invalid/truncated lines are skipped, limit caps.
+    static const char *MIXED =
+        "light.a|on|A\n"
+        "light.b|off|B|C\n"
+        "Scene.Bad|on|X\n"
+        "light.c|on|trunc";
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines(MIXED, strlen(MIXED), 0, json, sizeof(json)), 2);
+    CHECK_CONTAINS(json, "\"name\":\"B|C\"");
+    CHECK_NOT_CONTAINS(json, "light.c");
+    CHECK_NOT_CONTAINS(json, "Scene.Bad");
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines(MIXED, strlen(MIXED), 1, json, sizeof(json)), 1);
+
+    // A two-field line (the original scene template shape) still parses, with an empty state.
+    static const char *TWO = "light.old|Old lamp\n";
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines(TWO, strlen(TWO), 0, json, sizeof(json)), 1);
+    CHECK_CONTAINS(json, "\"name\":\"Old lamp\"");
+    CHECK_CONTAINS(json, "\"state\":\"\"");
+
+    // Quotes in a friendly name stay valid JSON.
+    static const char *QUOTED = "light.q|on|Say \"hi\"\n";
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines(QUOTED, strlen(QUOTED), 0, json, sizeof(json)), 1);
+    CHECK_CONTAINS(json, "\\\"hi\\\"");
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines("", 0, 0, json, sizeof(json)), 0);
+    CHECK_STR(json, "[]");
+
+    // The list is capped at 48 entries even when HA returns more.
+    char many[2048];
+    size_t used = 0;
+    for (int i = 0; i < 60; i++) {
+        used += (size_t)snprintf(many + used, sizeof(many) - used, "light.n%d|on|N%d\n", i, i);
+    }
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines(many, used, 0, json, sizeof(json)), 48);
+    CHECK_EQ_INT(cyd_ha_parse_entity_lines(many, used, 100, json, sizeof(json)), 48);
+
+    // An empty 200 body is a real empty list; non-2xx and transport failures are -1.
+    stub_http_reset();
+    stub_http_set_response("", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_entities_json("light", 0, json, sizeof(json)), 0);
+    CHECK_STR(json, "[]");
+    stub_http_reset();
+    stub_http_set_response("light.x|on|X\n", 500, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_entities_json("light", 0, json, sizeof(json)), -1);
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_ERR_TIMEOUT);
+    CHECK_EQ_INT(cyd_ha_entities_json("light", 0, json, sizeof(json)), -1);
+}
+
+// The poller keeps an entity row's live state, tone and numeric value current, and stays quiet when
+// nothing changed.
+static void check_entity_poll(void) {
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
+    static const char *ENTITY_SCREEN =
+        "{\"rows\":["
+        "{\"id\":\"lamp\",\"type\":\"entity\",\"label\":\"Lamp\",\"entity\":\"light.desk\"},"
+        "{\"id\":\"vol\",\"type\":\"entity\",\"label\":\"Vol\",\"entity\":\"number.volume\","
+        "\"min\":0,\"max\":100,\"step\":5}]}";
+    cyd_model_init();
+    set_screen(ENTITY_SCREEN);
+
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"on\"}", 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    cyd_row_t row;
+    CHECK(cyd_model_find_row("lamp", &row));
+    CHECK_STR(row.value, "on");
+    CHECK_EQ_INT(row.tone, CYD_TONE_OK);
+    // A number row whose state is not numeric keeps its last value.
+    CHECK(cyd_model_find_row("vol", &row));
+    CHECK_EQ_INT(row.value_m, 0);
+    CHECK_EQ_INT(row.tone, CYD_TONE_OK);
+
+    uint32_t rev = cyd_model_rev();
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"on\"}", 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK_EQ_INT(cyd_model_rev(), rev);
+
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"42\"}", 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK(cyd_model_find_row("vol", &row));
+    CHECK_STR(row.value, "42");
+    CHECK_EQ_INT(row.value_m, 42000);
+
+    stub_http_reset();
+    stub_http_set_response("{\"state\":\"unavailable\"}", 200, ESP_OK);
+    cyd_ha_test_poll_once();
+    CHECK(cyd_model_find_row("lamp", &row));
+    CHECK_STR(row.value, "unavailable");
+    CHECK_EQ_INT(row.tone, CYD_TONE_ERR);
+
+    // A failed read keeps the last good value (device_status.ha reports the outage).
+    rev = cyd_model_rev();
+    stub_http_reset();
+    stub_http_set_response("", 0, ESP_FAIL);
+    cyd_ha_test_poll_once();
+    CHECK_EQ_INT(cyd_model_rev(), rev);
+    CHECK(cyd_model_find_row("lamp", &row));
+    CHECK_STR(row.value, "unavailable");
+}
+
 static void check_attribute(void) {
     static const char *BODY =
         "{\"state\":\"on\",\"attributes\":{\"brightness\":128,"
@@ -647,6 +806,8 @@ int main(void) {
     check_http();
     check_async();
     check_scenes();
+    check_entities();
+    check_entity_poll();
     check_attribute();
     check_connected();
     check_poll();

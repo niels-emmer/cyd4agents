@@ -1,0 +1,11 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 75, "ssid": "home" },
+  "entityModal": "volume",
+  "screen": {
+    "title": "Office",
+    "theme": "slate",
+    "rows": [
+      { "id": "volume", "type": "entity", "label": "Volume", "entity": "number.office_volume", "min": 0, "max": 100, "step": 5, "value": "40" }
+    ]
+  }
+}

@@ -14,7 +14,7 @@ WebSocket protocol frees about 27 KB of DRAM for the server.
 
 **Status: v3 integration — implemented and hardware-accepted.** The v2 integration merged five worker
 branches (two-slot store, HA validation/attrs/config, hidden title bar, HTTP fixes, simulator) and
-added the HA-config surface, self-describing `tools/list` (19 tools today), `help`, public discovery
+added the HA-config surface, self-describing `tools/list` (20 tools today), `help`, public discovery
 and async `/api/events/wait`. The v3 integration merged three more: `ha_scenes` now lists every HA
 scene through one fixed `/api/template` (D15), the LED is state-driven with WiFi recovery and a heap
 guard that refuses heavy work with a structured `503`, and M10 adds the slate/paper/contrast theme
@@ -53,7 +53,7 @@ An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, statel
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
 one bearer gate, except three designed public routes (`/health`, `/`, `/.well-known/mcp.json`).
 Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
-rows), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
+rows, including the generic HA `entity` row), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
 validated service calls and write-only runtime config against HA's REST API) and `store/` (a
 two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits
@@ -182,7 +182,7 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
   `GET /health` is liveness only (`{ok,uptime}`); use the gated `device_status` for detail.
 - **Tool names, row types, limits and partition sizes are one contract.** Change
   [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
-  count (19) is one macro shared by `tools/list` and discovery.
+  count (20) is one macro shared by `tools/list` and discovery.
 - **Request bodies carry `Content-Length`; chunked is refused by the stack.** esp_http_server answers
   any `Transfer-Encoding: chunked` request with `501` (`httpd_parse.c` has no chunk decoder), so a
   client that chunks above ~975 bytes cannot post a whole screen. That is why `screen_edit` exists:

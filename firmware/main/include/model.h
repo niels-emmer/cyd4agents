@@ -23,6 +23,8 @@
 // New dashboard row types. The item counts are the contract limits (MCP-API.md).
 #define CYD_SCENE_ITEMS_MAX 4
 #define CYD_MULTI_ITEMS_MAX 3
+#define CYD_ENTITY_OPTIONS_MAX 4   // select/input_select option buttons on the entity sheet
+#define CYD_OPTION_LEN 25          // option text: <= 24 chars, JSON-safe
 #define CYD_SCENE_LABEL_LEN 11   // scene_bar label: <= 10 chars
 #define CYD_ITEM_LABEL_LEN 17    // multi_status item label: <= 16 chars
 #define CYD_SENDER_LEN 17        // message sender: <= 16 chars
@@ -39,6 +41,8 @@ typedef enum {
     CYD_ROW_MULTI_STATUS,
     CYD_ROW_SCENE_BAR,
     CYD_ROW_MESSAGE,
+    // Generic HA entity row: label + live state + a domain-appropriate action sheet.
+    CYD_ROW_ENTITY,
 } cyd_row_type_t;
 
 typedef enum {
@@ -94,6 +98,12 @@ typedef struct {
     char text[CYD_TEXT_LEN];
 } cyd_message_t;
 
+// One choice on an entity row's select/input_select sheet. A select carries its own option list
+// (there is no reliable way to read it from the polled state alone), capped at four.
+typedef struct {
+    char label[CYD_OPTION_LEN];
+} cyd_entity_option_t;
+
 // Climate runtime values are thousandths (no float printf, no drift on 0.5 steps), like the
 // stepper. The parser seeds the fallback range 5..30 / 0.5; the poller overwrites it from HA.
 typedef struct {
@@ -127,6 +137,7 @@ typedef struct {
         cyd_multi_item_t multi_items[CYD_MULTI_ITEMS_MAX];
         cyd_message_t message;
         cyd_climate_t climate;
+        cyd_entity_option_t entity_options[CYD_ENTITY_OPTIONS_MAX];
     };
     uint8_t item_count;
 } cyd_row_t;
@@ -198,6 +209,11 @@ bool cyd_model_set_row_climate(const char *id, int32_t current_m, const char *cu
                                int32_t target_m, const char *unit, int32_t min_m, int32_t max_m,
                                int32_t step_m);
 bool cyd_model_set_row_item_value(const char *id, int item_index, const char *value);
+
+// Poller update for an entity row: live state text, numeric value (for number/input_number), tone
+// and the on flag in one pass, bumping rev only when something differs. Returns true on a change.
+bool cyd_model_set_row_entity(const char *id, const char *value, int32_t value_m, cyd_tone_t tone,
+                              bool on);
 
 // Pure semantic equality of two screens, ignoring `rev` (screen_set no-op detection).
 bool cyd_model_screen_equal(const cyd_screen_t *a, const cyd_screen_t *b);

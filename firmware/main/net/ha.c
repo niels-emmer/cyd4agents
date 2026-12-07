@@ -12,6 +12,7 @@
 #endif
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "entity.h"
 #include "json.h"
 #include "model.h"
 #include "nvs.h"
@@ -47,6 +48,9 @@ static SemaphoreHandle_t s_config_lock;
 // Shared /api/states response buffer: every HA request is serialised by the single ha_http worker,
 // so one buffer is safe and keeps 2 KB off both the HTTP worker and the poller's stack.
 static char s_state_body[HA_BODY_MAX];
+// Shared POST /api/template capture for scenes and entities. Requests are serialised by s_lock and
+// the caller blocks until the worker filled it, so one 4 KB buffer covers both, not two.
+static char s_template_body[HA_SCENE_BODY_MAX];
 
 static void config_lock_init(void) {
     if (s_config_lock == NULL) {
@@ -267,7 +271,9 @@ static void build_service_body(char *body, size_t cap, const char *entity_id,
         const size_t head = (size_t)snprintf(body, cap, "{\"entity_id\":\"%s\",",
                                              entity_id != NULL ? entity_id : "");
         const size_t data_len = strlen(data_json);
-        if (data_len >= 2 && head + data_len + 1 < cap) {
+        // A bare "{}" carries no data; merging it would leave a trailing comma, so fall through to
+        // the entity-only body instead.
+        if (data_len > 2 && head + data_len + 1 < cap) {
             // Skip the data object's leading '{' and close ours with its trailing '}'.
             memcpy(body + head, data_json + 1, data_len - 2);
             body[head + data_len - 2] = '}';
@@ -623,18 +629,21 @@ bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_
     bool have_state = false;
     do {
         char name[32];
-        if (!cyd_json_member(&cursor, name, sizeof(name))) return false;
+        if (!cyd_json_member(&cursor, name, sizeof(name))) break;
         if (strcmp(name, "state") == 0) {
             if (!cyd_json_string(&cursor, state, state_cap)) return false;
             have_state = true;
         } else if (strcmp(name, "attributes") == 0) {
+            // A large attributes object (a WLED light's effect list, for example) can exceed the
+            // 2 KB capture. `state` is what an entity/status row needs and it precedes attributes,
+            // so a truncated or malformed tail keeps the state instead of failing the whole read.
             if (attributes != NULL) {
-                if (!parse_attributes(&cursor, attributes)) return false;
+                if (!parse_attributes(&cursor, attributes)) break;
             } else if (!cyd_json_skip(&cursor)) {
-                return false;
+                break;
             }
         } else if (!cyd_json_skip(&cursor)) {
-            return false;
+            break;
         }
     } while (cyd_json_eat(&cursor, ','));
     return have_state;
@@ -975,17 +984,148 @@ int cyd_ha_scenes_json(char *out, size_t cap) {
     if (!s_configured) return -1;
     // Static (not stack): every HA request is serialised by s_lock and the caller blocks until the
     // worker has filled it, so one shared buffer is safe and keeps 4 KB off the HTTP worker stack.
-    static char body[HA_SCENE_BODY_MAX];
     int status = 0;
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
-    const esp_err_t result = request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, body,
-                                     sizeof(body), &status);
+    const esp_err_t result = request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, s_template_body,
+                                     sizeof(s_template_body), &status);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
     // A timeout, refused connection, allocation failure or non-2xx is a clean structured error so
     // the caller can answer 503. Only a 2xx body may be interpreted, and an empty one means "HA has
     // no scenes"; a malformed body yields the valid scenes it could parse (possibly none).
     if (result != ESP_OK || status < 200 || status >= 300) return -1;
-    return cyd_ha_parse_scene_lines(body, strlen(body), out, cap);
+    return cyd_ha_parse_scene_lines(s_template_body, strlen(s_template_body), out, cap);
+}
+
+// --- entity discovery ---------------------------------------------------------------------------
+//
+// One fixed template per whitelisted domain, each a compile-time constant. The caller supplies only
+// a domain that is looked up in this table, so no request or screen value ever reaches the template
+// (same injection-free shape as D15). `{{ s.state }}` rides along on the same request: one capture
+// answers id, name and live state, and the sheet's poller then keeps it fresh.
+typedef struct {
+    const char *domain;
+    const char *body;
+} ha_entity_template_t;
+
+#define HA_ENTITY_TEMPLATE(d)                                                                    \
+    "{\"template\":\"{% for s in states." d " %}{{ s.entity_id }}|{{ s.state }}|{{ s.name }}\\" \
+    "n{% endfor %}\"}"
+
+static const ha_entity_template_t HA_ENTITY_TEMPLATES[] = {
+    {"light", HA_ENTITY_TEMPLATE("light")},
+    {"switch", HA_ENTITY_TEMPLATE("switch")},
+    {"fan", HA_ENTITY_TEMPLATE("fan")},
+    {"cover", HA_ENTITY_TEMPLATE("cover")},
+    {"lock", HA_ENTITY_TEMPLATE("lock")},
+    {"media_player", HA_ENTITY_TEMPLATE("media_player")},
+    {"vacuum", HA_ENTITY_TEMPLATE("vacuum")},
+    {"scene", HA_ENTITY_TEMPLATE("scene")},
+    {"select", HA_ENTITY_TEMPLATE("select")},
+    {"input_select", HA_ENTITY_TEMPLATE("input_select")},
+    {"number", HA_ENTITY_TEMPLATE("number")},
+    {"input_number", HA_ENTITY_TEMPLATE("input_number")},
+};
+
+static const char *entity_template_body(const char *domain) {
+    for (size_t i = 0; i < sizeof(HA_ENTITY_TEMPLATES) / sizeof(HA_ENTITY_TEMPLATES[0]); i++) {
+        if (strcmp(HA_ENTITY_TEMPLATES[i].domain, domain) == 0) {
+            return HA_ENTITY_TEMPLATES[i].body;
+        }
+    }
+    return NULL;
+}
+
+int cyd_ha_parse_entity_lines(const char *text, size_t len, int limit, char *out, size_t cap) {
+    if (out == NULL || cap < 3) return -1;
+    if (limit <= 0 || limit > HA_SCENE_MAX) limit = HA_SCENE_MAX;
+    if (text == NULL) len = 0;
+    int written = 0;
+    size_t used = (size_t)snprintf(out, cap, "[");
+    size_t pos = 0;
+    while (pos < len && written < limit) {
+        const char *line = text + pos;
+        size_t line_len = 0;
+        while (pos < len && text[pos] != '\n') {
+            pos++;
+            line_len++;
+        }
+        // A final line without a newline is a capped capture, not a complete entry.
+        if (pos >= len || text[pos] != '\n') break;
+        pos++;
+        size_t n = line_len;
+        if (n > 0 && line[n - 1] == '\r') n--;
+        if (n == 0) continue;
+
+        size_t sep = 0;
+        while (sep < n && line[sep] != '|') sep++;
+        if (sep == n) continue;
+        char entity[64];
+        if (sep == 0 || sep >= sizeof(entity)) continue;
+        memcpy(entity, line, sep);
+        entity[sep] = '\0';
+        if (!cyd_ha_valid_entity(entity)) continue;
+
+        // <entity>|<state>|<name>. A name may itself contain '|', so it is everything after the
+        // second separator. A two-field line (the original scene template shape) still parses.
+        size_t state_start = sep + 1;
+        size_t sep2 = state_start;
+        while (sep2 < n && line[sep2] != '|') sep2++;
+        char state[48] = "";
+        size_t name_start = state_start;
+        if (sep2 < n) {
+            size_t state_len = sep2 - state_start;
+            if (state_len >= sizeof(state)) state_len = sizeof(state) - 1;
+            memcpy(state, line + state_start, state_len);
+            state[state_len] = '\0';
+            name_start = sep2 + 1;
+        }
+        // Trim a trailing state newline already handled; state text is HA-controlled but JSON-escaped.
+        char name[96];
+        size_t name_len = n - name_start;
+        if (name_len >= sizeof(name)) name_len = sizeof(name) - 1;
+        memcpy(name, line + name_start, name_len);
+        name[name_len] = '\0';
+        char escaped_name[192];
+        char escaped_state[96];
+        json_escape(escaped_name, sizeof(escaped_name), name);
+        json_escape(escaped_state, sizeof(escaped_state), state);
+
+        char entry[384];
+        const int entry_len =
+            snprintf(entry, sizeof(entry),
+                     "%s{\"entity\":\"%s\",\"name\":\"%s\",\"state\":\"%s\"}",
+                     written > 0 ? "," : "", entity, escaped_name, escaped_state);
+        if (entry_len < 0 || (size_t)entry_len >= sizeof(entry)) continue;
+        if (used + (size_t)entry_len + 2 > cap) break;
+        memcpy(out + used, entry, (size_t)entry_len);
+        used += (size_t)entry_len;
+        written++;
+    }
+    out[used++] = ']';
+    out[used] = '\0';
+    return written;
+}
+
+int cyd_ha_entities_json(const char *domain, int limit, char *out, size_t cap) {
+    if (out == NULL || cap < 3) return -1;
+    out[0] = '\0';
+    if (!s_configured) return -1;
+    if (domain == NULL || !cyd_entity_domain_allowed(domain)) return -1;
+    const char *template_body = entity_template_body(domain);
+    if (template_body == NULL) return -1;
+    int status = 0;
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    const esp_err_t result = request("POST", "/api/template", template_body, s_template_body,
+                                     sizeof(s_template_body), &status);
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    if (result != ESP_OK || status < 200 || status >= 300) return -1;
+    return cyd_ha_parse_entity_lines(s_template_body, strlen(s_template_body), limit, out, cap);
+}
+
+// True when `domain` is one the entities tool and the entity row accept. Re-exported so api.c has a
+// single whitelist owner (entity.h), not a second copy that could drift.
+bool cyd_ha_entity_domain_allowed(const char *domain) {
+    return cyd_entity_domain_allowed(domain);
 }
 
 static bool is_bad_state(const char *state) {
@@ -1054,6 +1194,26 @@ static void poll_once(void) {
             const char *unit = attrs.has_unit ? attrs.unit : row->unit;
             if (cyd_model_set_row_climate(row->id, current_m, current_unit, target_m, unit, min_m,
                                           max_m, step_m)) {
+                changed = true;
+            }
+            continue;
+        }
+        if (row->type == CYD_ROW_ENTITY) {
+            if (row->entity[0] == '\0') continue;
+            polled++;
+            char state[48];
+            if (cyd_ha_get_state(row->entity, state, sizeof(state)) != ESP_OK) {
+                // Keep the last good value; device_status.ha and the strip report the outage.
+                continue;
+            }
+            int32_t value_m = row->value_m;
+            if (cyd_entity_is_number(row)) {
+                if (!cyd_entity_parse_number(state, &value_m)) value_m = row->value_m;
+            } else {
+                value_m = 0;
+            }
+            if (cyd_model_set_row_entity(row->id, state, value_m, cyd_entity_state_tone(state),
+                                         strcmp(state, "on") == 0)) {
                 changed = true;
             }
             continue;

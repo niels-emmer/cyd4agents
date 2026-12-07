@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "entity.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "events.h"
@@ -76,6 +77,23 @@ static lv_obj_t *s_thermo_plus;
 
 static cyd_ui_climate_cb_t s_climate_cb;
 static cyd_ui_scene_cb_t s_scene_cb;
+
+// Entity sheet. One card holds the domain-appropriate controls; for number/input_number that is a
+// -/+ stepper over the row's range, otherwise one button per cyd_entity_actions() entry.
+struct entity_state {
+    bool active;
+    char row_id[CYD_ID_LEN];
+    cyd_row_t row;
+    int32_t value_m;
+    cyd_entity_action_t actions[CYD_ENTITY_OPTIONS_MAX];
+    int action_count;
+};
+static struct entity_state s_entity;
+static lv_obj_t *s_entity_modal;
+static lv_obj_t *s_entity_value_label;
+static lv_obj_t *s_entity_minus;
+static lv_obj_t *s_entity_plus;
+static cyd_ui_entity_cb_t s_entity_cb;
 
 // Change gate for the 2 s heartbeat. Computed from the model revision, the status strip and the
 // interaction state; equal to the last built signature means "nothing to redraw".
@@ -457,6 +475,59 @@ static void thermo_step_cb(lv_event_t *event) {
     thermo_refresh_target();
 }
 
+// Entity sheet callbacks. Dispatch stays local: the action layer owns the optimistic model write and
+// the queued HA call, so the LVGL task never waits on the network (I16).
+static void entity_dispatch(int index) {
+    if (!s_entity.active || index < 0 || index >= s_entity.action_count) {
+        return;
+    }
+    s_entity.active = false;
+    if (s_entity_cb != NULL) {
+        s_entity_cb(&s_entity.row, index, true);
+    } else {
+        cyd_ui_sync(true);
+    }
+}
+
+static void entity_action_cb(lv_event_t *event) {
+    const intptr_t index = (intptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+    entity_dispatch((int)index);
+}
+
+static void entity_close_cb(lv_event_t *event) {
+    (void)event;
+    s_entity.active = false;
+    cyd_ui_sync(true);
+}
+
+static void entity_refresh_value(void);
+
+static void entity_step(int direction) {
+    if (!s_entity.active) {
+        return;
+    }
+    const int index = direction > 0 ? 1 : 0;  // cyd_entity_actions: STEP_DOWN then STEP_UP
+    if (index >= s_entity.action_count) {
+        return;
+    }
+    const int32_t next = cyd_entity_step_milli(&s_entity.row, direction, s_entity.value_m);
+    if (next == s_entity.value_m) {
+        return;
+    }
+    s_entity.value_m = next;
+    s_entity.row.value_m = next;  // the action layer reads the target from the row it is handed
+    if (s_entity_cb != NULL) {
+        s_entity_cb(&s_entity.row, index, true);
+    }
+    entity_refresh_value();
+    cyd_ui_sync(true);
+}
+
+static void entity_step_cb(lv_event_t *event) {
+    const intptr_t dir = (intptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+    entity_step((int)dir);
+}
+
 // --- rows ---------------------------------------------------------------------------------------
 static void set_row_text(lv_obj_t *label, const char *text, bool animate) {
     if (label == NULL) {
@@ -706,6 +777,27 @@ static void build_message_row(lv_obj_t *panel, int index, const cyd_row_t *row) 
     s_msg_text[index] = text;
 }
 
+// Generic HA entity row: label, the live state (poller-fed) and an arrow that opens the sheet.
+static void build_entity_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    lv_obj_t *label = make_label(panel, row->label, &s_st_label);
+    lv_obj_set_flex_grow(label, 1);
+    lv_obj_set_height(label, 18);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    s_row_label[index] = label;
+
+    lv_obj_t *value = make_label(panel, "", &s_st_value);
+    lv_obj_set_width(value, 120);
+    lv_obj_set_height(value, t->value_font_px >= 28 ? 34 : 26);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+    s_row_value[index] = value;
+
+    lv_obj_t *arrow = make_label(panel, LV_SYMBOL_RIGHT, &s_st_accent);
+    lv_obj_set_style_text_font(arrow, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_margin_left(arrow, 6, 0);
+}
+
 static void build_row(lv_obj_t *parent, int index) {
     const cyd_row_t *row = &s_view.rows[index];
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
@@ -740,7 +832,8 @@ static void build_row(lv_obj_t *parent, int index) {
     make_row_flex(panel);
 
     const bool row_clickable = row->type == CYD_ROW_STATUS || row->type == CYD_ROW_ACTION ||
-                               row->type == CYD_ROW_TOGGLE || row->type == CYD_ROW_CLIMATE;
+                               row->type == CYD_ROW_TOGGLE || row->type == CYD_ROW_CLIMATE ||
+                               row->type == CYD_ROW_ENTITY;
     if (row_clickable) {
         lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(panel, (void *)(intptr_t)(index << 2));
@@ -771,6 +864,9 @@ static void build_row(lv_obj_t *parent, int index) {
             break;
         case CYD_ROW_MESSAGE:
             build_message_row(panel, index, row);
+            break;
+        case CYD_ROW_ENTITY:
+            build_entity_row(panel, index, row);
             break;
         case CYD_ROW_DIVIDER:
         default:
@@ -891,6 +987,19 @@ static void update_row_values(bool animate) {
                 const char *text =
                     row->value[0] != '\0' ? row->value : row->message.text;
                 set_row_text(s_msg_text[i], text, false);
+                break;
+            }
+            case CYD_ROW_ENTITY: {
+                const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+                char text[48];
+                cyd_entity_state_text(row->entity, row->value, text, sizeof(text));
+                set_row_text(s_row_value[i], text, animate);
+                if (s_row_value[i] != NULL) {
+                    lv_obj_set_style_text_color(
+                        s_row_value[i],
+                        lv_color_hex(row->tone == CYD_TONE_DEFAULT ? t->text : tone_color(row->tone)),
+                        0);
+                }
                 break;
             }
             case CYD_ROW_SCENE_BAR:
@@ -1036,6 +1145,11 @@ static void build_screen(void) {
     s_status_modal_sig[0] = '\0';
     s_thermo_modal = NULL;
     s_thermo.active = false;
+    s_entity_modal = NULL;
+    s_entity.active = false;
+    s_entity_value_label = NULL;
+    s_entity_minus = NULL;
+    s_entity_plus = NULL;
     s_toast = NULL;
     s_toast_text[0] = '\0';
 
@@ -1463,6 +1577,184 @@ static void build_thermo_modal(void) {
     animate_y(card, 60, rect.y, MOTION(MS_MODAL));
 }
 
+// --- entity sheet -------------------------------------------------------------------------------
+static void entity_refresh_value(void) {
+    if (s_entity_value_label == NULL) {
+        return;
+    }
+    char text[32];
+    format_milli(s_entity.value_m, text, sizeof(text));
+    lv_label_set_text(s_entity_value_label, text);
+    if (s_entity_minus != NULL) {
+        if (s_entity.value_m <= s_entity.row.min_m) {
+            lv_obj_add_state(s_entity_minus, LV_STATE_DISABLED);
+        } else {
+            lv_obj_clear_state(s_entity_minus, LV_STATE_DISABLED);
+        }
+    }
+    if (s_entity_plus != NULL) {
+        if (s_entity.value_m >= s_entity.row.max_m) {
+            lv_obj_add_state(s_entity_plus, LV_STATE_DISABLED);
+        } else {
+            lv_obj_clear_state(s_entity_plus, LV_STATE_DISABLED);
+        }
+    }
+}
+
+static void build_entity_modal(void) {
+    if (!s_entity.active) {
+        if (s_entity_modal != NULL) {
+            lv_obj_delete_async(s_entity_modal);
+            s_entity_modal = NULL;
+            s_entity_value_label = NULL;
+            s_entity_minus = NULL;
+            s_entity_plus = NULL;
+        }
+        return;
+    }
+    if (s_entity_modal != NULL) {
+        return;  // an open sheet is updated in place by entity_refresh_value()
+    }
+
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    s_entity_modal = make_obj(s_screen);
+    lv_obj_set_pos(s_entity_modal, 0, 0);
+    lv_obj_set_size(s_entity_modal, BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_entity_modal, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_entity_modal, LV_OPA_40, 0);
+    lv_obj_add_flag(s_entity_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_entity_modal, entity_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_clear_flag(s_entity_modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    const cyd_ui_rect_t rect = cyd_ui_modal_card(BOARD_LCD_H_RES, BOARD_LCD_V_RES, 10, 12);
+    lv_obj_t *card = make_obj(s_entity_modal);
+    lv_obj_set_pos(card, rect.x, rect.y);
+    lv_obj_set_size(card, rect.w, rect.h);
+    lv_obj_add_style(card, &s_st_card, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(t->accent), 0);
+    lv_obj_set_style_shadow_width(card, 16, 0);
+    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // swallow backdrop taps
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_pad_row(card, 4, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = make_label(card, s_entity.row.label, &s_st_value);
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+
+    char state_text[48];
+    cyd_entity_state_text(s_entity.row.entity, s_entity.row.value, state_text, sizeof(state_text));
+    char sub[128];
+    snprintf(sub, sizeof(sub), "%s  %s", s_entity.row.entity, state_text);
+    lv_obj_t *state = make_label(card, sub, &s_st_muted_small);
+    lv_obj_set_width(state, LV_PCT(100));
+    lv_label_set_long_mode(state, LV_LABEL_LONG_DOT);
+
+    if (cyd_entity_is_number(&s_entity.row)) {
+        lv_obj_t *target_row = make_obj(card);
+        lv_obj_set_width(target_row, LV_PCT(100));
+        lv_obj_set_flex_grow(target_row, 1);
+        lv_obj_set_flex_flow(target_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(target_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_all(target_row, 0, 0);
+        lv_obj_set_style_bg_opa(target_row, LV_OPA_TRANSP, 0);
+
+        s_entity_minus = make_obj(target_row);
+        lv_obj_set_size(s_entity_minus, 52, 44);
+        lv_obj_add_style(s_entity_minus, &s_st_button, 0);
+        lv_obj_add_style(s_entity_minus, &s_st_button_pressed, LV_STATE_PRESSED);
+        lv_obj_add_flag(s_entity_minus, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(s_entity_minus, (void *)(intptr_t)-1);
+        lv_obj_add_event_cb(s_entity_minus, entity_step_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *minus_label = make_label(s_entity_minus, LV_SYMBOL_MINUS, &s_st_label);
+        lv_obj_set_style_text_font(minus_label, &lv_font_montserrat_20, 0);
+        lv_obj_center(minus_label);
+
+        s_entity_value_label = make_label(target_row, "", &s_st_value);
+        lv_obj_set_style_text_color(s_entity_value_label, lv_color_hex(t->accent), 0);
+        lv_obj_set_style_text_font(s_entity_value_label, &lv_font_montserrat_28, 0);
+
+        s_entity_plus = make_obj(target_row);
+        lv_obj_set_size(s_entity_plus, 52, 44);
+        lv_obj_add_style(s_entity_plus, &s_st_button, 0);
+        lv_obj_add_style(s_entity_plus, &s_st_button_pressed, LV_STATE_PRESSED);
+        lv_obj_add_flag(s_entity_plus, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(s_entity_plus, (void *)(intptr_t)+1);
+        lv_obj_add_event_cb(s_entity_plus, entity_step_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *plus_label = make_label(s_entity_plus, LV_SYMBOL_PLUS, &s_st_label);
+        lv_obj_set_style_text_font(plus_label, &lv_font_montserrat_20, 0);
+        lv_obj_center(plus_label);
+    } else {
+        // One button per domain action. Three controls read best as a column; a four-option select
+        // becomes a 2x2 grid so no choice hides behind a scroll.
+        const bool two_columns = s_entity.action_count > 3;
+        lv_obj_t *actions = make_obj(card);
+        lv_obj_set_width(actions, LV_PCT(100));
+        lv_obj_set_flex_grow(actions, 1);
+        lv_obj_set_flex_flow(actions, two_columns ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(actions,
+                              two_columns ? LV_FLEX_ALIGN_SPACE_BETWEEN : LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(actions, 0, 0);
+        lv_obj_set_style_pad_row(actions, 6, 0);
+        lv_obj_set_style_pad_column(actions, 6, 0);
+        lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
+        lv_obj_set_scroll_dir(actions, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(actions, LV_SCROLLBAR_MODE_OFF);
+
+        for (int i = 0; i < s_entity.action_count; i++) {
+            lv_obj_t *button = make_obj(actions);
+            lv_obj_set_width(button, two_columns ? LV_PCT(48) : LV_PCT(100));
+            lv_obj_set_height(button, 34);
+            lv_obj_add_style(button, &s_st_button, 0);
+            lv_obj_add_style(button, &s_st_button_pressed, LV_STATE_PRESSED);
+            lv_obj_set_style_min_height(button, t->min_target, 0);
+            if (i == 0) {
+                lv_obj_set_style_bg_color(button, lv_color_hex(t->accent), 0);
+                lv_obj_set_style_border_color(button, lv_color_hex(t->accent), 0);
+            }
+            lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_user_data(button, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(button, entity_action_cb, LV_EVENT_CLICKED, NULL);
+
+            lv_obj_t *label = make_label(button, s_entity.actions[i].label, &s_st_value);
+            lv_obj_set_style_text_font(
+                label, two_columns ? &lv_font_montserrat_14 : &lv_font_montserrat_20, 0);
+            lv_obj_set_width(label, LV_PCT(90));
+            lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+            lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+            if (i == 0) {
+                lv_obj_set_style_text_color(label, lv_color_hex(t->on_accent), 0);
+            }
+            lv_obj_center(label);
+        }
+    }
+
+    lv_obj_t *buttons = make_obj(card);
+    lv_obj_set_width(buttons, LV_PCT(100));
+    lv_obj_set_height(buttons, 32);
+    lv_obj_set_flex_flow(buttons, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(buttons, 0, 0);
+    lv_obj_set_style_bg_opa(buttons, LV_OPA_TRANSP, 0);
+    lv_obj_t *close = make_obj(buttons);
+    lv_obj_set_size(close, 84, 30);
+    lv_obj_add_style(close, &s_st_button, 0);
+    lv_obj_add_style(close, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(close, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(close, entity_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *close_label = make_label(close, "Close", &s_st_muted);
+    lv_obj_center(close_label);
+
+    entity_refresh_value();
+    animate_y(card, 60, rect.y, MOTION(MS_MODAL));
+}
+
 // --- status sheet -------------------------------------------------------------------------------
 static void add_info_row(lv_obj_t *parent, const char *label, const char *value,
                          uint32_t value_color) {
@@ -1691,6 +1983,12 @@ static uint32_t compute_sig(void) {
         hash = sig_str(hash, s_thermo.row_id);
         hash = sig_mix(hash, (uint32_t)s_thermo.target_m);
     }
+    hash = sig_mix(hash, s_entity.active ? 1u : 0u);
+    if (s_entity.active) {
+        hash = sig_str(hash, s_entity.row_id);
+        hash = sig_str(hash, s_entity.row.value);
+        hash = sig_mix(hash, (uint32_t)s_entity.value_m);
+    }
     hash = sig_mix(hash, toast_active() ? 1u : 0u);
     if (toast_active()) {
         hash = sig_str(hash, s_toast_text);
@@ -1718,10 +2016,31 @@ void cyd_ui_open_climate_modal(const cyd_row_t *row) {
     cyd_ui_sync(true);
 }
 
+void cyd_ui_open_entity_modal(const cyd_row_t *row) {
+    if (row == NULL || row->type != CYD_ROW_ENTITY) {
+        return;
+    }
+    if (s_entity_modal != NULL) {
+        lv_obj_delete_async(s_entity_modal);
+        s_entity_modal = NULL;
+        s_entity_value_label = NULL;
+        s_entity_minus = NULL;
+        s_entity_plus = NULL;
+    }
+    s_entity.active = true;
+    s_entity.row = *row;
+    snprintf(s_entity.row_id, sizeof(s_entity.row_id), "%s", row->id);
+    s_entity.value_m = row->value_m;
+    // Resolve against the snapshot: a select action's label must point into s_entity.row, not at
+    // the caller's copy, because the sheet outlives this call.
+    s_entity.action_count =
+        cyd_entity_actions(&s_entity.row, s_entity.actions, CYD_ENTITY_OPTIONS_MAX);
+    cyd_ui_sync(true);
+}
+
 void cyd_ui_open_status_modal(void) {
     s_status_modal_open = true;
 }
-
 void cyd_ui_close_status_modal(void) {
     s_status_modal_open = false;
 }
@@ -1793,6 +2112,27 @@ bool cyd_ui_debug_control(const char *action) {
         }
         return true;
     }
+    // Entity sheet pseudo ids: entity-a<0-3> presses one action button, entity-minus/plus steps the
+    // numeric sheet, entity-close closes it. /debug/click drives these on a development build.
+    if (strcmp(action, "entity-close") == 0) {
+        if (s_entity.active) {
+            entity_close_cb(NULL);
+        }
+        return true;
+    }
+    if (strcmp(action, "entity-minus") == 0 || strcmp(action, "entity-plus") == 0) {
+        if (s_entity.active) {
+            entity_step(action[7] == 'p' ? +1 : -1);
+        }
+        return true;
+    }
+    if (strncmp(action, "entity-a", 8) == 0) {
+        const int index = action[8] - '0';
+        if (s_entity.active && action[8] >= '0' && action[8] <= '9' && action[9] == '\0') {
+            entity_dispatch(index);
+        }
+        return true;
+    }
     return false;
 }
 
@@ -1826,6 +2166,7 @@ static void do_sync(void) {
     build_banner();
     build_modal();
     build_thermo_modal();
+    build_entity_modal();
     build_status_modal();
     build_toast();
     s_last_sig = sig;
@@ -1855,6 +2196,10 @@ void cyd_ui_set_climate_cb(cyd_ui_climate_cb_t cb) {
 
 void cyd_ui_set_scene_cb(cyd_ui_scene_cb_t cb) {
     s_scene_cb = cb;
+}
+
+void cyd_ui_set_entity_cb(cyd_ui_entity_cb_t cb) {
+    s_entity_cb = cb;
 }
 
 void cyd_ui_set_status(const cyd_ui_status_t *status) {
@@ -1890,6 +2235,11 @@ void cyd_ui_init(void) {
     s_toast_text[0] = '\0';
     s_thermo_modal = NULL;
     memset(&s_thermo, 0, sizeof(s_thermo));
+    s_entity_modal = NULL;
+    s_entity_value_label = NULL;
+    s_entity_minus = NULL;
+    s_entity_plus = NULL;
+    memset(&s_entity, 0, sizeof(s_entity));
     cyd_ui_sync(false);
     ESP_LOGI(TAG, "renderer ready (%dx%d, theme=%s)", BOARD_LCD_H_RES, BOARD_LCD_V_RES,
              cyd_theme_name(s_theme));

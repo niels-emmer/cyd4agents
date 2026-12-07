@@ -19,23 +19,27 @@ echo "building host tests into $OUT"
 $CC $CFLAGS tests/test_json.c firmware/main/json.c -o "$OUT/test_json"
 $CC $CFLAGS tests/test_args.c firmware/main/json.c firmware/main/args.c -o "$OUT/test_args"
 $CC $CFLAGS tests/test_model.c firmware/main/json.c firmware/main/model/model_json.c \
-  firmware/main/model/model.c tests/stubs/stubs.c -pthread -o "$OUT/test_model"
+  firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
+  -o "$OUT/test_model"
 $CC $CFLAGS tests/test_theme.c firmware/main/json.c firmware/main/model/model_json.c \
-  firmware/main/model/model.c tests/stubs/stubs.c -pthread -o "$OUT/test_theme"
+  firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
+  -o "$OUT/test_theme"
 $CC $CFLAGS tests/test_events.c firmware/main/events/events.c \
-  firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/json.c \
-  tests/stubs/stubs.c -pthread -o "$OUT/test_events"
+  firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/model/entity.c \
+  firmware/main/json.c tests/stubs/stubs.c -pthread -o "$OUT/test_events"
 $CC $CFLAGS tests/test_store.c -o "$OUT/test_store"
 $CC $CFLAGS tests/test_mcp.c firmware/main/net/mcp.c firmware/main/args.c firmware/main/json.c \
   -o "$OUT/test_mcp"
 $CC $CFLAGS -DCYD_HA_HOST_TEST tests/test_ha.c firmware/main/net/ha.c \
-  firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/json.c \
-  tests/stubs/stubs.c -pthread -o "$OUT/test_ha"
-$CC $CFLAGS -DCYD_HA_HOST_TEST -I tests/api_stubs tests/test_api_device.c firmware/main/api.c firmware/main/net/ha.c \
-  firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/json.c \
-  firmware/main/args.c tests/stubs/stubs.c -pthread -o "$OUT/test_api_device"
+  firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/model/entity.c \
+  firmware/main/json.c tests/stubs/stubs.c -pthread -o "$OUT/test_ha"
+$CC $CFLAGS -DCYD_HA_HOST_TEST -I tests/api_stubs tests/test_api_device.c firmware/main/api.c \
+  firmware/main/net/ha.c firmware/main/model/model.c firmware/main/model/model_json.c \
+  firmware/main/model/entity.c firmware/main/json.c firmware/main/args.c tests/stubs/stubs.c \
+  -pthread -o "$OUT/test_api_device"
 $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_json.c \
-  firmware/main/model/model.c tests/stubs/stubs.c -pthread -o "$OUT/test_sim_fixtures"
+  firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
+  -o "$OUT/test_sim_fixtures"
 
 status=0
 for test in test_json test_args test_model test_theme test_events test_store test_mcp test_ha \
@@ -58,6 +62,11 @@ echo "--- test_status_wifi ---"
 $CC $CFLAGS tests/test_ui_logic.c -o "$OUT/test_ui_logic"
 echo "--- test_ui_logic ---"
 "$OUT/test_ui_logic" || status=1
+
+# Generic HA entity rows: domain whitelist, sheet action -> fixed service table, tone and bodies.
+$CC $CFLAGS tests/test_entity.c firmware/main/model/entity.c -o "$OUT/test_entity"
+echo "--- test_entity ---"
+"$OUT/test_entity" || status=1
 
 # The `CYDPROV <json>` browser-setup line: field limits, spaces in SSID/passphrase, oversize refusal.
 $CC $CFLAGS tests/test_provision.c firmware/main/net/provision_json.c firmware/main/json.c \

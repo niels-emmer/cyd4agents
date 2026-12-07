@@ -108,9 +108,9 @@ either surface.
 **I11 — HA polling uses per-entity reads only.** Every poll is `GET /api/states/<entity_id>`, at most
 8 bound entities, staggered every 5 s. The poller never fetches the full `/api/states` dump or a
 template: they do not fit the 2 KB polling buffer and stall the poller. An explicit `ha_states
-{entity}` reads one entity directly; it still never fetches the dump. `ha_scenes` is the one
-deliberate, on-demand exception: it uses a single **fixed** `POST /api/template` (no caller input, a
-4 KB capture, ≤ 48 scenes) to list every scene, and never runs on a timer
+{entity}` reads one entity directly; it still never fetches the dump. `ha_scenes` and `ha_entities` are the
+deliberate, on-demand exceptions: each uses a single **fixed** `POST /api/template` (no caller input,
+a 4 KB capture, ≤ 48 entries) to list scenes or one entity domain, and neither runs on a timer
 ([D15](decisions/D15-ha-scenes-fixed-template.md)).
 *Kept by:* `net/ha.c` builds `/api/states/<entity>` from the requested entity or a bound row (never
 the dump) and caps the response at 2 KB; `ha_scenes` sends one compile-time template body and caps
@@ -124,14 +124,14 @@ update itself.
 *Kept by (M0):* `partitions.csv` (2.0 MB factory + SPIFFS, no `ota_*`); review of any endpoint or
 tool named "update".
 
-**I13 — `tools/list` is a static flash string.** The 19-tool listing is a `const char[]` compiled
+**I13 — `tools/list` is a static flash string.** The 20-tool listing is a `const char[]` compiled
 into the image. It is not generated per request, not stored in RAM, and not assembled from a table at
 runtime. The transport streams it in chunks straight from the constant, so listing the tools allocates
 nothing on the heap and cannot fail for want of a 16 KB block.
-*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (19) is shared with
-`/.well-known/mcp.json`. A device check (`tools/list`) returns 19 tools and the same bytes each call.
+*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (20) is shared with
+`/.well-known/mcp.json`. A device check (`tools/list`) returns 20 tools and the same bytes each call.
 `tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:
-`initialize`, a 19-name `tools/list` under 16 KB, the screen/options schemas, the `tools/call`
+`initialize`, a 20-name `tools/list`, the screen/options schemas, the `tools/call`
 envelope and `-32601`.
 
 **I14 — The device is the authoritative state owner; there is no host daemon.** The screen, prompt,

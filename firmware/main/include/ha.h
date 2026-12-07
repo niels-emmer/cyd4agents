@@ -117,6 +117,22 @@ int cyd_ha_scenes_json(char *out, size_t cap);
 // hold even "[]". Host-tested directly in tests/test_ha.c.
 int cyd_ha_parse_scene_lines(const char *text, size_t len, char *out, size_t cap);
 
+// Lists every entity in one whitelisted domain (light, switch, fan, cover, lock, media_player,
+// vacuum, scene, select, input_select, number, input_number) through one fixed, caller-input-free
+// POST /api/template (4 KB capture, at most 48 entries). Writes
+// [{"entity":..,"name":..,"state":..}] and returns the count. -1 on a transport failure, a non-2xx
+// status or a missing/unsupported domain; an empty 200 body is a valid empty list (0).
+int cyd_ha_entities_json(const char *domain, int limit, char *out, size_t cap);
+
+// Pure: parses the "entity_id|state|friendly_name" lines the entity template emits. A two-field line
+// ("entity|name") is still accepted. Lines that are empty, lack a separator, carry an invalid entity
+// id or were cut off by a capped capture are skipped. Writes the same array as cyd_ha_entities_json;
+// returns the count (<= limit, <= 48) or -1 if `out` cannot hold even "[]". Host-tested.
+int cyd_ha_parse_entity_lines(const char *text, size_t len, int limit, char *out, size_t cap);
+
+// True when `domain` is one the entity tool and the entity row accept (one whitelist, entity.h).
+bool cyd_ha_entity_domain_allowed(const char *domain);
+
 // Writes [{"entity":..,"state":..,"attrs":{..}}] for an arbitrary entity (direct read) or for the
 // bound rows matching `domain`; both NULL means every bound entity. Returns the number of entries,
 // or -1 when a directly requested entity could not be read (so the caller can return 503).

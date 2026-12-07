@@ -94,17 +94,17 @@ int main(void) {
     CHECK(strstr(out, "\"protocolVersion\":\"2025-06-18\"") != NULL);
     CHECK(strstr(out, "\"name\":\"cyd4agents\"") != NULL);
 
-    // The self-describing listing: 19 tools, every name present, and the buffer path can still hold
+    // The self-describing listing: 20 tools, every name present, and the buffer path can still hold
     // it (the firmware streams it instead of allocating 16 KB).
     status = MCP_CALL("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     CHECK_EQ_INT(status, 200);
-    CHECK(strlen(out) < 16384);
-    CHECK_EQ_INT(count_occurrences(out, "\"name\":\""), 19);
+    CHECK(strlen(out) < sizeof(out));
+    CHECK_EQ_INT(count_occurrences(out, "\"name\":\""), 20);
     const char *required[] = {
         "screen_get",     "screen_set",     "screen_edit",    "row_update",     "alert",
         "dismiss",        "ask",            "wait_for_answer", "cancel_prompt", "events_get",
-        "presence",       "ha_states",      "ha_call",        "ha_scenes",      "ha_config_get",
-        "ha_config_set",  "device_status",  "set_brightness", "help"};
+        "presence",       "ha_states",      "ha_call",        "ha_scenes",      "ha_entities",
+        "ha_config_get",  "ha_config_set",  "device_status",  "set_brightness", "help"};
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
         char needle[64];
         snprintf(needle, sizeof(needle), "\"name\":\"%s\"", required[i]);

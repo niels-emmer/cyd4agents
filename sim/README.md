@@ -74,6 +74,15 @@ Fixtures and the reasons they exist:
 | `theme-slate.json` | the default preset on a full status screen |
 | `theme-paper.json` | the light preset: same layout on a light surface with dark type |
 | `theme-contrast.json` | the high-contrast preset: large type, bigger touch targets, WiFi-offline strip |
+| `climate.json` / `climate-modal.json` | a `climate` row and its thermostat sheet |
+| `multi-status.json` / `scene-bar.json` / `message.json` | the other dashboard rows |
+| `dashboard.json` | a mixed dashboard at the 8-row limit |
+| `status-modal.json` | the device-status sheet |
+| `entity.json` | an `entity` row per control shape: light, cover, select and number, each with a live state |
+| `entity-light-modal.json` | the two-button light sheet, stacked from the top |
+| `entity-modal.json` | the entity sheet for a `media_player` (Play-Pause / Next / Previous) |
+| `entity-select-modal.json` | the four-option select sheet as a 2x2 grid (no choice behind a scroll) |
+| `entity-number-modal.json` | the `number` sheet: -/value/+ stepper bound to the row's range |
 
 Adding a fixture: drop a `*.json` in `sim/fixtures/`, then `npm run sim:check -- --update` to write its
 reference. `sim:check` picks up every `*.json` automatically; there is no list to keep in sync.
@@ -81,7 +90,8 @@ reference. `sim:check` picks up every `*.json` automatically; there is no list t
 ## What the gate covers and what it does not
 
 **Covers:** row layout and sizing (1–8 rows, dividers), every row type (`status`, `toggle`, `stepper`,
-`action`, `divider`), tone colours, title and rule, the status strip (`wifi`/`offline`, IP, heap,
+`action`, `divider`, `climate`, `multi_status`, `scene_bar`, `message`, `entity`), the entity action
+sheet in its button, four-option and numeric forms, tone colours, title and rule, the status strip (`wifi`/`offline`, IP, heap,
 alert count), the alert banner, and the ask modal (short and wrapped questions, the two-line clamp with an ellipsis, options, cancel). Geometry, colours
 and text come from `ui.c` itself.
 

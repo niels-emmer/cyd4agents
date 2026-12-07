@@ -10,6 +10,7 @@ idf_component_register(
     "ui/capture.c"
     "model/model.c"
     "model/model_json.c"
+    "model/entity.c"
     "events/events.c"
     "net/wifi.c"
     "net/ha.c"

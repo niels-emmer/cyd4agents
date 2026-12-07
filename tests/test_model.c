@@ -156,6 +156,113 @@ int main(void) {
         CHECK_CONTAINS(err, "invalid range");
     }
 
+    // Generic entity rows: domain inference, select options, number range, round-trip and the
+    // type-specific rejections that keep one row shape from accepting another's fields.
+    {
+        static const char *ENTITY_SCREEN =
+            "{\"title\":\"Office\",\"rows\":["
+            "{\"id\":\"lamp\",\"type\":\"entity\",\"label\":\"Desk lamp\",\"entity\":\"light.desk\","
+            "\"value\":\"on\",\"tone\":\"ok\"},"
+            "{\"id\":\"blind\",\"type\":\"entity\",\"label\":\"Blind\","
+            "\"entity\":\"cover.office_blind\",\"domain\":\"cover\"},"
+            "{\"id\":\"mode\",\"type\":\"entity\",\"label\":\"Mode\","
+            "\"entity\":\"input_select.office_mode\",\"options\":[\"Work\",\"Movie night\"]},"
+            "{\"id\":\"vol\",\"type\":\"entity\",\"label\":\"Volume\","
+            "\"entity\":\"number.office_volume\",\"min\":5,\"max\":60,\"step\":5,\"value\":\"40\"}"
+            "]}";
+        cyd_screen_t screen;
+        CHECK_EQ_INT(parse(ENTITY_SCREEN, &screen, err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(screen.row_count, 4);
+        CHECK_EQ_INT(screen.rows[0].type, CYD_ROW_ENTITY);
+        CHECK_STR(screen.rows[0].value, "on");
+        CHECK_EQ_INT(screen.rows[0].tone, CYD_TONE_OK);
+        CHECK_EQ_INT(screen.rows[2].item_count, 2);
+        CHECK_STR(screen.rows[2].entity_options[1].label, "Movie night");
+        CHECK_EQ_INT(screen.rows[3].min_m, 5000);
+        CHECK_EQ_INT(screen.rows[3].max_m, 60000);
+        CHECK_EQ_INT(screen.rows[3].step_m, 5000);
+        CHECK_EQ_INT(screen.rows[3].value_m, 40000);
+
+        char json[2048];
+        CHECK(cyd_model_write_json(&screen, json, sizeof(json)));
+        CHECK_CONTAINS(json, "\"type\":\"entity\"");
+        CHECK_CONTAINS(json, "\"entity\":\"light.desk\"");
+        CHECK_CONTAINS(json, "\"options\":[\"Work\",\"Movie night\"]");
+        CHECK_CONTAINS(json, "\"min\":5");
+        CHECK_CONTAINS(json, "\"step\":5");
+        cyd_screen_t again;
+        CHECK_EQ_INT(parse(json, &again, err, sizeof(err)), ESP_OK);
+        CHECK(cyd_model_screen_equal(&screen, &again));
+
+        // A number row without a range gets the documented defaults; a select keeps its options.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"n\",\"type\":\"entity\",\"label\":\"N\","
+                           "\"entity\":\"input_number.x\"}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_OK);
+        CHECK_EQ_INT(screen.rows[0].min_m, 0);
+        CHECK_EQ_INT(screen.rows[0].max_m, 100000);
+        CHECK_EQ_INT(screen.rows[0].step_m, 1000);
+    }
+    {
+        // Unsupported domain (climate has its own row; sensor is not controllable).
+        cyd_screen_t screen;
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"c\",\"type\":\"entity\",\"label\":\"C\","
+                           "\"entity\":\"climate.living\"}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "not supported");
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"s\",\"type\":\"entity\",\"label\":\"S\","
+                           "\"entity\":\"sensor.x\"}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        // A stated domain that contradicts the entity prefix is rejected.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"l\",\"type\":\"entity\",\"label\":\"L\","
+                           "\"entity\":\"light.x\",\"domain\":\"switch\"}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "does not match");
+        // A select with no options cannot be driven from the sheet.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"m\",\"type\":\"entity\",\"label\":\"M\","
+                           "\"entity\":\"select.mode\"}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "needs 1-4 options");
+        // options only make sense on a select.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"l\",\"type\":\"entity\",\"label\":\"L\","
+                           "\"entity\":\"light.x\",\"options\":[\"A\"]}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "options are only valid");
+        // min/max/step only on a number row.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"l\",\"type\":\"entity\",\"label\":\"L\","
+                           "\"entity\":\"light.x\",\"min\":1,\"max\":9,\"step\":1}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "only valid on a number row");
+        // A number range that is empty is rejected.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"n\",\"type\":\"entity\",\"label\":\"N\","
+                           "\"entity\":\"number.x\",\"min\":10,\"max\":10,\"step\":1}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        // An option that would break the JSON body is rejected at parse time.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"m\",\"type\":\"entity\",\"label\":\"M\","
+                           "\"entity\":\"select.mode\",\"options\":[\"a\\\"b\"]}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "must not contain");
+        // A shared field from another row shape is rejected, not silently ignored.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"l\",\"type\":\"entity\",\"label\":\"L\","
+                           "\"entity\":\"light.x\",\"on\":true}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "entity row");
+        // An entity row without an entity is meaningless.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"l\",\"type\":\"entity\",\"label\":\"L\"}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "needs an entity");
+    }
+
     // Size and malformed input.
     {
         cyd_screen_t screen;
