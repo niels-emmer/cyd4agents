@@ -105,7 +105,7 @@ npm run fw:flash      # host esptool: bootloader/table/app at 0x1000/0x8000/0x10
 npm run fw:test       # host clang tests of the pure modules and sim fixtures
 npm run sim:check     # host LVGL render + pixel diff (the CI visual gate)
 npm run check:secrets # credential/secret scan over the tree
-npm run check:docs    # local Markdown links and heading anchors
+npm run check:docs    # local Markdown links, heading anchors and the decision index
 ```
 
 `provision` does **not** exist yet. To provision, type the lines on the serial console (115200):

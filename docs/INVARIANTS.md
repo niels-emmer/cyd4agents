@@ -125,8 +125,9 @@ runtime. The response buffer (`RESP_MAX`, 16 KB) must hold it whole; a listing t
 `-32603`, never a truncated tool list.
 *Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (18) is shared with
 `/.well-known/mcp.json`. A device check (`tools/list`) returns 18 tools and the same bytes each call.
-The listing is validated as JSON in review; there is no host test for `mcp.c` (it needs the HTTP
-stack).
+`tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:
+`initialize`, an 18-name `tools/list` under 16 KB, the screen/options schemas, the `tools/call`
+envelope and `-32601`.
 
 **I14 — The device is the authoritative state owner; there is no host daemon.** The screen, prompt,
 ring, HA poller and presence all live on the device. No runtime process on another machine is part of

@@ -23,7 +23,7 @@ for `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets` and `
 - **`clang`** and **`curl`** for the host module tests and the simulator (`sim/build.sh` fetches
   LVGL 9.6.0 at the pinned tag); **`cmake`** only for the simulator build.
 - A CYD board on USB, and a **2.4 GHz** WiFi network.
-- For M5: Home Assistant on the LAN, reachable over **plain HTTP** on `:8123`, and a long-lived
+- For Home Assistant (M5): HA on the LAN, reachable over **plain HTTP** on `:8123`, and a long-lived
   token.
 
 ## Build the firmware
@@ -52,9 +52,12 @@ The script flashes, at the offsets `partitions.csv` implies:
 
 | Image | Offset |
 |---|---|
-| `bootloader.bin` | `0x0` |
+| `bootloader.bin` | `0x1000` |
 | `partition-table.bin` | `0x8000` |
 | `cyd4agents.bin` | `0x10000` |
+
+These are the offsets `scripts/fw-flash.sh` passes to `esptool.py`; an ESP32 bootloader lives at
+`0x1000`, not `0x0`.
 
 There is no OTA partition; a USB flash is the only update path (I12). If the board is silent after
 flashing, read [`DEBUGGING.md`](DEBUGGING.md#the-device-is-silent-no-serial-output-at-all) — the CH340
@@ -121,7 +124,7 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
   the fixed scene-line parser (entity/name, cap, truncation), `[a-z0-9_]`/`[a-z0-9_.]` validation and
   URL/token problems;
-- **MCP dispatcher** (`mcp.c`) — `initialize`, a 18-tool `tools/list` within the 16 KB bound, the
+- **MCP dispatcher** (`mcp.c`) — `initialize`, an 18-tool `tools/list` within the 16 KB bound, the
   self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
   `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
@@ -139,10 +142,11 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 ```
 
 `sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
-`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 8
-fixtures (default, dense, alert, modal, empty and the three themes: slate, paper, contrast). A visual
-change updates the fixtures/references deliberately; a diff is a regression, not noise. The panel
-remains the final visual authority, and `GET /debug/screen.ppm` still shows the real framebuffer.
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 9
+fixtures (default, dense, alert, modal, modal-long, empty and the three themes: slate, paper,
+contrast). A visual change updates the fixtures/references deliberately; a diff is a regression, not
+noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` still shows the real
+framebuffer.
 
 ## Test MCP over the LAN
 
@@ -169,18 +173,21 @@ the client HTTP timeout to **≥30 s** — the response is a normal POST body he
 ## CI
 
 `.github/workflows/ci.yml` runs the fast jobs on every push/PR, and keeps the firmware build in a
-**separate, clearly-marked job** that needs Docker and network:
+**separate, clearly-marked job** that needs Docker and network. That job is **manual**: it is gated
+on `workflow_dispatch`, so it runs only when triggered by hand (or wired to a release) and never as
+part of a push/PR run.
 
-| Job | Command | Needs |
-|---|---|---|
-| `host-tests` | `npm run fw:test` (clang) | clang only |
-| `simulator` | `npm run sim:check` | clang + curl (fetches LVGL at the pinned tag) |
-| `secrets` | `npm run check:secrets` | `git`/`grep` only |
-| `docs` | `npm run check:docs` | `python3` only |
-| `firmware-build` (separate) | `npm run fw:build` in `espressif/idf:release-v6.2` | Docker + network |
+| Job | Command | Runs | Needs |
+|---|---|---|---|
+| `host-tests` | `npm run fw:test` (clang) | every push/PR | clang only |
+| `simulator` | `npm run sim:check` | every push/PR | clang + curl (fetches LVGL at the pinned tag) |
+| `secrets` | `npm run check:secrets` | every push/PR | `git`/`grep` only |
+| `docs` | `npm run check:docs` | every push/PR | `python3` only |
+| `firmware-build` | `npm run fw:build` in `espressif/idf:release-v6.2` | **`workflow_dispatch` only** | Docker + network |
 
-The docs job exists because this repository is mostly documentation: a broken link or a missing
-anchor is a real defect here, not a nicety. The fast jobs must not depend on the firmware-build job.
+The docs job exists because this repository is mostly documentation: a broken link, a missing anchor
+or an unindexed decision file is a real defect here, not a nicety. The fast jobs must not depend on
+the firmware-build job.
 
 ## Adding a firmware module
 

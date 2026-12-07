@@ -9,7 +9,8 @@ the audit checklist are in [`docs/PROCESS.md`](docs/PROCESS.md).
 
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) covers the toolchain: Docker for the ESP-IDF build,
 `esptool.py` on the host for flashing, Node only to run the `npm run` aliases, `clang` for host tests,
-and `python3` for the docs check. There is no simulator yet.
+and `python3` for the docs check. The simulator (`npm run sim` / `npm run sim:check`) renders the
+firmware's own UI against LVGL on the host, so a visual change can be checked without a board.
 
 ## Working agreement
 
@@ -44,13 +45,16 @@ The gate is:
 ```sh
 npm run fw:test      # pure-module host tests (clang, no board)
 npm run check:secrets
-npm run check:docs   # local Markdown links + heading anchors
+npm run check:docs   # local Markdown links, heading anchors and the decision index
 npm run fw:build     # the image must build in the pinned container (Docker/network)
 ```
 
-A UI change additionally needs the panel confirmed by a human; there is no simulator, so attach a
-`GET /debug/screen.ppm` render or describe the panel result. A server change needs a real request
-against a board or a scripted JSON-RPC fixture. "It compiles" is not verification.
+A UI change additionally must pass `npm run sim:check` (the host render is the CI visual gate; the
+README screenshots are simulator-rendered) and be confirmed on the panel by a human. Any reference
+change in `sim/reference/*.png` must be deliberate — attach the updated references or a
+`/debug/screen.ppm` render and describe the panel result, rather than letting a diff pass unnoticed.
+A server change needs a real request against a board or a scripted JSON-RPC fixture. "It compiles"
+is not verification.
 
 ## Adding a dependency
 
