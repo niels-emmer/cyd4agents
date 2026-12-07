@@ -5,7 +5,7 @@
 [![CI](https://github.com/niels-emmer/cyd4agents/actions/workflows/ci.yml/badge.svg)](https://github.com/niels-emmer/cyd4agents/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The CYD showing a slate dashboard: a Living-room temperature, a Kitchen light toggle, a Setpoint stepper and a Good night button](sim/reference/default.png)
+![The CYD showing a slate dashboard: an outside temperature, a Living-room thermostat row, a car status row with battery, range and charging, four scene buttons and a message from the agent](sim/reference/dashboard.png)
 
 ## What it is
 
@@ -16,7 +16,7 @@ The device **is** the server. Nothing runs on a desktop, laptop or home server a
 **[Flash the firmware from your browser →](https://niels-emmer.github.io/cyd4agents/)** — plug in the board, open the page in Chrome or Edge, click install. No Docker, no `esptool`, no build.
 
 
-You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model.
+You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model. The hero above is one screen holding every dashboard row — a status row, a thermostat, three live status cells, a four-button scene bar and a message card; the classic rows (`status`, `toggle`, `stepper`, `action`, `divider`) look like [this](sim/reference/default.png).
 
 ## What your agent can do with it
 
@@ -57,8 +57,8 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 | Dashboard | Thermostat |
 |---|---|
-| ![A dashboard with a climate row, a two-cell status row, three scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
-| All four dashboard rows on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
+| ![A dashboard with a status row, a climate row, a three-cell car status row, four scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
+| Every dashboard row type on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
 
 | Device status | Scenes |
 |---|---|

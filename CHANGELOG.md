@@ -15,6 +15,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`provisioned wifi=<0/1> ha=<0/1> token=<0/1>`) and reports which groups were stored. Validation
   mirrors the firmware limits and runs before a port is opened; nothing is uploaded. The serial
   console instructions remain as a "prefer a terminal?" alternative.
+- **Refreshed screenshots.** The README hero and the flasher page now show one screen holding every
+  dashboard row (status, climate, three-cell status, four-button scene bar, message), rendered from
+  the firmware's own UI code. The classic-rows screen is linked from the README instead of leading it.
 
 ## [0.2.0]
 
