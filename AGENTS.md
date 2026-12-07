@@ -14,11 +14,15 @@ WebSocket protocol frees about 27 KB of DRAM for the server.
 
 **Status: v3 integration — implemented and hardware-accepted.** The v2 integration merged five worker
 branches (two-slot store, HA validation/attrs/config, hidden title bar, HTTP fixes, simulator) and
-added the HA-config surface, self-describing `tools/list` (18 tools), `help`, public discovery and
-async `/api/events/wait`. The v3 integration merged three more: `ha_scenes` now lists every HA scene
-through one fixed `/api/template` (D15), the LED is state-driven with WiFi recovery and a heap guard
-that refuses heavy work with a structured `503`, and M10 adds the slate/paper/contrast theme presets
-and a polished UI. **Home Assistant is configured** on the accepted reference unit, and the **event
+added the HA-config surface, self-describing `tools/list` (19 tools today), `help`, public discovery
+and async `/api/events/wait`. The v3 integration merged three more: `ha_scenes` now lists every HA
+scene through one fixed `/api/template` (D15), the LED is state-driven with WiFi recovery and a heap
+guard that refuses heavy work with a structured `503`, and M10 adds the slate/paper/contrast theme
+presets and a polished UI. **0.2.3** replaces LVGL's fixed 64 KB pool with the ESP-IDF heap
+([D16](docs/decisions/D16-lvgl-clib-malloc.md)) and ships the security quick wins: `/debug/*` is
+compiled out of release images, the MCP heap guard re-checks the decoded tool name, one blocking wait
+runs at a time, `/health` is `{ok,uptime}` only, and the secret scan covers the device token.
+**Home Assistant is configured** on the accepted reference unit, and the **event
 ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
 is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 

@@ -13,8 +13,11 @@ at `http://<ha-host>:8123`). The v2 integration merged five worker branches
 (the two-slot store, HA validation/attrs/config, the optional hidden title bar, the HTTP fixes, and
 the simulator). The v3 integration merged three more: `ha_scenes` lists all HA scenes via one fixed
 template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 theme presets and
-polished UI. An M11 data layer adds the `climate`, `multi_status`, `scene_bar` and `message` rows, an
-idempotent `screen_set` and the richer HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
+polished UI. **0.2.3** (current release) moves LVGL to the ESP-IDF heap (D16: about 85 KB idle free
+and 59 KB largest block, up from a 64 KB reserved pool) and ships the security quick wins; the
+development `/debug/*` capture routes are compiled out of release images. An M11 data layer adds the
+`climate`, `multi_status`, `scene_bar` and `message` rows, an idempotent `screen_set` and the richer
+HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
 `help` tool, public discovery and the async `events/wait` handler. **19 tools** are advertised
 (`screen_edit` was added as the small-body screen path, and `\uXXXX` escapes now decode to UTF-8). The
 remaining deviations are the RAM-only event ring and the em-dash placeholder; everything else is
@@ -229,7 +232,7 @@ stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 | 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
 | 17 | Brightness survives a reboot | device + human |
 | 18 | `ha_scenes` lists real HA scenes; device does not reboot | device + HA |
-| 19 | `screen_set` with slate/paper/contrast renders; `/debug/screen.ppm` differs per preset; no reboot | device |
+| 19 | `screen_set` with slate/paper/contrast renders; in a dev build `/debug/screen.ppm` differs per preset; no reboot | device |
 | 20 | The four dashboard rows render; a climate row's thermostat sheet changes real HA state with no reboot and is restored | device + HA |
 | 21 | 10 s idle on a static screen: `rev` stable and two captures byte-identical (no 2 s flicker) | device |
 
@@ -262,7 +265,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G10 | HA `attrs` unused / no any-entity read | **met** — fixed attribute subset + direct entity read (F10) |
 | G11 | HA unconfigured on the accepted unit | **met** — configured and exercised on the accepted unit; the F14 crash found on the first call is fixed and re-verified |
 | G12 | Offline/unknown value shows `-`, not an em dash `—` | **accepted deviation** — the baked Montserrat fonts lack the em dash; widening the font range costs flash (M10 known gap) |
-| G13 | An MCP `tools/call` `ask` parks the single `esp_http_server` worker for up to 25 s | **met** — `mcp_post()` classifies the request once and clones only `tools/call` `ask`/`wait_for_answer` with `httpd_req_async_handler_begin()`, copying the id/arguments before the body is freed; a 6 KB task runs the unchanged tool and the shared `cyd_mcp_tool_response()` builds the same envelope. Every other method/tool stays synchronous, and a failed begin falls back to sync. Device-verified: `/health`, `tools/list` and `/debug/screen.ppm` answered mid-ask, and a second ask was rejected in 0.28 s. [AUDIT.md](AUDIT.md) F16, [MCP-API.md](MCP-API.md) |
+| G13 | An MCP `tools/call` `ask` parks the single `esp_http_server` worker for up to 25 s | **met** — `mcp_post()` classifies the request once and clones only `tools/call` `ask`/`wait_for_answer` with `httpd_req_async_handler_begin()`, copying the id/arguments before the body is freed; a 6 KB task runs the unchanged tool and the shared `cyd_mcp_tool_response()` builds the same envelope. Every other method/tool stays synchronous, and a failed begin falls back to sync. Device-verified: `/health`, `tools/list` and `/debug/screen.ppm` (dev build) answered mid-ask, and a second ask was rejected in 0.28 s; 0.2.3 also caps waits to one at a time. [AUDIT.md](AUDIT.md) F16, [MCP-API.md](MCP-API.md) |
 | G14 | `/debug/*` shipped in production firmware | **met** — `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS` (default `n`) compiles the handlers, gates and routes out; a release image registers none (F-2) |
 | G15 | MCP heap guard bypassed by an escaped tool name | **met** — decoded-name re-check in `mcp.c` plus the parsed-name `503` in `mcp_post()`; host test with `screen\u005fset` (F-1) |
 | G16 | Unbounded concurrent blocking waits | **met** — one atomic waiter slot; a second wait gets `503` (F-3) |

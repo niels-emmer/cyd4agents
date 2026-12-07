@@ -6,6 +6,11 @@ hooks, and the M10 theme help). It follows the ten checks in [`PROCESS.md`](PROC
 was **local only**: no push, no PR. The firmware was built and flashed to the accepted board and
 exercised; the image the board runs is the audited image.
 
+> **Historical record.** This section documents the v3 audit at `7cf6559`/`68f6bfa` and the 0.1.0
+> device evidence below. Its 18-tool count, rich `/health` body (`{fw,ip,heap,wifi,uptime}`) and
+> always-available `/debug/*` describe that image, not 0.2.3; see the security quick-wins section at
+> the end for the current state.
+
 Branches merged on top of `main` (`7cf6559`):
 
 - `ao/ha-scenes/root` (`9b93d57`) — `ha_scenes` lists every scene through one fixed `/api/template`.
@@ -206,28 +211,32 @@ changed here because the data layer was frozen for this round.
 
 A read-only review of `f8f86ff` (the security review produced separately for this project) found no
 authentication bypass and rated the substantive items as hardening. Its low-risk fixes were applied
-on top of `4e2d4e3` on branch `ao/security-quick-wins/root`. This round was **local only**: no
-Docker build, no flash and no push. No version bump; the integration worker owns the release.
+on top of `4e2d4e3` on branch `ao/security-quick-wins/root`. That round was local only; the changes
+were then merged into `main` and shipped as **0.2.3** with a Docker release build and one hardware
+flash.
 
 | Finding | Change | Verification |
 |---|---|---|
-| **F-2** `/debug/*` shipped in production; `/debug/click` impersonates a tap | New Kconfig `CYD_ENABLE_DEBUG_ENDPOINTS` (default `n` in `firmware/main/Kconfig.projbuild` and `firmware/sdkconfig.defaults`). Both handlers, both `GATED()` wrappers and both route entries are inside `#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, so a release build registers no `/debug/*` route and contains no debug handler. `docs/DEVELOPMENT.md` documents the dev opt-in. | Source review of the three guarded regions; the release config is the default. Compile is ESP-IDF-only (no Docker build here). |
+| **F-2** `/debug/*` shipped in production; `/debug/click` impersonates a tap | New Kconfig `CYD_ENABLE_DEBUG_ENDPOINTS` (default `n` in `firmware/main/Kconfig.projbuild` and `firmware/sdkconfig.defaults`). Both handlers, both `GATED()` wrappers and both route entries are inside `#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, so a release build registers no `/debug/*` route and contains no debug handler. `docs/DEVELOPMENT.md` documents the dev opt-in. | Release Docker build: generated `sdkconfig` has `CYD_ENABLE_DEBUG_ENDPOINTS` unset and the binary has no `/debug/` strings. On device, `GET /debug/screen.ppm` and `POST /debug/click` return **404** with the token (**401** unauthenticated via the gated catch-all). |
 | **F-1** MCP heap-guard bypass via an escaped tool name | `mcp.c::tool_response_emit` re-checks `cyd_tool_is_heavy(name)` + `cyd_heap_guard_admit(name)` on the **decoded** name before allocating, and emits the guard message as an `isError` result. `mcp_post()` also re-checks the parsed name and returns the transport's existing `503 {"error":"insufficient memory (heap guard)"}`. | New host test in `tests/test_mcp.c`: `screen\u005fset` with the guard denying sets `isError:true`, contains the guard message and calls `cyd_api_call` **0** times; with headroom it runs exactly once. |
-| **F-3** concurrent async waits | One atomic waiter slot (`cyd_wait_slot_take/release` in `httpd_helpers.h`) guards `run_tool_async` (`ask`, `wait_for_answer`), `events_wait_async` and `mcp_defer`. A second wait gets `503 {"error":"another blocking wait is in progress"}`; every failure path and both async tasks release the slot. | New pure take/release test in `tests/test_httpd_helpers.c`; the race itself needs the device and is covered by review. |
-| **F-5** `/health` fingerprinting | Public body trimmed from `{fw,ip,heap,wifi,uptime}` to `{ok,uptime}`. Detailed telemetry remains behind the bearer gate (`device_status`); discovery still names the MCP surface. | Source review; `/health` has no host test (ESP-IDF route). |
+| **F-3** concurrent async waits | One atomic waiter slot (`cyd_wait_slot_take/release` in `httpd_helpers.h`) guards `run_tool_async` (`ask`, `wait_for_answer`), `events_wait_async` and `mcp_defer`. A second wait gets `503 {"error":"another blocking wait is in progress"}`; every failure path and both async tasks release the slot. | New pure take/release test in `tests/test_httpd_helpers.c`; device-verified in 0.2.3: a second concurrent `ask` returned `503 {"error":"another blocking wait is in progress"}`. |
+| **F-5** `/health` fingerprinting | Public body trimmed from `{fw,ip,heap,wifi,uptime}` to `{ok,uptime}`. Detailed telemetry remains behind the bearer gate (`device_status`); discovery still names the MCP surface. | Device: `/health` returns only `{ok,uptime}`; the gated `device_status` carries fw/IP/heap/HA. |
 | **F-6** secret-scan gap for the device token | `scripts/check-secrets.sh` now also flags `Bearer <16–64 hex>`, a `device_token` field, and any bare string of **exactly 32 hex** chars, while excluding the vendored flasher bundle. Hashes (40/64 hex) and the 34-digit fixture do not match. | `npm run check:secrets` clean on the changed tree. |
 
 Commands run for this round:
 
 ```
 npm run fw:test        # 14 binaries, 1199 checks, 0 failures
+npm run sim:check      # 17 fixtures, 320x240, 0 pixels differ
 npm run check:secrets  # clean
-npm run check:docs     # clean
+npm run check:docs     # clean (38 markdown files)
+npm run fw:build       # Docker release; 1,489,088 bytes, 607,040 (29%) free
 ```
 
-**Compile risk called out for the integration worker.** `httpd.c` and the HTTP half of the changes
-are ESP-IDF-only and were not compiled here (no Docker build by instruction). The guarded regions use
-`#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`; an undefined symbol evaluates to 0 in `#if`, and the
-Kconfig option is default `n`, so the release path is the one with no `/debug/*` code. The host tests
-do compile `mcp.c`, `api.h` and `httpd_helpers.h` with the new symbols, which is the part that could
-break a host build.
+**Integration result (0.2.3).** The ESP-IDF release build compiled cleanly in Docker and was flashed
+once with NVS/SPIFFS preserved. Verified on the accepted unit: fw 0.2.3; `/health` = `{ok,uptime}`;
+19 tools and all 9 help row types; `screen_set`/`screen_edit`/`row_update`; slate/paper/contrast;
+`ask` answered by a replayed tap on a temporary dev image; live HA and °C units; release `/debug/*`
+absent (404 with token, 401 unauthenticated); uptime monotonic, no reboot. Heap: 88,636 free /
+51,200 block on a 1-row idle screen and 74–81 KB free on a 5-row dashboard (the HA poll allocates
+transiently); D16 records 85,324/59,392 on its build.

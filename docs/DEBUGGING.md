@@ -114,7 +114,7 @@ sentence, which is far cheaper than a register sweep. Remove the markers once or
 oriented, but every dark pixel is lifted to mid grey. This is **not** the renderer and **not** a
 CYD2USB inversion.
 
-*Proof it is panel init:* a flush-hook capture (`GET /debug/screen.ppm`) shows the true `#0b0f14`
+*Proof it is panel init:* a flush-hook capture (`GET /debug/screen.ppm`, dev build) shows the true `#0b0f14`
 background and dark rows in the PPM while the glass looks grey.
 
 *Fix:* `display.c` passes the classic CYD/Adafruit vendor init sequence (power B/A, timing, pump,
@@ -131,7 +131,7 @@ follows, and the next log line is a fresh boot.
 old 6 KB task stack that local plus LVGL's event/render call depth overflowed. The stack is now
 **10 KB** (`port_config.task_stack` in `display.c`).
 
-*Reproduce without a human tap:* `POST /debug/click {"id":"ok"}` replays the row action from the LVGL
+*Reproduce without a human tap:* `POST /debug/click {"id":"ok"}` (dev build) replays the row action from the LVGL
 task. If it reboots there, it is the stack, not touch. If you add a large local to a tap handler,
 raise the stack rather than moving the data to a global.
 
@@ -246,7 +246,8 @@ the 4 KB capture — an incomplete line is skipped, never guessed. It is not the
 
 `theme` is applied by `screen_set` and persisted with the screen; it is a preset name
 (`slate`/`paper`/`contrast`), not a colour. `row_update` cannot change it — re-post the screen with the
-theme. Verify with `screen_get` (the `theme` field) and `GET /debug/screen.ppm` per preset. An unknown
+theme. Verify with `screen_get` (the `theme` field) and `GET /debug/screen.ppm` per preset (dev
+build; a release image has no `/debug/*`). An unknown
 theme is a `400`, not a silent default; a document with no `theme` is `slate`.
 
 ## Offline or unknown values show `-` (not an em dash)
@@ -290,7 +291,7 @@ task while HA is slow (I11).
 *Fix:* read only the theme with `cyd_model_theme()` instead of a second snapshot. Any new code that
 needs one field of the model should add a small accessor, not copy the whole struct onto a small task.
 
-## `/debug/screen.ppm` reboots on a multi-row or stepper screen
+## `/debug/screen.ppm` reboots on a multi-row or stepper screen (dev build)
 
 *Cause:* `cyd_capture_stream` calls `lv_refr_now()` to render a whole frame. It ran on the 6144-byte
 `esp_http_server` worker, and a 5-row/stepper screen needed the same depth the 10 KB LVGL task uses,
