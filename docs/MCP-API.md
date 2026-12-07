@@ -765,5 +765,6 @@ the target as already true.
 | HA attributes | full `attrs` object | fixed subset of eight keys so the 2 KB HA buffer holds it; `status.attr` reserved, `multi_status` item `attr` polled |
 | HA scene list | derived from bound screen rows | all scenes via one fixed, caller-input-free `/api/template` on demand (4 KB capture, ≤48), amending I11 by [D15](decisions/D15-ha-scenes-fixed-template.md) |
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
+| Non-ASCII `\uXXXX` escapes | decode every JSON escape | an escape above `0x7F` becomes `?` rather than UTF-8 (the parser keeps the document font-safe). Send units such as `°C` as raw UTF-8, which round-trips unchanged |
 | Event history | durable | RAM-only ring, lost on reboot |
 | Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md) |

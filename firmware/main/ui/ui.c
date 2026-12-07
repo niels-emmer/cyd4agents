@@ -81,6 +81,7 @@ static cyd_ui_scene_cb_t s_scene_cb;
 // interaction state; equal to the last built signature means "nothing to redraw".
 static uint32_t s_last_sig;
 static bool s_have_sig;
+static uint32_t s_last_rev;
 
 static lv_obj_t *s_row_label[CYD_MAX_ROWS];
 static lv_obj_t *s_row_value[CYD_MAX_ROWS];
@@ -1051,7 +1052,7 @@ static void update_strip(void) {
     }
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
     if (s_strip_title != NULL) {
-        lv_label_set_text(s_strip_title, s_view.title[0] != '\0' ? s_view.title : "cyd4agents");
+        set_row_text(s_strip_title, s_view.title[0] != '\0' ? s_view.title : "cyd4agents", false);
     }
     if (s_strip_dot != NULL) {
         lv_obj_set_style_bg_color(s_strip_dot,
@@ -1084,7 +1085,7 @@ static void update_strip(void) {
     }
     if (s_strip_presence != NULL) {
         if (have_presence) {
-            lv_label_set_text(s_strip_presence, presence);
+            set_row_text(s_strip_presence, presence, false);
             lv_obj_clear_flag(s_strip_presence, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(s_strip_presence, LV_OBJ_FLAG_HIDDEN);
@@ -1773,6 +1774,7 @@ static void do_sync(void) {
         return;
     }
     const uint32_t gen = cyd_model_struct_gen();
+    const uint32_t rev = cyd_model_rev();
     cyd_model_snapshot(&s_view);
     bool theme_changed = false;
     if (s_view.theme != s_theme) {
@@ -1783,8 +1785,11 @@ static void do_sync(void) {
     if (gen != s_struct_gen || s_screen == NULL || theme_changed) {
         s_struct_gen = gen;
         build_screen();
-    } else {
+        s_last_rev = rev;
+    } else if (rev != s_last_rev) {
+        // Only a model value change touches the rows; a heap/WiFi status change does not.
         update_row_values(true);
+        s_last_rev = rev;
     }
     update_strip();
     build_banner();
@@ -1846,6 +1851,7 @@ void cyd_ui_init(void) {
     s_theme = (cyd_theme_t)-1;
     s_have_sig = false;
     s_last_sig = 0;
+    s_last_rev = 0;
     s_status_modal = NULL;
     s_status_modal_open = false;
     s_status_modal_sig[0] = '\0';

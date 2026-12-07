@@ -153,3 +153,46 @@ recorded as an M10 known gap) remain as accepted deviations. **F16 is fixed**: a
 evidence. No credential is in the repository. F12 is closed. The heap guard's refusal path is
 host-tested (thresholds) and code-reviewed; it was not forced on hardware because exhausting the heap
 on a live device is not a safe test.
+
+## M11 UI rendering round (local)
+
+Follow-up to the data-layer round above: render the four dashboard rows, add the thermostat and
+device-status sheets, and stop the 2 s heartbeat redrawing a static screen. Worked on
+`ao/cyd4agents-25/ui-render` off `main` (`7a9389b`), merged into the local `main` checkout. **Local
+only** — no push, no PR.
+
+| Gate | Result |
+|---|---|
+| `npm run fw:test` | **13 binaries, 904 checks, 0 failures**, including the new `tests/test_ui_logic.c` (clamp/step, modal geometry, scene slots, message lines, formatters) |
+| `npm run sim:check` | **16 fixtures**, 0/76800 pixels differ beyond tolerance (six new: climate, climate-modal, multi-status, scene-bar, message, status-modal, dashboard) |
+| `npm run check:secrets` | clean |
+| `npm run check:docs` | clean (66 markdown files) |
+| `npm run fw:build` | image **1,482,096 bytes (0x169d70)**, 29 % of the 2.0 MB app free |
+| flash | one image, offsets only (no `erase_flash`); NVS/SPIFFS preserved |
+
+Device (192.168.101.220, fw 0.1.0), after flashing the built image:
+
+- **Dashboard capture.** `screen_set` rendered a climate row, a two-cell `multi_status`, a four-button
+  `scene_bar`, a `message` and a status row with no overlap or clipping. The poller filled the phone
+  battery (`96` → `97 %`) and the climate current temperature; the target unit rendered `°C`. `rev`
+  advanced only on real model changes.
+- **Thermostat sheet.** `/debug/click {"id":"thermo"}` opened it; the PPM shows `Now 17.5 °C`, a
+  `18 °C` target, −/＋ and Cancel/Apply. Plus then Apply changed real HA `climate.office_office`
+  target `18.0 → 18.5`; reopening and stepping back restored `18.0`. No reboot (uptime continued).
+- **Status sheet.** `/debug/click {"id":"status"}` opened the sheet showing SSID `ndoo-juu`, IP,
+  firmware+rev, uptime, heap free/block, `Home Assistant up`, the HA URL and `Prompt none`. No token.
+  The same id (or Close / backdrop) dismissed it and the dashboard returned.
+- **No 2 s flicker.** A static screen (no entity-bound rows) held `rev = 11` across 12 s (uptime
+  338 → 350) and two `/debug/screen.ppm` captures were byte-identical.
+- **Themes / health.** Slate, paper and contrast all rendered and differed by 213k–230k bytes; no
+  reboot. `device_status` reported `ha:true`; heap held at `31,668` free / `23,552` block over 13 s
+  (above the 24 KB/18 KB guard floors), so the extra widgets did not leak.
+- **No side effects.** The thermostat was restored to its original target; no light or scene was left
+  changed; a normal slate dashboard is the final screen.
+
+**Observation (data layer, pre-existing, out of scope).** `json.c`'s `read_escape()` turns a `\uXXXX`
+escape above `0x7F` into `?`. The first capture used Python's default `ensure_ascii` escaping and
+rendered `?C`; re-posting the same document with raw UTF-8 rendered `°C`. Raw UTF-8 round-trips, and
+the baked fonts do carry `U+00B0`, so a future change could emit UTF-8 for code points below `0x800`
+instead of degrading them. Recorded in [MCP-API.md](MCP-API.md#known-implementation-deviations); not
+changed here because the data layer was frozen for this round.

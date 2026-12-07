@@ -183,9 +183,9 @@ persisted with the screen; see [`MCP-API.md`](MCP-API.md#screen-document).
 because the baked fonts lack that glyph (adding it costs flash); the heap must stay within budget, so
 shadows are kept small and only the modal/paper cards use one.
 
-## M11 — Dashboard screen data layer
+## M11 — Dashboard screen data layer and renderer
 
-**Data layer delivered; UI rendering is the follow-on worker.** Four typed rows join the five existing
+**Delivered — data layer and rendering, hardware-verified.** Four typed rows join the five existing
 ones: `climate` (current/target/range/unit, filled by the poller), `multi_status` (up to 3 label/value
 cells, entity/attr-bound cells polled), `scene_bar` (up to 4 scene buttons) and `message` (sender +
 two-line text). The parser and writer enforce the new limits and round-trip them through
@@ -193,12 +193,17 @@ two-line text). The parser and writer enforce the new limits and round-trip them
 current screen. The poller fills climate rows and entity-bound `multi_status` items inside the same
 ≤ 8-entity budget, without churning `rev` on unchanged values; `cyd_ha_connected()` now reflects the
 most recent HA HTTP call (states, call, scenes or poll). `device_status` adds `ssid`, `uptimeSec` and
-`haUrl` (never the token). This is a **data-layer** milestone: `ui/ui.c` ignores the new row types
-until the renderer worker lands, so the existing simulator fixtures are unchanged.
+`haUrl` (never the token). `scene.turn_on`, pressed feedback and a brief toast on failure), `message` (12 px sender + two-line
+text with ellipsis) and the status sheet all render with the three themes. `cyd_ha_connected()` now
+reflects the most recent HA HTTP call (states, call, scenes or poll). `device_status` adds `ssid`,
+`uptimeSec` and `haUrl` (never the token). A change signature gates `cyd_ui_sync()` so the 2 s
+heartbeat no longer redraws a static screen.
 
 **Done when:** the UI renders the four new rows with the documented fields and the device acceptance
-matrix is re-run. The data-layer half is host-tested and builds; it has not been flashed in this
-round (local only).
+matrix is re-run. **Met:** host tests include pure UI-logic checks, the simulator covers every new row
+type and both sheets (0 px against fresh references), the image builds and flashed, and the device was
+verified (dashboard capture, thermostat set/restore against real HA, status sheet, 10 s idle with a
+stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
@@ -223,6 +228,8 @@ round (local only).
 | 17 | Brightness survives a reboot | device + human |
 | 18 | `ha_scenes` lists real HA scenes; device does not reboot | device + HA |
 | 19 | `screen_set` with slate/paper/contrast renders; `/debug/screen.ppm` differs per preset; no reboot | device |
+| 20 | The four dashboard rows render; a climate row's thermostat sheet changes real HA state with no reboot and is restored | device + HA |
+| 21 | 10 s idle on a static screen: `rev` stable and two captures byte-identical (no 2 s flicker) | device |
 
 Run with HA configured on the accepted unit (2026-12-06): **9** (`ha_states` returned
 `sensor.niels_phone_battery_level` = `66`/`67`), **10** (`ha_call` toggled `light.desk_light`
