@@ -13,7 +13,7 @@ Node toolchain is build, flash and provision only.
  │  esp_http_server :80                                                                  │
  │   ├─ /mcp          mcp.c      JSON-RPC: initialize, tools/list (19, static), tools/call   │
  │   ├─ /api/*        routes     screen, events, alert, ask, presence, ha, device, config    │
- │   ├─ /debug/*      bearer     screen.ppm (PPM capture), click (replay a tap)              │
+ │   ├─ /debug/*      bearer     dev build only: screen.ppm, click (compiled out by default) │
  │   ├─ /health / /.well-known/mcp.json  public  liveness, landing page, discovery           │
  │   └─ (no /ws)      deleted    host protocol removed → frees DRAM                      │
  │  handlers → model / events / ha / store                                                   │
@@ -64,7 +64,7 @@ the last screen before the network even starts.
 | Path | Responsibility |
 |---|---|
 | `main/app_main.c` | Init order as built: NVS → display → touch → capture → status LED → token → model → events → HA config → SPIFFS store mount → LVGL UI → serial provisioning task → restore cached screen (or compiled welcome) → WiFi → HTTP server → HA poller task → heartbeat task. The panel restores before the network. |
-| `main/app.c` | Compiled welcome and ready screens; row actions (action/toggle/stepper/status), plus the thermostat Apply and scene-tap callbacks the renderer invokes; `POST /debug/click` deferred tap (including thermostat/status pseudo ids); "agent replaced the screen" flag. |
+| `main/app.c` | Compiled welcome and ready screens; row actions (action/toggle/stepper/status), plus the thermostat Apply and scene-tap callbacks the renderer invokes; the dev-only `POST /debug/click` deferred tap (including thermostat/status pseudo ids); "agent replaced the screen" flag. |
 | `main/include/board.h` | Pin definitions, panel geometry, buffer bounds. One place for every hardware constant. |
 | `main/display/` | HSPI bus, ILI9341 init with the CYD/Adafruit power/VCOM/gamma table, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB, **10 KB LVGL task stack**. |
 | `main/touch/` | XPT2046 on the separate VSPI bus, compile-time raw ranges (per-board; never copy another board's), debounce, panel-relative coordinates, no X mirror. |
@@ -237,12 +237,13 @@ Also unchanged: MADCTL is inert on this unit, so orientation is corrected by fli
 
 ### Development endpoints
 
-Two bearer-gated routes exist for bring-up only, not as product API:
+Two bearer-gated routes exist for bring-up only, not as product API, and are compiled out of release
+images by `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS` (default `n`):
 
 - `GET /debug/screen.ppm` — streams the LVGL framebuffer as a 320×240 PPM (`P6`) via the flush hook;
   no full framebuffer is allocated.
 - `POST /debug/click {"id":"<row>"}` — replays a row action from the LVGL task without a physical tap; a pending prompt's option id answers it
-  (used to reproduce the stack overflow above).
+  (used to reproduce the stack overflow above). Because it can answer an `ask`, it must not ship.
 
 ## Storage and state
 
@@ -264,7 +265,7 @@ secrets are not serialised into SPIFFS (I9).
 | Serial host link + press queue | There is no host to queue presses for. A tap resolves locally or emits into the device ring. ~2 KB returned. |
 | `HELLO` / `HELLO_ACK` / `LAYOUT` / `PRESS` / `SET_PAGE` | The host protocol's whole vocabulary. `screen_set`/`row_update` and the event ring replace it with fewer states. |
 | Host daemon, profiles, action executor | State and action semantics moved to the device (D01); the host no longer exists at runtime. |
-| `screenshot.c` / framebuffer dump | No on-device PNG (D10); verification is the screen model + panel, the simulator's pixel diff and the `/debug/screen.ppm` dev hook. |
+| `screenshot.c` / framebuffer dump | No on-device PNG (D10); verification is the screen model + panel, the simulator's pixel diff and the `/debug/screen.ppm` dev hook (development build only). |
 | mDNS responder | Did not fit on the prior board (944-byte DRAM overflow) and has no consumer here; the device prints its IP (D08). |
 | Layout grid / theme tokens / icon pipeline | Replaced by the row model (D02). Icons are deferred; v1 rows are text and controls only. |
 

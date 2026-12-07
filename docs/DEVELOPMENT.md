@@ -154,8 +154,25 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 `sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 9
 fixtures (default, dense, alert, modal, modal-long, empty and the three themes: slate, paper,
 contrast). A visual change updates the fixtures/references deliberately; a diff is a regression, not
-noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` still shows the real
-framebuffer.
+noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` (development build)
+still shows the real framebuffer.
+
+## Development debug endpoints (`/debug/*`)
+
+Release images register **no** `/debug/*` routes. `firmware/main/Kconfig.projbuild` defines
+`CYD_ENABLE_DEBUG_ENDPOINTS` (default `n`), and `firmware/sdkconfig.defaults` pins
+`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=n`. That switch compiles out `GET /debug/screen.ppm` and
+`POST /debug/click` entirely — handlers, bearer gates and route entries.
+
+To enable them for a local development build only:
+
+- put `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y` in a **local, uncommitted** `sdkconfig.defaults` (or
+  `sdkconfig.dev` used as `SDKCONFIG_DEFAULTS`), or run `idf.py -C firmware menuconfig` →
+  **cyd4agents** → *Enable development capture endpoints* and build with that generated `sdkconfig`;
+- `scripts/fw-build.sh` deletes `sdkconfig` and regenerates it from `sdkconfig.defaults` on every
+  build, so an ad-hoc `sdkconfig` edit alone is discarded;
+- keep the release default `n` in the committed tree. `/debug/click` can answer a pending `ask`,
+  which defeats the human-consent boundary, and `/debug/screen.ppm` exposes the whole screen.
 
 ## Test MCP over the LAN
 

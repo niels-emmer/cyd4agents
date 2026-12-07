@@ -11,6 +11,7 @@
 #include "status/status.h"
 
 // The dispatcher only calls this for tools/call; tools/list never touches it.
+static int g_api_calls;
 cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, char *out, size_t cap,
                               char *err, size_t err_cap) {
     (void)tool;
@@ -18,9 +19,28 @@ cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, ch
     (void)len;
     (void)err;
     (void)err_cap;
+    g_api_calls++;
     snprintf(out, cap, "{\"ok\":true}");
     return CYD_API_OK;
 }
+
+// The real list lives in api.c, which is not linked here. Mirror it so an escaped name that decodes
+// to a heavy tool is recognised exactly as on the device.
+bool cyd_tool_is_heavy(const char *tool) {
+    return tool != NULL &&
+           (strcmp(tool, "screen_set") == 0 || strcmp(tool, "screen_edit") == 0 ||
+            strcmp(tool, "row_update") == 0 || strcmp(tool, "ha_states") == 0 ||
+            strcmp(tool, "ha_call") == 0 || strcmp(tool, "ha_scenes") == 0 ||
+            strcmp(tool, "ha_config_set") == 0);
+}
+
+// A controllable guard: the F-1 test denies admission and asserts the tool never ran.
+static bool g_guard_deny;
+bool cyd_heap_guard_admit(const char *operation) {
+    (void)operation;
+    return !g_guard_deny;
+}
+const char *cyd_heap_guard_error(void) { return "insufficient memory (heap guard)"; }
 
 // mcp.c flashes the LED on an authenticated tools/call; that hook is a no-op on the host.
 void cyd_status_note_agent_call(void) {}
@@ -213,6 +233,28 @@ int main(void) {
         CHECK_EQ_INT(cyd_mcp_handle(help_req, strlen(help_req), out, sizeof(out)), 200);
         CHECK(strcmp(streamed, out) == 0);
         CHECK(strstr(streamed, "\"isError\":false") != NULL);
+    }
+
+    // --- F-1: an escaped heavy tool name cannot bypass the heap guard --------------------------
+    // `screen\u005fset` decodes to `screen_set`, so the transport's literal quoted-name scan misses
+    // it. The decoded-name check in mcp.c must refuse before cyd_api_call runs.
+    {
+        const char *escaped =
+            "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":"
+            "\"screen\\u005fset\",\"arguments\":{\"screen\":{\"rows\":[]}}}}";
+        g_guard_deny = true;
+        g_api_calls = 0;
+        CHECK_EQ_INT(cyd_mcp_handle(escaped, strlen(escaped), out, sizeof(out)), 200);
+        CHECK(strstr(out, "\"isError\":true") != NULL);
+        CHECK(strstr(out, "insufficient memory (heap guard)") != NULL);
+        CHECK_EQ_INT(g_api_calls, 0);
+
+        // With headroom the same escaped call runs exactly once and succeeds.
+        g_guard_deny = false;
+        g_api_calls = 0;
+        CHECK_EQ_INT(cyd_mcp_handle(escaped, strlen(escaped), out, sizeof(out)), 200);
+        CHECK_EQ_INT(g_api_calls, 1);
+        CHECK(strstr(out, "\"isError\":false") != NULL);
     }
 
 #undef MCP_CALL

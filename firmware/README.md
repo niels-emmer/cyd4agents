@@ -70,7 +70,8 @@ Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
   `/api/alert`, `/api/ask`, `/api/presence`, `/api/ha/*`, `/api/ha/config`, `/api/scenes`,
   `/api/device`, `/api/brightness`. Everything except the three public routes needs
   `Authorization: Bearer <token>`.
-- Public — `GET /health` (liveness), `GET /` (landing page), `GET /.well-known/mcp.json` (discovery).
+- Public — `GET /health` (liveness: `{ok,uptime}` only), `GET /` (landing page),
+  `GET /.well-known/mcp.json` (discovery).
 - `ha_config_get`/`ha_config_set` (or `GET`/`POST /api/ha/config`) configure Home Assistant at
   runtime; the token is write-only and never returned.
 
@@ -100,6 +101,8 @@ Backlight brightness is also persisted and restored at boot.
 - Heap after WiFi + HTTP + LVGL is ~65-80 KB free on this unit; every response/body buffer is
   bounded and the model allocates nothing after init.
 - The API token lives only in NVS. Never put WiFi/HA tokens in a screen document or the repo.
-- `GET /debug/screen.ppm` (bearer token) streams a full 320x240 PPM of the LVGL framebuffer using a
-  flush hook; no full framebuffer is allocated. `POST /debug/click {"id":"ok"}` replays a row action
-  from the LVGL task. Both are development aids for seeing/triggering exactly what the UI does.
+- **Development builds only:** `GET /debug/screen.ppm` (bearer token) streams a full 320x240 PPM of
+  the LVGL framebuffer using a flush hook; no full framebuffer is allocated. `POST /debug/click
+  {"id":"ok"}` replays a row action from the LVGL task. Both are compiled out unless
+  `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y` (default `n`; see `docs/DEVELOPMENT.md`), because
+  `/debug/click` can answer a pending `ask`. A release image has no `/debug/*` route.

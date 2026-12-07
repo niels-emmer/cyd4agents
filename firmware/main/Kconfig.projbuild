@@ -1,0 +1,14 @@
+menu "cyd4agents"
+
+    config CYD_ENABLE_DEBUG_ENDPOINTS
+        bool "Enable development capture endpoints (/debug/*)"
+        default n
+        help
+            Compile the bearer-gated /debug/screen.ppm and /debug/click routes.
+            They are OFF by default and must stay off in release images.
+            /debug/click can impersonate a human tap, including answering the
+            device's own ask prompt, which breaks the human-consent boundary;
+            /debug/screen.ppm exposes everything on screen. Enable this only for
+            a local development build.
+
+endmenu

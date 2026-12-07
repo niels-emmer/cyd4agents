@@ -199,3 +199,35 @@ rendered `?C`; re-posting the same document with raw UTF-8 rendered `°C`. Raw U
 the baked fonts do carry `U+00B0`, so a future change could emit UTF-8 for code points below `0x800`
 instead of degrading them. Recorded in [MCP-API.md](MCP-API.md#known-implementation-deviations); not
 changed here because the data layer was frozen for this round.
+
+---
+
+## Security quick wins applied after the point-in-time review
+
+A read-only review of `f8f86ff` (the security review produced separately for this project) found no
+authentication bypass and rated the substantive items as hardening. Its low-risk fixes were applied
+on top of `4e2d4e3` on branch `ao/security-quick-wins/root`. This round was **local only**: no
+Docker build, no flash and no push. No version bump; the integration worker owns the release.
+
+| Finding | Change | Verification |
+|---|---|---|
+| **F-2** `/debug/*` shipped in production; `/debug/click` impersonates a tap | New Kconfig `CYD_ENABLE_DEBUG_ENDPOINTS` (default `n` in `firmware/main/Kconfig.projbuild` and `firmware/sdkconfig.defaults`). Both handlers, both `GATED()` wrappers and both route entries are inside `#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, so a release build registers no `/debug/*` route and contains no debug handler. `docs/DEVELOPMENT.md` documents the dev opt-in. | Source review of the three guarded regions; the release config is the default. Compile is ESP-IDF-only (no Docker build here). |
+| **F-1** MCP heap-guard bypass via an escaped tool name | `mcp.c::tool_response_emit` re-checks `cyd_tool_is_heavy(name)` + `cyd_heap_guard_admit(name)` on the **decoded** name before allocating, and emits the guard message as an `isError` result. `mcp_post()` also re-checks the parsed name and returns the transport's existing `503 {"error":"insufficient memory (heap guard)"}`. | New host test in `tests/test_mcp.c`: `screen\u005fset` with the guard denying sets `isError:true`, contains the guard message and calls `cyd_api_call` **0** times; with headroom it runs exactly once. |
+| **F-3** concurrent async waits | One atomic waiter slot (`cyd_wait_slot_take/release` in `httpd_helpers.h`) guards `run_tool_async` (`ask`, `wait_for_answer`), `events_wait_async` and `mcp_defer`. A second wait gets `503 {"error":"another blocking wait is in progress"}`; every failure path and both async tasks release the slot. | New pure take/release test in `tests/test_httpd_helpers.c`; the race itself needs the device and is covered by review. |
+| **F-5** `/health` fingerprinting | Public body trimmed from `{fw,ip,heap,wifi,uptime}` to `{ok,uptime}`. Detailed telemetry remains behind the bearer gate (`device_status`); discovery still names the MCP surface. | Source review; `/health` has no host test (ESP-IDF route). |
+| **F-6** secret-scan gap for the device token | `scripts/check-secrets.sh` now also flags `Bearer <16–64 hex>`, a `device_token` field, and any bare string of **exactly 32 hex** chars, while excluding the vendored flasher bundle. Hashes (40/64 hex) and the 34-digit fixture do not match. | `npm run check:secrets` clean on the changed tree. |
+
+Commands run for this round:
+
+```
+npm run fw:test        # 14 binaries, 1199 checks, 0 failures
+npm run check:secrets  # clean
+npm run check:docs     # clean
+```
+
+**Compile risk called out for the integration worker.** `httpd.c` and the HTTP half of the changes
+are ESP-IDF-only and were not compiled here (no Docker build by instruction). The guarded regions use
+`#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`; an undefined symbol evaluates to 0 in `#if`, and the
+Kconfig option is default `n`, so the release path is the one with no `/debug/*` code. The host tests
+do compile `mcp.c`, `api.h` and `httpd_helpers.h` with the new symbols, which is the part that could
+break a host build.

@@ -121,8 +121,8 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 
 - **A UI change is verified by the screen model, the simulator and the panel.** `screen_get` proves
   what the device holds, `sim:check` catches a pixel regression on the host, `device_status` proves it
-  is healthy, `/debug/screen.ppm` shows the framebuffer, and a human confirms the glass. "It compiles"
-  is not a verdict.
+  is healthy, `/debug/screen.ppm` (development build only) shows the framebuffer, and a human confirms
+  the glass. "It compiles" is not a verdict.
 - **A server change is verified over WiFi**, with `curl http://<ip>/health`, then a real MCP client
   (`npx -y mcp-remote http://<ip>/mcp`) or scripted JSON-RPC. If the check needs the board, run it on
   the board.
@@ -158,10 +158,16 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
   `POST /api/template` on demand, 4 KB capture, ≤48 scenes (D15), never on a timer. `ha_call`
   components are charset-validated.
 - **Heavy work is gated by the heap guard, and the LED follows device state.** `screen_set`,
-  `screen_edit`, `row_update`, the HA tools and `/debug/screen.ppm` go through
+  `screen_edit`, `row_update`, the HA tools and (dev build) `/debug/screen.ppm` go through
   `cyd_heap_guard_admit()` and fail with `503 "insufficient memory (heap guard)"` instead of gambling
-  on an allocation; reads are never gated. The LED is computed from WiFi/HA/prompt/agent state on a
-  timer (no polling thread).
+  on an allocation; reads are never gated. The guard is re-checked on the **decoded** MCP tool name,
+  so a JSON escape cannot skip it. The LED is computed from WiFi/HA/prompt/agent state on a timer
+  (no polling thread).
+- **`/debug/*` is development-only, and only one blocking wait runs at a time.**
+  `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS` (default `n`) compiles both debug routes out of a release
+  image; `/debug/click` can answer an `ask`, so it must not ship. `ask`, `wait_for_answer` and
+  `/api/events/wait` take a single atomic waiter slot and a second concurrent wait gets a `503`.
+  `GET /health` is liveness only (`{ok,uptime}`); use the gated `device_status` for detail.
 - **Tool names, row types, limits and partition sizes are one contract.** Change
   [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
   count (19) is one macro shared by `tools/list` and discovery.

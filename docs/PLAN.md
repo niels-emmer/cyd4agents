@@ -8,7 +8,7 @@ Every milestone ends on a check an agent can run itself. A milestone is not done
 compiles; it is done when its check passes on the real device where the check requires one.
 
 **Repository state (v3 integration):** firmware + docs + host tests + simulator exist and the
-firmware is accepted on hardware (board live on the LAN, `/health` returns live heap; HA configured
+firmware is accepted on hardware (board live on the LAN, `/health` returns `{ok,uptime}`; HA configured
 at `http://<ha-host>:8123`). The v2 integration merged five worker branches
 (the two-slot store, HA validation/attrs/config, the optional hidden title bar, the HTTP fixes, and
 the simulator). The v3 integration merged three more: `ha_scenes` lists all HA scenes via one fixed
@@ -37,16 +37,17 @@ the 2.0 MB app partition free (ask-modal build; the +12 KB over v3 is the Montse
 ## M1 — on-device server bring-up
 
 Port display/touch/UI. WiFi credentials from NVS with serial provisioning (`CYDWIFI`).
-`esp_http_server` on :80 with a public `/health` (`{fw, ip, heap, wifi, uptime}`), the bearer gate
-around everything else, and a five-second heartbeat logging `heap=`, `free_block=`. **No `/ws`.**
+`esp_http_server` on :80 with a public `/health` (`{ok, uptime}`; the body was trimmed from the richer
+`{fw, ip, heap, wifi, uptime}` for the security quick wins), the bearer gate around everything else,
+and a five-second heartbeat logging `heap=`, `free_block=`. **No `/ws`.**
 Public onboarding routes: a static landing page at `/` and discovery at `/.well-known/mcp.json`
 (D14).
 
-**Done when:** the device joins WiFi and `curl http://<ip>/health` returns JSON with live heap;
+**Done when:** the device joins WiFi and `curl http://<ip>/health` returns `{"ok":true,"uptime":N}`;
 re-provisioning works; a boot with no WiFi still renders the default screen; a request without the
 token gets `401` on every non-public route.
 
-**Status: delivered.** `/health` returns live heap; `/` is a real landing page; discovery names
+**Status: delivered.** `/health` returns liveness (`ok` + `uptime`); `/` is a real landing page; discovery names
 `/mcp`; serial provisioning stores `CYDWIFI`/`CYDHA`/`CYDTOKEN`; no-WiFi boot renders the welcome
 screen; every gated route returns `401` without the token, including unknown paths.
 
@@ -210,7 +211,7 @@ stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 
 | # | Check | Needs |
 |---|---|---|
-| 1 | `GET /health` returns live heap; no token needed | device |
+| 1 | `GET /health` returns `{ok,uptime}`; no token needed | device |
 | 2 | Every other route returns `401` without a token; `/` and discovery are the only other public routes | device |
 | 3 | `screen_set` of 5 rows matches the panel; reboot restores it (two-slot store) | device + human |
 | 4 | `row_update` changes one value without flicker | device + human |
@@ -262,6 +263,11 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G11 | HA unconfigured on the accepted unit | **met** — configured and exercised on the accepted unit; the F14 crash found on the first call is fixed and re-verified |
 | G12 | Offline/unknown value shows `-`, not an em dash `—` | **accepted deviation** — the baked Montserrat fonts lack the em dash; widening the font range costs flash (M10 known gap) |
 | G13 | An MCP `tools/call` `ask` parks the single `esp_http_server` worker for up to 25 s | **met** — `mcp_post()` classifies the request once and clones only `tools/call` `ask`/`wait_for_answer` with `httpd_req_async_handler_begin()`, copying the id/arguments before the body is freed; a 6 KB task runs the unchanged tool and the shared `cyd_mcp_tool_response()` builds the same envelope. Every other method/tool stays synchronous, and a failed begin falls back to sync. Device-verified: `/health`, `tools/list` and `/debug/screen.ppm` answered mid-ask, and a second ask was rejected in 0.28 s. [AUDIT.md](AUDIT.md) F16, [MCP-API.md](MCP-API.md) |
+| G14 | `/debug/*` shipped in production firmware | **met** — `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS` (default `n`) compiles the handlers, gates and routes out; a release image registers none (F-2) |
+| G15 | MCP heap guard bypassed by an escaped tool name | **met** — decoded-name re-check in `mcp.c` plus the parsed-name `503` in `mcp_post()`; host test with `screen\u005fset` (F-1) |
+| G16 | Unbounded concurrent blocking waits | **met** — one atomic waiter slot; a second wait gets `503` (F-3) |
+| G17 | `/health` fingerprinted the build to unauthenticated hosts | **met** — public body is `{ok,uptime}`; detail is behind the gate (F-5) |
+| G18 | Secret scan missed a bare 32-hex device token | **met** — token-shape and exact-32-hex rules, hash/test-vector safe (F-6) |
 
 ## Risks
 

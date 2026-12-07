@@ -75,10 +75,11 @@ discovery). Everything else — every `/api/*`, `POST /mcp` and `/debug/*`, plus
 the gate, which compares `Authorization: Bearer <device-token>` before route dispatch. `GET /mcp` is
 `405`, not an open listing. An unauthenticated unknown path gets `401`, so route existence is not
 exposed; an authenticated unknown path gets `404`. A route registered outside the gate is a security
-defect.
+defect. `/debug/*` exists only in a development build: `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS` (default
+`n`) compiles its handlers, gates and routes out of a release image.
 *Kept by:* `net/httpd.c` wraps every non-public handler in the `GATED` macro; [D14](decisions/D14-intentional-public-routes.md)
 records why these three are public. Public routes return no state or credential (the landing page is
-static; discovery names paths and the tool count only).
+static; `/health` is `{ok,uptime}`; discovery names paths and the tool count only).
 
 **I9 — HA and device secrets live only in NVS.** The HA long-lived token, the device API token and
 the WiFi password are written by the serial console into NVS. They are never compiled in, never
@@ -95,10 +96,13 @@ and `ha_config_get` has no token field; review of any log statement touching con
 `/api/events/wait` parks on the event sequence. Every surface that can start one clones the request
 with `httpd_req_async_handler_begin()`, hands it to a short-lived task, and returns the worker
 immediately: the three **REST** routes and an **MCP** `tools/call` for `ask` or `wait_for_answer`. The
-per-call window is ≤ 25 s; the prompt itself lives ≤ 5 min.
+per-call window is ≤ 25 s; the prompt itself lives ≤ 5 min. **At most one blocking wait runs at a
+time:** the handlers take a single atomic waiter slot and a second wait is refused with
+`503 {"error":"another blocking wait is in progress"}` rather than parking another 6 KB task.
 *Kept by:* `events.c` owns the one semaphore; `httpd.c`'s `run_tool_async()`, `events_wait_async()`
-and `mcp_defer()` own the clone and always call `httpd_req_async_handler_complete()`. The async task
-sends exactly one response, success or error. Concurrent `ask`s no longer consume the worker pool on
+and `mcp_defer()` own the clone and always call `httpd_req_async_handler_complete()`, and each takes
+and releases the slot from `httpd_helpers.h` (`cyd_wait_slot_take/release`). The async task sends
+exactly one response, success or error. Concurrent `ask`s no longer consume the worker pool on
 either surface.
 
 **I11 — HA polling uses per-entity reads only.** Every poll is `GET /api/states/<entity_id>`, at most

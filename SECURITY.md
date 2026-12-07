@@ -26,7 +26,10 @@ and — through HA — do anything that particular HA token is allowed to do.
 
 | Control | What it does |
 |---|---|
-| **Bearer token on every route except three public ones** | One gate in front of the HTTP surface (I8). Exactly `GET /health`, `GET /` (static landing page) and `GET /.well-known/mcp.json` (discovery) are public ([D14](docs/decisions/D14-intentional-public-routes.md)); everything else, including the catch-all, is gated and the token compare is constant-time. A route registered outside it is a defect. |
+| **Bearer token on every route except three public ones** | One gate in front of the HTTP surface (I8). Exactly `GET /health`, `GET /` (static landing page) and `GET /.well-known/mcp.json` (discovery) are public ([D14](docs/decisions/D14-intentional-public-routes.md)); everything else, including the catch-all, is gated and the token compare is constant-time. A route registered outside it is a defect. `/health` returns only `{"ok":true,"uptime":…}`; firmware/IP/heap/HA detail moved behind the gate (`device_status`) so an unauthenticated host cannot fingerprint the build. |
+| **Debug endpoints are compiled out of release images** | `/debug/screen.ppm` and `/debug/click` are wrapped in `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, default `n` in [`firmware/sdkconfig.defaults`](firmware/sdkconfig.defaults). A release image registers no `/debug/*` route, so a token holder cannot replay a tap, trigger an HA action, self-answer an `ask` prompt or dump the framebuffer. A development build may opt in (docs/DEVELOPMENT.md); that build is not a release. |
+| **Heap guard checks the decoded tool name** | The transport's pre-scan matches the literal quoted tool name, which a JSON escape (`screen\u005fset`) evades. `mcp.c` re-checks `cyd_tool_is_heavy()` and `cyd_heap_guard_admit()` on the decoded name at the shared response chokepoint, and `mcp_post()` returns the same structured `503` the pre-scan does, so REST and MCP are symmetric. |
+| **One blocking wait at a time** | `ask`/`wait_for_answer` and `/api/events/wait` take a single atomic waiter slot before cloning the request. A second concurrent wait is refused with `503 {"error":"another blocking wait is in progress"}` instead of parking another 6 KB task; the device has one pending prompt anyway. |
 | **Plain HTTP on a trusted LAN** | Deliberate; TLS is absent because the ESP32 has no PSRAM and a server handshake does not fit (D07). Not safe on an untrusted network. |
 | **Secrets only in NVS** | WiFi password, HA long-lived token and device API token are written over the serial console, never compiled in, never in the repo, never in a screen document (I9). |
 | **Bounded parsing** | Fixed buffers, in-place JSON cursor, 4 KB request cap, 3 KB screen cap, 8 rows. Malformed or oversized input is rejected with `400`, not partially applied (I3). |
@@ -61,9 +64,10 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
 - **No TLS.** Measured constraint, not laziness: a TLS handshake needs roughly 40 KB of heap the
   board does not have. Revisit only on a PSRAM (ESP32-S3) variant.
 - **Three public routes.** `/health`, `/` and `/.well-known/mcp.json` are intentionally
-  unauthenticated so a human and an agent can discover the device before they have a token. They
-  return liveness, a static page and the endpoint/protocol/tool count — no state and no credential.
-  The catch-all is gated, so an unauthenticated caller cannot enumerate routes.
+  unauthenticated so a human and an agent can discover the device before they have a token.
+  `/health` now returns only `{ok,uptime}` (no firmware version, IP, heap or WiFi state); discovery
+  returns the endpoint/protocol/auth/tool count. No state and no credential. The catch-all is gated,
+  so an unauthenticated caller cannot enumerate routes.
 - **Long-lived HA token in NVS.** NVS is not encrypted in v1. Anyone who can read flash can read the
   token. Mitigation is HA-side: issue a token scoped to the entities the panel uses, and revoke it if
   the device is lost.
@@ -80,7 +84,11 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
   Both land in NVS. Do not echo them into shell history if you can avoid it, and never paste them into
   an agent prompt.
 - The repository contains **placeholders only**: `<ssid>`, `<ha-token>`, `<device-token>`.
-- CI runs `npm run check:secrets`. If it flags anything, treat it as a real finding.
+- CI runs `npm run check:secrets`. It covers private keys, cloud/forge tokens, the HA JWT shape,
+  real-value provisioning lines, `Bearer <16-64 hex>` values, a `device_token` field and any bare
+  **exactly 32-hex** string (the generated device-token shape). Hashes (40/64 hex) and the 34-digit
+  model fixture do not match, so the rule does not cry wolf on test vectors; a 32-hex string in prose
+  still should be treated as a token. If the scan flags anything, treat it as a real finding.
 - HA can also be configured at runtime with `ha_config_set` / `POST /api/ha/config`. The token is
   write-only: `ha_config_get` returns only `hasToken`. To rotate, call it with the new token (or
   re-provision the serial line), then revoke the old token in Home Assistant. There is no way to read

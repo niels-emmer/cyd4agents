@@ -136,6 +136,13 @@ typedef struct {
 // captured (F15). The capture therefore gets its own, larger task, and the worker returns at once.
 #define ASYNC_PPM_STACK 14336
 
+// F-3: at most one blocking wait may be in flight. Each wait clones a request and parks a 6 KB task
+// for up to 25 s; several at once approach the board's free heap, and the device has one pending
+// prompt anyway. The gate is one atomic word so the claim cannot race between HTTP worker tasks.
+// A second wait is refused with a structured 503 instead of allocating another task.
+static volatile int s_wait_slot;
+static const char *wait_busy_error(void) { return "another blocking wait is in progress"; }
+
 // Runs one API tool and sends exactly one response. Shared by the sync path and both async tasks.
 static void respond_tool(httpd_req_t *req, const char *tool, const char *args, size_t len) {
     if (cyd_tool_is_heavy(tool) && !cyd_heap_guard_admit(tool)) {
@@ -166,6 +173,7 @@ static void async_tool_task(void *arg) {
     // Always complete, even when the send above failed because the client went away. Completing an
     // already-disconnected request is valid; skipping it would leak the handler/socket.
     httpd_req_async_handler_complete(job->req);
+    cyd_wait_slot_release(&s_wait_slot);
     free(job);
     vTaskDelete(NULL);
 }
@@ -174,11 +182,16 @@ static void async_tool_task(void *arg) {
 // async task (or has been sent synchronously on a fallback), so the worker never sends a second
 // body for the same request.
 static esp_err_t run_tool_async(httpd_req_t *req, const char *tool, char *args, size_t len) {
+    if (!cyd_wait_slot_take(&s_wait_slot)) {
+        free(args);
+        return send_error(req, "503 Service Unavailable", wait_busy_error());
+    }
     httpd_req_t *copy = NULL;
     const esp_err_t begun = httpd_req_async_handler_begin(req, &copy);
     if (begun != ESP_OK) {
         // No clone exists, so the original request is still ours to answer.
         free(args);
+        cyd_wait_slot_release(&s_wait_slot);
         return send_error(req, "500 Internal Server Error", "async handler unavailable");
     }
     async_tool_t *job = malloc(sizeof(*job));
@@ -186,6 +199,7 @@ static esp_err_t run_tool_async(httpd_req_t *req, const char *tool, char *args, 
         send_error(copy, "500 Internal Server Error", "out of memory");
         httpd_req_async_handler_complete(copy);
         free(args);
+        cyd_wait_slot_release(&s_wait_slot);
         return ESP_OK;
     }
     job->req = copy;
@@ -199,6 +213,7 @@ static esp_err_t run_tool_async(httpd_req_t *req, const char *tool, char *args, 
         httpd_req_async_handler_complete(copy);
         free(args);
         free(job);
+        cyd_wait_slot_release(&s_wait_slot);
         return ESP_OK;
     }
     return ESP_OK;
@@ -224,19 +239,25 @@ static void async_wait_task(void *arg) {
     snprintf(args, sizeof(args), "{\"afterSeq\":%ld}", job->after);
     respond_tool(job->req, "events_get", args, strlen(args));
     httpd_req_async_handler_complete(job->req);
+    cyd_wait_slot_release(&s_wait_slot);
     free(job);
     vTaskDelete(NULL);
 }
 
 static esp_err_t events_wait_async(httpd_req_t *req, long after, long timeout) {
+    if (!cyd_wait_slot_take(&s_wait_slot)) {
+        return send_error(req, "503 Service Unavailable", wait_busy_error());
+    }
     httpd_req_t *copy = NULL;
     if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
+        cyd_wait_slot_release(&s_wait_slot);
         return send_error(req, "500 Internal Server Error", "async handler unavailable");
     }
     async_wait_t *job = malloc(sizeof(*job));
     if (job == NULL) {
         send_error(copy, "500 Internal Server Error", "out of memory");
         httpd_req_async_handler_complete(copy);
+        cyd_wait_slot_release(&s_wait_slot);
         return ESP_OK;
     }
     job->req = copy;
@@ -247,6 +268,7 @@ static esp_err_t events_wait_async(httpd_req_t *req, long after, long timeout) {
         send_error(copy, "500 Internal Server Error", "out of memory");
         httpd_req_async_handler_complete(copy);
         free(job);
+        cyd_wait_slot_release(&s_wait_slot);
     }
     return ESP_OK;
 }
@@ -279,12 +301,11 @@ static bool query_value(httpd_req_t *req, const char *key, char *out, size_t cap
 // --- health ------------------------------------------------------------------------------------
 
 static esp_err_t health_get(httpd_req_t *req) {
-    char body[256];
-    snprintf(body, sizeof(body),
-             "{\"fw\":\"%s\",\"ip\":\"%s\",\"heap\":%u,\"wifi\":%s,\"uptime\":%lu}",
-             CYD_FW_VERSION, cyd_wifi_ip_string() != NULL ? cyd_wifi_ip_string() : "",
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-             cyd_wifi_ip_string() != NULL ? "true" : "false",
+    // Public liveness only (D14/F-5): do not fingerprint unauthenticated hosts with the firmware
+    // version, IP, heap or WiFi state. `ok` says the HTTP server is up; `uptime` proves it is the
+    // same boot. All detailed telemetry is behind the bearer gate via device_status.
+    char body[64];
+    snprintf(body, sizeof(body), "{\"ok\":true,\"uptime\":%lu}",
              (unsigned long)(esp_timer_get_time() / 1000000));
     return send_json(req, "200 OK", body);
 }
@@ -328,6 +349,7 @@ static void async_mcp_task(void *arg) {
     // Always complete, even when the client disconnected and the send above failed: skipping it
     // would leak the handler/socket, and completing an already-closed request is valid.
     httpd_req_async_handler_complete(job->req);
+    cyd_wait_slot_release(&s_wait_slot);
     free(job);
     vTaskDelete(NULL);
 }
@@ -336,11 +358,21 @@ static void async_mcp_task(void *arg) {
 // ESP_FAIL only while the original request is still ours to answer, so mcp_post() can fall back to
 // the synchronous dispatcher and behaviour is never worse.
 static esp_err_t mcp_defer(httpd_req_t *req, const cyd_mcp_call_t *call) {
+    if (!cyd_wait_slot_take(&s_wait_slot)) {
+        // Answer on the original request (still ours) and report it handled, so mcp_post() does
+        // not fall back to the synchronous path that would park the worker for 25 s anyway.
+        send_error(req, "503 Service Unavailable", wait_busy_error());
+        return ESP_OK;
+    }
     async_mcp_t *job = malloc(sizeof(*job));
-    if (job == NULL) return ESP_FAIL;
+    if (job == NULL) {
+        cyd_wait_slot_release(&s_wait_slot);
+        return ESP_FAIL;
+    }
     char *args = malloc(call->arguments_len + 1);
     if (args == NULL) {
         free(job);
+        cyd_wait_slot_release(&s_wait_slot);
         return ESP_FAIL;
     }
     memcpy(args, call->arguments, call->arguments_len);
@@ -355,6 +387,7 @@ static esp_err_t mcp_defer(httpd_req_t *req, const cyd_mcp_call_t *call) {
     if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
         free(args);
         free(job);
+        cyd_wait_slot_release(&s_wait_slot);
         return ESP_FAIL;
     }
     job->req = copy;
@@ -365,6 +398,7 @@ static esp_err_t mcp_defer(httpd_req_t *req, const cyd_mcp_call_t *call) {
         httpd_req_async_handler_complete(copy);
         free(args);
         free(job);
+        cyd_wait_slot_release(&s_wait_slot);
     }
     return ESP_OK;
 }
@@ -416,6 +450,13 @@ static esp_err_t mcp_post(httpd_req_t *req) {
     // route persists in brightness_post; `ok` is the streamed call's success, not a buffer scan.
     cyd_mcp_call_t call;
     if (cyd_mcp_tool_call(body, len, &call)) {
+        // The raw quoted-name pre-scan above can be evaded with a JSON escape (screen\u005fset only
+        // looks like "screen_set" after decoding). Re-check the guard on the decoded name before a
+        // heavy tool runs; a refusal keeps the same structured 503 the pre-scan produces.
+        if (cyd_tool_is_heavy(call.name) && !cyd_heap_guard_admit(call.name)) {
+            free(body);
+            return send_error(req, "503 Service Unavailable", cyd_heap_guard_error());
+        }
         long brightness = -1;
         const bool mirror_brightness = cyd_mcp_brightness_percent(body, len, &brightness);
         cyd_status_note_agent_call();
@@ -656,6 +697,12 @@ static esp_err_t ha_config_post(httpd_req_t *req) {
 }
 
 // --- development capture -----------------------------------------------------------------------
+//
+// OFF in release images. CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS is default n in sdkconfig.defaults; a
+// development build sets it to y (docs/DEVELOPMENT.md). /debug/click can impersonate a human tap,
+// including answering the device's own ask, so it must never ship; /debug/screen.ppm exposes the
+// whole framebuffer. When disabled, neither the handlers nor the routes exist in the image.
+#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
 
 static httpd_req_t *s_capture_req;
 static volatile bool s_ppm_busy;
@@ -721,13 +768,17 @@ static esp_err_t screen_ppm(httpd_req_t *req) {
     return ESP_OK;
 }
 
+#endif  // CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
+
 // --- system ------------------------------------------------------------------------------------
 
 static esp_err_t device_get(httpd_req_t *req) {
     return run_tool(req, "device_status", NULL, 0);
 }
 
-// Development/test hook: behave as if the human tapped a row (executed on the LVGL task).
+#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
+// Development/test hook: behave as if the human tapped a row (executed on the LVGL task). Compiled
+// out of release images with the rest of /debug/* (F-2).
 static esp_err_t debug_click(httpd_req_t *req) {
     size_t len = 0;
     char *body = read_body(req, &len);
@@ -740,6 +791,7 @@ static esp_err_t debug_click(httpd_req_t *req) {
     }
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
+#endif  // CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
 
 static esp_err_t brightness_post(httpd_req_t *req) {
     size_t len = 0;
@@ -824,8 +876,10 @@ GATED(ha_config_get)
 GATED(ha_config_post)
 GATED(device_get)
 GATED(brightness_post)
+#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
 GATED(screen_ppm)
 GATED(debug_click)
+#endif
 // The catch-all is gated too (F6): every non-/health route passes the bearer gate. An
 // unauthenticated unknown path therefore gets 401; an authenticated one gets 404. This is a
 // normalised gated 404 rather than the old public alias/404 that exposed route existence.
@@ -857,8 +911,10 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/scenes", .method = HTTP_GET, .handler = scenes_get_gated},
     {.uri = "/api/device", .method = HTTP_GET, .handler = device_get_gated},
     {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
+#if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
     {.uri = "/debug/screen.ppm", .method = HTTP_GET, .handler = screen_ppm_gated},
     {.uri = "/debug/click", .method = HTTP_POST, .handler = debug_click_gated},
+#endif
     {.uri = "/*", .method = HTTP_ANY, .handler = not_found_gated},
 };
 

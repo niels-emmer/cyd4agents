@@ -348,6 +348,24 @@ bool cyd_mcp_deferred_call(const char *body, size_t len, cyd_mcp_call_t *call) {
 // and the same error message fallback. `id` is already validated JSON (a raw span).
 static int tool_response_emit(const char *id, const char *name, const char *arguments,
                               size_t arguments_len, cyd_mcp_emit_fn emit, void *ctx, bool *ok) {
+    // F-1: the transport's earlier scan looks for a literal quoted tool name in the body, which a
+    // JSON escape evades (`screen\u005fset` decodes to `screen_set`). Re-check the heap guard on the
+    // *decoded* name here, the one chokepoint both the buffer and streaming paths share, so the
+    // guard is symmetric with the REST mirror. A refusal is the same structured guard message as
+    // the HTTP 503, carried as a tool error in the JSON-RPC result.
+    if (cyd_tool_is_heavy(name) && !cyd_heap_guard_admit(name)) {
+        char head[160];
+        const int head_len = snprintf(head, sizeof(head),
+                                      "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":"
+                                      "\"text\",\"text\":\"",
+                                      id);
+        if (head_len > 0 && (size_t)head_len < sizeof(head)) emit(ctx, head, (size_t)head_len);
+        emit_escaped(emit, ctx, cyd_heap_guard_error());
+        static const char tail[] = "\"}],\"isError\":true}}";
+        emit(ctx, tail, sizeof(tail) - 1);
+        if (ok != NULL) *ok = false;
+        return 200;
+    }
     char *result = malloc(4096);
     if (result == NULL) {
         char reply[128];
