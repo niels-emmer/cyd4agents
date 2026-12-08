@@ -9,6 +9,7 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 | # | Date | Decision |
 |---|---|---|
+| [D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md) | 2026-12-07 | Tap-path HA calls are queued to the HA worker, off the LVGL task (fixes H2) |
 | [D16](decisions/D16-lvgl-clib-malloc.md) | 2026-12-07 | LVGL allocates from the ESP-IDF heap, not a fixed 64 KB built-in pool |
 | [D15](decisions/D15-ha-scenes-fixed-template.md) | 2026-12-06 | `ha_scenes` lists all scenes via one fixed `/api/template` request (amends I11 for on-demand listing) |
 | [D14](decisions/D14-intentional-public-routes.md) | 2026-12-06 | Three intentional public routes: `/health`, `/` landing and `/.well-known/mcp.json` discovery |

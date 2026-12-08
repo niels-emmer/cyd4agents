@@ -296,43 +296,6 @@ function showConnection({ ip = null, token = null, demo = false }) {
   }
 }
 
-// ---------------------------------------------------------------- step flow
-
-/**
- * Highlight Step 2 and bring it into view when it is not already fully visible. Both steps sit side
- * by side on a desktop, so nothing scrolls there; on a phone it moves the form under the reader's eyes.
- */
-function revealSetup({ focus = false } = {}) {
-  const card = $("setup");
-  if (!card) return;
-  card.classList.add("is-active");
-  const box = card.getBoundingClientRect();
-  const header = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
-  if (box.top < header || box.bottom > window.innerHeight) {
-    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    card.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-  }
-  if (focus) $("setup-ssid")?.focus({ preventScroll: true });
-}
-
-/** The installer reported a finished write: flip the step states and continue to Step 2. */
-function markFlashed() {
-  const installState = $("install-state");
-  if (installState) {
-    installState.textContent = "Flashed";
-    installState.classList.add("is-done");
-  }
-  const setupState = $("setup-step-state");
-  if (setupState) {
-    setupState.textContent = "Next";
-    setupState.classList.add("is-done");
-  }
-  $("rail-install")?.classList.remove("current");
-  $("rail-setup")?.classList.add("current");
-  setStatus("Firmware flashed. Add your network here — the board needs it to come online.", "ok");
-  revealSetup({ focus: true });
-}
-
 // ---------------------------------------------------------------- serial provisioning
 
 async function provision(payload) {
@@ -464,29 +427,6 @@ function initPage() {
       copyText(source.textContent, button);
     });
   }
-
-  // Step 2 is the labelled continuation of the install card: the button below Step 1 jumps to the
-  // form and puts the cursor in the first field.
-  $("next-step")?.addEventListener("click", (event) => {
-    event.preventDefault();
-    try {
-      history.replaceState(null, "", "#setup");
-    } catch {
-      /* file:// or a locked-down embed: the scroll and focus below still work */
-    }
-    revealSetup({ focus: true });
-  });
-
-  // esp-web-tools runs the installer in a modal it appends to <body> and dispatches a bubbling
-  // `closed` event when that dialog goes away. It exposes no public finish event, so read its
-  // install state defensively; if that ever changes, the Next button remains the path to Step 2.
-  document.addEventListener("closed", (event) => {
-    try {
-      if (event.target?._installState?.state === "finished") markFlashed();
-    } catch {
-      /* unknown installer internals: leave the flow to the Next button */
-    }
-  });
 
   if (new URLSearchParams(window.location.search).get("demo") === "1") {
     // A token assembled at runtime so the repository never carries a 32-hex literal.

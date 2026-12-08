@@ -28,6 +28,11 @@ static const char *const FIXTURES[] = {
     "sim/fixtures/message.json",
     "sim/fixtures/status-modal.json",
     "sim/fixtures/dashboard.json",
+    "sim/fixtures/entity.json",
+    "sim/fixtures/entity-light-modal.json",
+    "sim/fixtures/entity-modal.json",
+    "sim/fixtures/entity-select-modal.json",
+    "sim/fixtures/entity-number-modal.json",
 };
 
 static bool find_screen(const char *document, size_t len, const char **start, size_t *span_len) {
@@ -68,6 +73,7 @@ int main(void) {
     bool saw_multi = false;
     bool saw_scene = false;
     bool saw_message = false;
+    bool saw_entity = false;
 
     const int count = (int)(sizeof(FIXTURES) / sizeof(FIXTURES[0]));
     for (int i = 0; i < count; i++) {
@@ -121,6 +127,9 @@ int main(void) {
                 case CYD_ROW_MESSAGE:
                     saw_message = true;
                     break;
+                case CYD_ROW_ENTITY:
+                    saw_entity = true;
+                    break;
             }
         }
     }
@@ -139,6 +148,7 @@ int main(void) {
     CHECK(saw_multi);
     CHECK(saw_scene);
     CHECK(saw_message);
+    CHECK(saw_entity);
 
     TEST_SUMMARY();
 }

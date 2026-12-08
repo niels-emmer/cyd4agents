@@ -139,7 +139,7 @@ http://<cyd-ip>/mcp        Authorization: Bearer <device-token>
 
 Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth, DHCP hostname and tool count before a client has a token).
 
-Once connected, the **19 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 9-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
+Once connected, the **20 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 10-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
 
 **Claude Code**
 
@@ -205,7 +205,7 @@ After that:
 - **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`.
 - **Scenes are discoverable.** `ha_scenes` lists every scene so your agent can offer them without guessing entity ids; `ha_call` invokes any service.
 
-Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-19-tools).
+Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-20-tools).
 
 ## Themes
 

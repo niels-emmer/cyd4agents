@@ -1,0 +1,14 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 76, "ssid": "home" },
+  "screen": {
+    "title": "Office",
+    "theme": "slate",
+    "rows": [
+      { "id": "lamp", "type": "entity", "label": "Desk lamp", "entity": "light.desk", "value": "on", "tone": "ok" },
+      { "id": "blind", "type": "entity", "label": "Blind", "entity": "cover.office_blind", "value": "closed", "tone": "muted" },
+      { "id": "mode", "type": "entity", "label": "Mode", "entity": "input_select.office_mode", "options": ["Work", "Focus", "Off"], "value": "Focus", "tone": "ok" },
+      { "id": "volume", "type": "entity", "label": "Volume", "entity": "number.office_volume", "min": 0, "max": 100, "step": 5, "value": "40" },
+      { "id": "scene", "type": "entity", "label": "Good night", "entity": "scene.good_night", "value": "2026-12-07T19:24:24.9140" }
+    ]
+  }
+}

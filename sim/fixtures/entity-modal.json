@@ -1,0 +1,12 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": true, "heap": 75, "ssid": "home" },
+  "entityModal": "tv",
+  "screen": {
+    "title": "Living room",
+    "theme": "slate",
+    "rows": [
+      { "id": "tv", "type": "entity", "label": "Living room TV", "entity": "media_player.living_room", "value": "playing", "tone": "ok" },
+      { "id": "hint", "type": "status", "label": "Tap the row", "value": "opens the sheet", "tone": "muted" }
+    ]
+  }
+}

@@ -47,8 +47,8 @@ So the inversion is the product. It is affordable because the host-facing protoc
   arbitrary document tree.
 - **MCP is a thin dispatcher.** `tools/list` is a `const char[]` in flash; `tools/call` parses the
   envelope and a per-tool handler writes a bounded response. There is no schema engine, no session
-  state and no SSE stream to keep open. The listing is self-describing (19 tools with descriptions
-  and input schemas), so the flash string is ~14.8 KB and the response buffer is 16 KB.
+  state and no SSE stream to keep open. The listing is self-describing (20 tools with descriptions
+  and input schemas), so the flash string is ~16 KB and the response buffer is 16 KB.
 - **Deleting WebSocket frees more than the server needs.** The prior firmware spent ~27 KB of static
   DRAM on a WS frame reader, four WS send buffers and the serial host link. The on-device server adds
   ~14 KB static, and LVGL draws from the same heap instead of reserving its 64 KB built-in pool
@@ -64,14 +64,14 @@ the last screen before the network even starts.
 | Path | Responsibility |
 |---|---|
 | `main/app_main.c` | Init order as built: NVS → display → touch → capture → status LED → token → model → events → HA config → SPIFFS store mount → LVGL UI → serial provisioning task → restore cached screen (or compiled welcome) → TCP/IP stack (`cyd_net_init()`, I15) → WiFi station (skipped without credentials) → HTTP server → HA poller task (only when the station started) → heartbeat task. The panel restores before the network, and lwIP exists even when there is no station, so an unprovisioned board serves nothing but stays up instead of resetting. |
-| `main/app.c` | Compiled welcome and ready screens; row actions (action/toggle/stepper/status), plus the thermostat Apply and scene-tap callbacks the renderer invokes; the dev-only `POST /debug/click` deferred tap (including thermostat/status pseudo ids); "agent replaced the screen" flag. |
+| `main/app.c` | Compiled welcome and ready screens; row actions (action/toggle/stepper/status), plus the thermostat Apply and scene-tap callbacks the renderer invokes. UI-initiated HA calls are dispatched with `cyd_ha_call_async()` so no tap blocks the LVGL task; the optimistic model update and tap event happen first. Also the dev-only `POST /debug/click` deferred tap (including thermostat/status pseudo ids) and the "agent replaced the screen" flag. |
 | `main/include/board.h` | Pin definitions, panel geometry, buffer bounds. One place for every hardware constant. |
 | `main/display/` | HSPI bus, ILI9341 init with the CYD/Adafruit power/VCOM/gamma table, backlight PWM, `mirror_flush()` (pixel-level horizontal flip), partial draw buffers ≤ 15 KB, **10 KB LVGL task stack**. |
 | `main/touch/` | XPT2046 on the separate VSPI bus, compile-time raw ranges (per-board; never copy another board's), debounce, panel-relative coordinates, no X mirror. |
-| `main/ui/` | `ui.c` screen lifecycle and all row renderers (status, action, toggle, stepper, divider, and the dashboard rows climate, multi_status, scene_bar, message), the `ask` modal, the thermostat sheet, the device-status sheet, a transient toast, the alert banner, status strip, an opt-in title bar (off by default), and status-line updates. A change signature gates every sync so the 2 s heartbeat does not redraw a static screen. `theme.h` the three preset token sets (slate default, paper, contrast) with per-preset colours, spacing, fonts and touch targets; `ui_logic.h` the pure clamp/modal-geometry/scene-slot/message/uptime helpers the host tests exercise; `capture.c` the flush hook that streams a PPM for the development-only `/debug/screen.ppm`. Owns every rectangle. |
-| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching (status, action, toggle, stepper, divider, plus the dashboard rows climate, multi_status, scene_bar and message), the poller setters, semantic screen equality for the `screen_set` no-op, and the `theme` enum; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`. |
+| `main/ui/` | `ui.c` screen lifecycle and all row renderers (status, action, toggle, stepper, divider, and the dashboard rows climate, multi_status, scene_bar, message, entity), the `ask` modal, the thermostat sheet, the entity action sheet, the device-status sheet, a transient toast, the alert banner, status strip, an opt-in title bar (off by default), and status-line updates. A change signature gates every sync so the 2 s heartbeat does not redraw a static screen. `theme.h` the three preset token sets (slate default, paper, contrast) with per-preset colours, spacing, fonts and touch targets; `ui_logic.h` the pure clamp/modal-geometry/scene-slot/message/uptime helpers the host tests exercise; `capture.c` the flush hook that streams a PPM for the development-only `/debug/screen.ppm`. Owns every rectangle. |
+| `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching (status, action, toggle, stepper, divider, plus the dashboard rows climate, multi_status, scene_bar, message and entity), the poller setters, semantic screen equality for the `screen_set` no-op, and the `theme` enum; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`; `entity.c` the pure entity-row rules (domain whitelist/inference, the fixed action → HA-service table behind the sheet, live-state tone, number stepping and service bodies), host-tested by `tests/test_entity.c`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
-| `main/net/` | `wifi.c` the idempotent `cyd_net_init()` (lwIP + default event loop, I15), NVS credentials, the DHCP hostname, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server` (refuses to start without lwIP), the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 19 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller and the one fixed `ha_scenes` template; `provision.c` serial NVS lines (`CYDPROV` JSON, legacy `CYDWIFI`/`CYDHA`/`CYDTOKEN`, `CYDRESTART`) and the device token, with `provision_json.c` holding the pure, host-tested parser and the 1024-byte line buffer. |
+| `main/net/` | `wifi.c` the idempotent `cyd_net_init()` (lwIP + default event loop, I15), NVS credentials, the DHCP hostname, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server` (refuses to start without lwIP), the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 20 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller, the fixed `ha_scenes`/`ha_entities` templates and the bounded FIFO / 8 KB worker that also drains the non-blocking tap path; `provision.c` serial NVS lines (`CYDPROV` JSON, legacy `CYDWIFI`/`CYDHA`/`CYDTOKEN`, `CYDRESTART`) and the device token, with `provision_json.c` holding the pure, host-tested parser and the 1024-byte line buffer. |
 | `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). |
 | `main/status/` | `status.c` state-driven RGB status LED (active-low, refreshed by a timer from WiFi/HA/prompt/agent state, no polling task), the persisted backlight percent (NVS, restored after display init), and the heap guard (`cyd_heap_guard_admit`/`error`, the freeze thresholds). |
 | `json.c`, `args.c` | The bounded JSON cursor and top-level argument lookups shared by the model, MCP and REST paths. |
@@ -123,24 +123,35 @@ The prompt also has a 5-minute lifetime after which it auto-cancels and the pane
    status/toggle rows, climate rows and each entity-bound `multi_status` item.
 3. The state string is copied into the row via `cyd_model_set_row_value()` (status rows) or
    `cyd_model_set_row_on()` (toggle rows); a climate row is filled by `cyd_model_set_row_climate()`
-   (current/target temperature, unit and the min/max/step range), and a `multi_status` item by
-   `cyd_model_set_row_item_value()` (its named attribute, else the entity state). Each setter bumps
+   (current/target temperature, unit and the min/max/step range), an `entity` row by
+   `cyd_model_set_row_entity()` (live state, numeric value, tone and on flag), and a `multi_status`
+   item by `cyd_model_set_row_item_value()` (its named attribute, else the entity state). Each setter bumps
    `rev` only when a value actually changed, so LVGL redraws only that row. `ha_states` can also
    return a fixed attribute subset (`friendly_name`, `unit_of_measurement`, `current_temperature`,
    `brightness`, `temperature`, `min_temp`, `max_temp`, `target_temp_step`) and can read any named
    entity directly; the poller itself uses the state string, the climate attributes and, for a
    `multi_status` item, one named attribute.
-4. A tap on a `toggle`/`stepper`/HA `action` sends `POST /api/services/<domain>/<service>` with
-   `{"entity_id": …}` and optional data, after validating the components' charsets, then emits an
-   event.
+4. A tap on a `toggle`/`stepper`/HA `action`/scene button/thermostat Apply/entity-sheet button validates the components,
+   writes its event and optimistic model update, then **queues** `POST /api/services/<domain>/<service>`
+   (with `{"entity_id": …}` and optional data) on the bounded FIFO drained by the 8 KB `ha_http`
+   worker and returns to the renderer immediately. A transport failure raises a deferred toast; the
+   poller reconciles. The LVGL task never holds its lock across the request (I16). Only the MCP/REST
+   surfaces call the blocking `cyd_ha_call()`.
 5. A failed poll marks HA `down`; bound rows render `-` with a red dot and retries back off. Recovery
    is automatic and visible in `device_status.ha`.
 6. The endpoint can be reconfigured at runtime (`ha_config_get`/`ha_config_set` or
    `GET`/`POST /api/ha/config`); the token is write-only and the poller starts if it was idle.
-7. `ha_scenes` is separate from the poller: on demand it sends **one fixed** `POST /api/template`
-   (no caller input) and parses `entity_id|name` lines out of a 4 KB capture, returning at most 48
-   scenes or a structured `503` (I11 as amended by [D15](decisions/D15-ha-scenes-fixed-template.md)).
-   It is never scheduled and never fetches the dump.
+7. `ha_scenes` and `ha_entities` are separate from the poller: on demand each sends **one fixed**
+   `POST /api/template` (no caller input; the entities one embeds a whitelisted domain literal in a
+   compile-time table) and parses `entity_id|name` (scenes) or `entity_id|state|name` (entities) lines
+   out of a 4 KB capture, returning at most 48 entries or a structured `503` (I11 as amended by
+   [D15](decisions/D15-ha-scenes-fixed-template.md)). Neither is ever scheduled and neither fetches
+   the dump.
+8. An `entity` row's sheet is the generic control surface: `entity.c` maps the row's domain to a
+   fixed list of actions (label + HA service), and the renderer draws those buttons — or a -/+
+   stepper for `number`/`input_number`. The action layer applies the optimistic row update and queues
+   `cyd_ha_call_async()` exactly like a toggle; nothing in the sheet can name a service or an entity
+   the row did not already carry.
 
 ## Resource budget (the real constraint)
 
@@ -165,6 +176,7 @@ host protocol was, because there is no PSRAM to borrow from.
 | JSON-RPC / REST response buffer (16 KB, transient per request) | 16 KB heap, freed ([D13](decisions/D13-bounded-transient-allocations.md)) |
 | HA response buffer (2 KB, reused per request) | 2 KB static |
 | HA scene capture (one fixed template, on demand) | 4 KB static ([D15](decisions/D15-ha-scenes-fixed-template.md)) |
+| Tap-path HA job queue (depth 4, drained by the HA worker, allocated once) | ~2.8 KB heap ([D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md)) |
 | Screen model (`cyd_screen_t`, 8 rows) | ~2 KB static |
 | `screen_edit` scratch (one row + the ids seen in a `set`, static so the HTTP worker stack stays small) | ~1 KB static |
 | Event ring (16) + prompt + alerts | ~2 KB static |

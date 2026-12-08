@@ -283,7 +283,9 @@ Check in this order; each has a distinct signature.
    `[a-z0-9_]+` and `entity_id` `[a-z0-9_.]+`; a hyphen or space is rejected before the request.
 
 A failed poll marks HA down and backs off; recovery is automatic. The row must never block the LVGL
-task while HA is slow (I11).
+task while HA is slow (I11). Taps are dispatched asynchronously for the same reason (I16): if a tap
+makes the panel freeze while HA is slow, check that the handler uses `cyd_ha_call_async()` and not
+the blocking `cyd_ha_call()`.
 
 ## Boot reboots in a loop right after `ui: renderer ready`
 
@@ -350,7 +352,8 @@ it looks like a crash deep in FreeRTOS, not in HA code. `EXCVADDR` was a small g
 `0x00b83fc4`, and the device rebooted.
 
 *Fix, and what to check if it recurs:* all HA I/O runs on the dedicated 8 KB `ha_http` task
-(`firmware/main/net/ha.c`); never call `esp_http_client_*` from an HTTP handler or the LVGL task. The
+(`firmware/main/net/ha.c`); never call `esp_http_client_*` from an HTTP handler or the LVGL task. A
+tap only copies its service call onto that worker's queue (`cyd_ha_call_async()`, D17/I16). The
 response body is captured through `HTTP_EVENT_ON_DATA` — `esp_http_client_perform()` reads and
 discards the body, so `esp_http_client_read_response()` after `perform` always returns 0. Treat `null`
 HA attributes (e.g. `brightness` on an off light) as absent. Any HA failure must return a structured

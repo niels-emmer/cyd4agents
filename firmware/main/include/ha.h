@@ -72,6 +72,16 @@ typedef struct {
 esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entity_id,
                       const char *data_json);
 
+// UI-originated service call: copies the call into a bounded queue drained by the HA worker and
+// returns immediately, so an LVGL tap handler never holds its lock across a network request. The
+// job owns its strings, so changing the screen while it is queued cannot invalidate it. `fail_toast`,
+// when non-NULL, is shown asynchronously if the call fails. Returns ESP_OK when queued;
+// ESP_ERR_INVALID_STATE when HA is unconfigured; ESP_ERR_INVALID_ARG on a bad component; or
+// ESP_ERR_NO_MEM/ESP_ERR_TIMEOUT when the worker cannot be created or the queue is full (a dropped
+// tap). Ordering between queued taps is FIFO.
+esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char *entity_id,
+                            const char *data_json, const char *fail_toast);
+
 // Reads one entity's state into `state` (fixed 48-byte field). `attributes`, when non-NULL, receives
 // the fixed attribute subset above.
 esp_err_t cyd_ha_get_state(const char *entity_id, char *state, size_t state_cap);
@@ -107,6 +117,22 @@ int cyd_ha_scenes_json(char *out, size_t cap);
 // hold even "[]". Host-tested directly in tests/test_ha.c.
 int cyd_ha_parse_scene_lines(const char *text, size_t len, char *out, size_t cap);
 
+// Lists every entity in one whitelisted domain (light, switch, fan, cover, lock, media_player,
+// vacuum, scene, select, input_select, number, input_number) through one fixed, caller-input-free
+// POST /api/template (4 KB capture, at most 48 entries). Writes
+// [{"entity":..,"name":..,"state":..}] and returns the count. -1 on a transport failure, a non-2xx
+// status or a missing/unsupported domain; an empty 200 body is a valid empty list (0).
+int cyd_ha_entities_json(const char *domain, int limit, char *out, size_t cap);
+
+// Pure: parses the "entity_id|state|friendly_name" lines the entity template emits. A two-field line
+// ("entity|name") is still accepted. Lines that are empty, lack a separator, carry an invalid entity
+// id or were cut off by a capped capture are skipped. Writes the same array as cyd_ha_entities_json;
+// returns the count (<= limit, <= 48) or -1 if `out` cannot hold even "[]". Host-tested.
+int cyd_ha_parse_entity_lines(const char *text, size_t len, int limit, char *out, size_t cap);
+
+// True when `domain` is one the entity tool and the entity row accept (one whitelist, entity.h).
+bool cyd_ha_entity_domain_allowed(const char *domain);
+
 // Writes [{"entity":..,"state":..,"attrs":{..}}] for an arbitrary entity (direct read) or for the
 // bound rows matching `domain`; both NULL means every bound entity. Returns the number of entries,
 // or -1 when a directly requested entity could not be read (so the caller can return 503).
@@ -117,6 +143,11 @@ int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t
 void cyd_ha_test_set(const char *url, const char *token);
 // Host-test hook: run one poll cycle synchronously (the real poller is a task).
 void cyd_ha_test_poll_once(void);
+// Host-test hooks for the async tap queue: an enqueue performs no I/O; the test drains one job
+// explicitly through the same request path the device worker uses.
+int cyd_ha_test_async_pending(void);
+esp_err_t cyd_ha_test_async_run_one(void);
+void cyd_ha_test_async_reset(void);
 #endif
 
 // 5 s staggered poll of every entity-bound row; updates the model and reports changes. Polls

@@ -7,8 +7,12 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#if !defined(CYD_HA_HOST_TEST)
+#include "freertos/queue.h"
+#endif
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "entity.h"
 #include "json.h"
 #include "model.h"
 #include "nvs.h"
@@ -35,9 +39,32 @@ static char s_token[513];
 static bool s_configured;
 static volatile bool s_up;
 static SemaphoreHandle_t s_lock;
-// Shared /api/states response buffer: every HA request is serialised by s_lock, so one buffer is
-// safe and keeps 2 KB off both the HTTP worker and the poller's stack.
+// Guards s_base_url/s_token/s_configured only. do_http snapshots the endpoint under this lock and
+// releases it before the network call, so a runtime ha_config_set can never race an in-flight
+// request (and a queued tap cannot be torn by a concurrent config change). It is deliberately
+// separate from s_lock: a blocking request holds s_lock while it waits for the worker, so the worker
+// must never take s_lock.
+static SemaphoreHandle_t s_config_lock;
+// Shared /api/states response buffer: every HA request is serialised by the single ha_http worker,
+// so one buffer is safe and keeps 2 KB off both the HTTP worker and the poller's stack.
 static char s_state_body[HA_BODY_MAX];
+// Shared POST /api/template capture for scenes and entities. Requests are serialised by s_lock and
+// the caller blocks until the worker filled it, so one 4 KB buffer covers both, not two.
+static char s_template_body[HA_SCENE_BODY_MAX];
+
+static void config_lock_init(void) {
+    if (s_config_lock == NULL) {
+        s_config_lock = xSemaphoreCreateMutex();
+    }
+}
+
+static void config_lock_take(void) {
+    if (s_config_lock != NULL) xSemaphoreTake(s_config_lock, portMAX_DELAY);
+}
+
+static void config_lock_give(void) {
+    if (s_config_lock != NULL) xSemaphoreGive(s_config_lock);
+}
 
 static bool load_config(void) {
     s_base_url[0] = '\0';
@@ -80,11 +107,16 @@ void cyd_ha_start(void) {
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
     }
+    config_lock_init();
+    config_lock_take();
     s_configured = load_config();
+    config_lock_give();
     if (!s_configured) {
         ESP_LOGW(TAG, "not configured (serial: CYDHA <base-url> <long-lived-token>)");
         return;
     }
+    // Boot-time only: no worker or HTTP task exists yet, so reading the URL without the config lock
+    // is safe. Logging the URL is intended; the token is never logged.
     ESP_LOGI(TAG, "configured base=%s", s_base_url);
 }
 
@@ -177,10 +209,14 @@ static esp_err_t do_http(const char *method, const char *path, const char *body,
                          size_t out_cap, int *status_out) {
     if (out != NULL && out_cap > 0) out[0] = '\0';
     // base (<=96) + path (<=128) + NUL fits in 256; auth: "Bearer " (7) + token (<=512) in 528.
+    // Snapshot the endpoint under the config lock, then release it: a concurrent ha_config_set must
+    // never tear this request, and the lock is never held across the network call.
     char url[256];
-    snprintf(url, sizeof(url), "%s%s", s_base_url, path);
     char auth[528];
+    config_lock_take();
+    snprintf(url, sizeof(url), "%s%s", s_base_url, path);
     snprintf(auth, sizeof(auth), "Bearer %s", s_token);
+    config_lock_give();
 
     ha_capture_t capture = {.out = out, .cap = out_cap, .used = 0, .overflow = false};
     esp_http_client_config_t config = {
@@ -222,9 +258,67 @@ static esp_err_t do_http(const char *method, const char *path, const char *body,
     return result;
 }
 
+// Builds the request pieces once, so the blocking tool path and the fire-and-forget tap path send
+// byte-identical requests (`data_json` may be NULL or an object).
+static void build_service_path(char *path, size_t cap, const char *domain, const char *service) {
+    snprintf(path, cap, "/api/services/%s/%s", domain, service);
+}
+
+static void build_service_body(char *body, size_t cap, const char *entity_id,
+                               const char *data_json) {
+    if (data_json != NULL && data_json[0] == '{') {
+        const size_t entity_len = entity_id != NULL ? strlen(entity_id) : 0;
+        const size_t head = (size_t)snprintf(body, cap, "{\"entity_id\":\"%s\",",
+                                             entity_id != NULL ? entity_id : "");
+        const size_t data_len = strlen(data_json);
+        // A bare "{}" carries no data; merging it would leave a trailing comma, so fall through to
+        // the entity-only body instead.
+        if (data_len > 2 && head + data_len + 1 < cap) {
+            // Skip the data object's leading '{' and close ours with its trailing '}'.
+            memcpy(body + head, data_json + 1, data_len - 2);
+            body[head + data_len - 2] = '}';
+            body[head + data_len - 1] = '\0';
+        } else if (entity_len > 0) {
+            snprintf(body, cap, "{\"entity_id\":\"%s\"}", entity_id);
+        }
+    } else if (entity_id != NULL) {
+        snprintf(body, cap, "{\"entity_id\":\"%s\"}", entity_id);
+    } else {
+        snprintf(body, cap, "{}");
+    }
+}
+
+static bool valid_call_args(const char *domain, const char *service, const char *entity_id) {
+    if (!cyd_ha_valid_name(domain) || !cyd_ha_valid_name(service)) {
+        return false;
+    }
+    if (entity_id != NULL && entity_id[0] != '\0' && !cyd_ha_valid_entity(entity_id)) {
+        return false;
+    }
+    return true;
+}
+
+typedef struct {
+    esp_err_t result;
+    int status;
+} ha_result_t;
+
 #if defined(CYD_HA_HOST_TEST)
-// Host build: no scheduler and no worker task, so run the request inline. The programmable
-// esp_http_client stub in tests/stubs records the URL/headers and returns canned responses.
+// Host build: no scheduler and no worker task, so `request` runs inline. The asynchronous tap path
+// is a tiny array-backed queue drained explicitly by the tests, which keeps the dispatch contract
+// (enqueue does no I/O, a failure maps to a toast) host-testable without FreeRTOS queues.
+#define HA_HOST_QUEUE_LEN 4
+
+typedef struct {
+    char path[128];
+    char body[512];
+    const char *fail_toast;
+} ha_host_job_t;
+
+static ha_host_job_t s_host_queue[HA_HOST_QUEUE_LEN];
+static int s_host_head;
+static int s_host_count;
+
 static esp_err_t request(const char *method, const char *path, const char *body, char *out,
                          size_t out_cap, int *status_out) {
     if (!s_configured) {
@@ -233,55 +327,123 @@ static esp_err_t request(const char *method, const char *path, const char *body,
     return do_http(method, path, body, out, out_cap, status_out);
 }
 
+esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char *entity_id,
+                            const char *data_json, const char *fail_toast) {
+    if (!s_configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!valid_call_args(domain, service, entity_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_host_count >= HA_HOST_QUEUE_LEN) {
+        return ESP_ERR_TIMEOUT;
+    }
+    ha_host_job_t *job = &s_host_queue[(s_host_head + s_host_count) % HA_HOST_QUEUE_LEN];
+    build_service_path(job->path, sizeof(job->path), domain, service);
+    build_service_body(job->body, sizeof(job->body), entity_id, data_json);
+    job->fail_toast = fail_toast;
+    s_host_count++;
+    return ESP_OK;
+}
+
+int cyd_ha_test_async_pending(void) {
+    return s_host_count;
+}
+
+esp_err_t cyd_ha_test_async_run_one(void) {
+    if (s_host_count <= 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const ha_host_job_t job = s_host_queue[s_host_head];
+    s_host_head = (s_host_head + 1) % HA_HOST_QUEUE_LEN;
+    s_host_count--;
+    const esp_err_t result =
+        do_http("POST", job.path, job.body[0] != '\0' ? job.body : NULL, NULL, 0, NULL);
+    if (result != ESP_OK && job.fail_toast != NULL) {
+        cyd_ui_toast_async(job.fail_toast, CYD_TONE_ERR);
+    }
+    return result;
+}
+
+void cyd_ha_test_async_reset(void) {
+    s_host_head = 0;
+    s_host_count = 0;
+}
+
 // Test-only: install a valid configuration without touching NVS (which the host stub rejects).
 void cyd_ha_test_set(const char *url, const char *token) {
+    config_lock_init();
+    config_lock_take();
     snprintf(s_base_url, sizeof(s_base_url), "%s", url != NULL ? url : "");
     snprintf(s_token, sizeof(s_token), "%s", token != NULL ? token : "");
+    s_configured = s_base_url[0] != '\0' && s_token[0] != '\0';
+    config_lock_give();
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
     }
-    s_configured = s_base_url[0] != '\0' && s_token[0] != '\0';
     s_up = false;
 }
 #else
-// --- dedicated HA worker task --------------------------------------------------------------------
+// --- dedicated HA worker task + bounded job queue ------------------------------------------------
 //
-// Every HA HTTP request runs here, on an 8 KB stack, so callers (the 6144-byte esp_http_server
-// worker, the poller, or any future task) never have to carry the esp_http_client stack. Callers
-// already serialise requests with s_lock, so a single static job slot is enough: the caller fills
-// it, wakes the worker, and blocks until the worker posts the result. The job's string pointers
-// point at caller frames that stay valid for the duration of that blocking handoff.
+// Every HA HTTP request runs here, on an 8 KB stack, so no caller (the 6144-byte esp_http_server
+// worker, the poller, or the LVGL task) carries the esp_http_client stack. Callers hand over a
+// self-contained job through a bounded queue; the worker serialises them in FIFO order.
+//
+// Two producers:
+//   * blocking tool/poller calls (request()) attach a completion semaphore and wait for the result;
+//   * a tap (cyd_ha_call_async()) copies the intended service call into the job and returns at once,
+//     so the LVGL task never holds its lock across a network call. The job owns every string, so a
+//     screen change or row teardown while it is queued cannot invalidate it.
+//
+// One blocking request is in flight at a time (callers take s_lock), so a single s_done semaphore is
+// enough. The queue is bounded (HA_QUEUE_LEN): a full queue drops a tap (logged) and makes a
+// blocking caller fail fast rather than park an HTTP worker indefinitely.
 //
 // The network call is bounded by HA_TIMEOUT_MS (connect + read); connection refused and an
 // unreachable host return promptly, and DNS of a literal IP does not block. A hostname that does
 // not resolve is still bounded by the lwip resolver.
 #define HA_WORKER_STACK 8192
 #define HA_WORKER_PRIO (tskIDLE_PRIORITY + 4)
+#define HA_QUEUE_LEN 4
+#define HA_SYNC_SEND_MS 1000
+#define HA_JOB_PATH_MAX 128
+#define HA_JOB_BODY_MAX 512
 
 typedef struct {
-    const char *method;
-    char path[128];
-    const char *body;
+    bool post;
+    char path[HA_JOB_PATH_MAX];
+    char body[HA_JOB_BODY_MAX];
     char *out;
     size_t out_cap;
-    int status;
-    esp_err_t result;
+    ha_result_t *result;    // NULL for a fire-and-forget tap
+    const char *fail_toast; // rodata literal; NULL for a silent failure
 } ha_job_t;
 
-static ha_job_t s_job;
-static SemaphoreHandle_t s_start;  // caller -> worker
-static SemaphoreHandle_t s_done;   // worker -> caller
+static QueueHandle_t s_jobs;
+static SemaphoreHandle_t s_done;  // worker -> blocking caller
 static bool s_worker;
 
 static void ha_worker_task(void *arg) {
     (void)arg;
+    ha_job_t job;
     for (;;) {
-        if (xSemaphoreTake(s_start, portMAX_DELAY) != pdTRUE) {
+        if (xQueueReceive(s_jobs, &job, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        s_job.result =
-            do_http(s_job.method, s_job.path, s_job.body, s_job.out, s_job.out_cap, &s_job.status);
-        xSemaphoreGive(s_done);
+        const esp_err_t result =
+            do_http(job.post ? "POST" : "GET", job.path, job.body[0] != '\0' ? job.body : NULL,
+                    job.out, job.out_cap, job.result != NULL ? &job.result->status : NULL);
+        if (job.result != NULL) {
+            job.result->result = result;
+        }
+        if (result != ESP_OK && job.fail_toast != NULL) {
+            // The worker is not the LVGL task: defer the toast rather than touching LVGL here.
+            cyd_ui_toast_async(job.fail_toast, CYD_TONE_ERR);
+        }
+        if (job.result != NULL && s_done != NULL) {
+            xSemaphoreGive(s_done);
+        }
     }
 }
 
@@ -289,9 +451,9 @@ static bool ensure_worker(void) {
     if (s_worker) {
         return true;
     }
-    if (s_start == NULL) s_start = xSemaphoreCreateBinary();
+    if (s_jobs == NULL) s_jobs = xQueueCreate(HA_QUEUE_LEN, sizeof(ha_job_t));
     if (s_done == NULL) s_done = xSemaphoreCreateBinary();
-    if (s_start == NULL || s_done == NULL) {
+    if (s_jobs == NULL || s_done == NULL) {
         return false;
     }
     s_worker = xTaskCreate(ha_worker_task, "ha_http", HA_WORKER_STACK, NULL, HA_WORKER_PRIO, NULL) ==
@@ -307,21 +469,53 @@ static esp_err_t request(const char *method, const char *path, const char *body,
     if (!ensure_worker()) {
         return ESP_ERR_NO_MEM;
     }
-    s_job.method = method;
-    snprintf(s_job.path, sizeof(s_job.path), "%s", path);
-    s_job.body = body;
-    s_job.out = out;
-    s_job.out_cap = out_cap;
-    s_job.status = 0;
-    s_job.result = ESP_FAIL;
-    xSemaphoreGive(s_start);
+    ha_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.post = strcmp(method, "POST") == 0;
+    snprintf(job.path, sizeof(job.path), "%s", path);
+    if (body != NULL) {
+        snprintf(job.body, sizeof(job.body), "%s", body);
+    }
+    job.out = out;
+    job.out_cap = out_cap;
+    ha_result_t result = {.result = ESP_FAIL, .status = 0};
+    job.result = &result;
+    if (xQueueSend(s_jobs, &job, pdMS_TO_TICKS(HA_SYNC_SEND_MS)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
     // Blocking here is safe: the worker's esp_http_client call is bounded by HA_TIMEOUT_MS, and
-    // s_lock already serialises callers, so no second job can overwrite s_job mid-flight.
+    // s_lock already serialises blocking callers, so one s_done semaphore is enough.
     if (xSemaphoreTake(s_done, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    if (status_out != NULL) *status_out = s_job.status;
-    return s_job.result;
+    if (status_out != NULL) *status_out = result.status;
+    return result.result;
+}
+
+esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char *entity_id,
+                            const char *data_json, const char *fail_toast) {
+    if (!s_configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!valid_call_args(domain, service, entity_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!ensure_worker()) {
+        return ESP_ERR_NO_MEM;
+    }
+    ha_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.post = true;
+    build_service_path(job.path, sizeof(job.path), domain, service);
+    build_service_body(job.body, sizeof(job.body), entity_id, data_json);
+    job.fail_toast = fail_toast;
+    // Non-blocking: a tap must never wait on the network or on a full queue. Dropping the newest
+    // action under overload is better than stalling the LVGL task.
+    if (xQueueSend(s_jobs, &job, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "action queue full; dropped %s.%s", domain, service);
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
 }
 #endif
 
@@ -330,33 +524,13 @@ esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entit
     if (!s_configured) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!cyd_ha_valid_name(domain) || !cyd_ha_valid_name(service)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (entity_id != NULL && entity_id[0] != '\0' && !cyd_ha_valid_entity(entity_id)) {
+    if (!valid_call_args(domain, service, entity_id)) {
         return ESP_ERR_INVALID_ARG;
     }
     char path[96];
-    snprintf(path, sizeof(path), "/api/services/%s/%s", domain, service);
+    build_service_path(path, sizeof(path), domain, service);
     char body[512];
-    if (data_json != NULL && data_json[0] == '{') {
-        const size_t entity_len = entity_id != NULL ? strlen(entity_id) : 0;
-        const size_t head = (size_t)snprintf(body, sizeof(body), "{\"entity_id\":\"%s\",",
-                                             entity_id != NULL ? entity_id : "");
-        const size_t data_len = strlen(data_json);
-        if (head + data_len + 1 < sizeof(body)) {
-            // Skip the data object's leading '{' and close ours with its trailing '}'.
-            memcpy(body + head, data_json + 1, data_len - 2);
-            body[head + data_len - 2] = '}';
-            body[head + data_len - 1] = '\0';
-        } else if (entity_len > 0) {
-            snprintf(body, sizeof(body), "{\"entity_id\":\"%s\"}", entity_id);
-        }
-    } else if (entity_id != NULL) {
-        snprintf(body, sizeof(body), "{\"entity_id\":\"%s\"}", entity_id);
-    } else {
-        snprintf(body, sizeof(body), "{}");
-    }
+    build_service_body(body, sizeof(body), entity_id, data_json);
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
     const esp_err_t result = request("POST", path, body, NULL, 0, NULL);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
@@ -455,18 +629,21 @@ bool cyd_ha_parse_state(const char *json, size_t len, char *state, size_t state_
     bool have_state = false;
     do {
         char name[32];
-        if (!cyd_json_member(&cursor, name, sizeof(name))) return false;
+        if (!cyd_json_member(&cursor, name, sizeof(name))) break;
         if (strcmp(name, "state") == 0) {
             if (!cyd_json_string(&cursor, state, state_cap)) return false;
             have_state = true;
         } else if (strcmp(name, "attributes") == 0) {
+            // A large attributes object (a WLED light's effect list, for example) can exceed the
+            // 2 KB capture. `state` is what an entity/status row needs and it precedes attributes,
+            // so a truncated or malformed tail keeps the state instead of failing the whole read.
             if (attributes != NULL) {
-                if (!parse_attributes(&cursor, attributes)) return false;
+                if (!parse_attributes(&cursor, attributes)) break;
             } else if (!cyd_json_skip(&cursor)) {
-                return false;
+                break;
             }
         } else if (!cyd_json_skip(&cursor)) {
-            return false;
+            break;
         }
     } while (cyd_json_eat(&cursor, ','));
     return have_state;
@@ -807,17 +984,148 @@ int cyd_ha_scenes_json(char *out, size_t cap) {
     if (!s_configured) return -1;
     // Static (not stack): every HA request is serialised by s_lock and the caller blocks until the
     // worker has filled it, so one shared buffer is safe and keeps 4 KB off the HTTP worker stack.
-    static char body[HA_SCENE_BODY_MAX];
     int status = 0;
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
-    const esp_err_t result = request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, body,
-                                     sizeof(body), &status);
+    const esp_err_t result = request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, s_template_body,
+                                     sizeof(s_template_body), &status);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
     // A timeout, refused connection, allocation failure or non-2xx is a clean structured error so
     // the caller can answer 503. Only a 2xx body may be interpreted, and an empty one means "HA has
     // no scenes"; a malformed body yields the valid scenes it could parse (possibly none).
     if (result != ESP_OK || status < 200 || status >= 300) return -1;
-    return cyd_ha_parse_scene_lines(body, strlen(body), out, cap);
+    return cyd_ha_parse_scene_lines(s_template_body, strlen(s_template_body), out, cap);
+}
+
+// --- entity discovery ---------------------------------------------------------------------------
+//
+// One fixed template per whitelisted domain, each a compile-time constant. The caller supplies only
+// a domain that is looked up in this table, so no request or screen value ever reaches the template
+// (same injection-free shape as D15). `{{ s.state }}` rides along on the same request: one capture
+// answers id, name and live state, and the sheet's poller then keeps it fresh.
+typedef struct {
+    const char *domain;
+    const char *body;
+} ha_entity_template_t;
+
+#define HA_ENTITY_TEMPLATE(d)                                                                    \
+    "{\"template\":\"{% for s in states." d " %}{{ s.entity_id }}|{{ s.state }}|{{ s.name }}\\" \
+    "n{% endfor %}\"}"
+
+static const ha_entity_template_t HA_ENTITY_TEMPLATES[] = {
+    {"light", HA_ENTITY_TEMPLATE("light")},
+    {"switch", HA_ENTITY_TEMPLATE("switch")},
+    {"fan", HA_ENTITY_TEMPLATE("fan")},
+    {"cover", HA_ENTITY_TEMPLATE("cover")},
+    {"lock", HA_ENTITY_TEMPLATE("lock")},
+    {"media_player", HA_ENTITY_TEMPLATE("media_player")},
+    {"vacuum", HA_ENTITY_TEMPLATE("vacuum")},
+    {"scene", HA_ENTITY_TEMPLATE("scene")},
+    {"select", HA_ENTITY_TEMPLATE("select")},
+    {"input_select", HA_ENTITY_TEMPLATE("input_select")},
+    {"number", HA_ENTITY_TEMPLATE("number")},
+    {"input_number", HA_ENTITY_TEMPLATE("input_number")},
+};
+
+static const char *entity_template_body(const char *domain) {
+    for (size_t i = 0; i < sizeof(HA_ENTITY_TEMPLATES) / sizeof(HA_ENTITY_TEMPLATES[0]); i++) {
+        if (strcmp(HA_ENTITY_TEMPLATES[i].domain, domain) == 0) {
+            return HA_ENTITY_TEMPLATES[i].body;
+        }
+    }
+    return NULL;
+}
+
+int cyd_ha_parse_entity_lines(const char *text, size_t len, int limit, char *out, size_t cap) {
+    if (out == NULL || cap < 3) return -1;
+    if (limit <= 0 || limit > HA_SCENE_MAX) limit = HA_SCENE_MAX;
+    if (text == NULL) len = 0;
+    int written = 0;
+    size_t used = (size_t)snprintf(out, cap, "[");
+    size_t pos = 0;
+    while (pos < len && written < limit) {
+        const char *line = text + pos;
+        size_t line_len = 0;
+        while (pos < len && text[pos] != '\n') {
+            pos++;
+            line_len++;
+        }
+        // A final line without a newline is a capped capture, not a complete entry.
+        if (pos >= len || text[pos] != '\n') break;
+        pos++;
+        size_t n = line_len;
+        if (n > 0 && line[n - 1] == '\r') n--;
+        if (n == 0) continue;
+
+        size_t sep = 0;
+        while (sep < n && line[sep] != '|') sep++;
+        if (sep == n) continue;
+        char entity[64];
+        if (sep == 0 || sep >= sizeof(entity)) continue;
+        memcpy(entity, line, sep);
+        entity[sep] = '\0';
+        if (!cyd_ha_valid_entity(entity)) continue;
+
+        // <entity>|<state>|<name>. A name may itself contain '|', so it is everything after the
+        // second separator. A two-field line (the original scene template shape) still parses.
+        size_t state_start = sep + 1;
+        size_t sep2 = state_start;
+        while (sep2 < n && line[sep2] != '|') sep2++;
+        char state[48] = "";
+        size_t name_start = state_start;
+        if (sep2 < n) {
+            size_t state_len = sep2 - state_start;
+            if (state_len >= sizeof(state)) state_len = sizeof(state) - 1;
+            memcpy(state, line + state_start, state_len);
+            state[state_len] = '\0';
+            name_start = sep2 + 1;
+        }
+        // Trim a trailing state newline already handled; state text is HA-controlled but JSON-escaped.
+        char name[96];
+        size_t name_len = n - name_start;
+        if (name_len >= sizeof(name)) name_len = sizeof(name) - 1;
+        memcpy(name, line + name_start, name_len);
+        name[name_len] = '\0';
+        char escaped_name[192];
+        char escaped_state[96];
+        json_escape(escaped_name, sizeof(escaped_name), name);
+        json_escape(escaped_state, sizeof(escaped_state), state);
+
+        char entry[384];
+        const int entry_len =
+            snprintf(entry, sizeof(entry),
+                     "%s{\"entity\":\"%s\",\"name\":\"%s\",\"state\":\"%s\"}",
+                     written > 0 ? "," : "", entity, escaped_name, escaped_state);
+        if (entry_len < 0 || (size_t)entry_len >= sizeof(entry)) continue;
+        if (used + (size_t)entry_len + 2 > cap) break;
+        memcpy(out + used, entry, (size_t)entry_len);
+        used += (size_t)entry_len;
+        written++;
+    }
+    out[used++] = ']';
+    out[used] = '\0';
+    return written;
+}
+
+int cyd_ha_entities_json(const char *domain, int limit, char *out, size_t cap) {
+    if (out == NULL || cap < 3) return -1;
+    out[0] = '\0';
+    if (!s_configured) return -1;
+    if (domain == NULL || !cyd_entity_domain_allowed(domain)) return -1;
+    const char *template_body = entity_template_body(domain);
+    if (template_body == NULL) return -1;
+    int status = 0;
+    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    const esp_err_t result = request("POST", "/api/template", template_body, s_template_body,
+                                     sizeof(s_template_body), &status);
+    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    if (result != ESP_OK || status < 200 || status >= 300) return -1;
+    return cyd_ha_parse_entity_lines(s_template_body, strlen(s_template_body), limit, out, cap);
+}
+
+// True when `domain` is one the entities tool and the entity row accept. Re-exported so api.c has a
+// single whitelist owner (entity.h), not a second copy that could drift.
+bool cyd_ha_entity_domain_allowed(const char *domain) {
+    return cyd_entity_domain_allowed(domain);
 }
 
 static bool is_bad_state(const char *state) {
@@ -890,6 +1198,26 @@ static void poll_once(void) {
             }
             continue;
         }
+        if (row->type == CYD_ROW_ENTITY) {
+            if (row->entity[0] == '\0') continue;
+            polled++;
+            char state[48];
+            if (cyd_ha_get_state(row->entity, state, sizeof(state)) != ESP_OK) {
+                // Keep the last good value; device_status.ha and the strip report the outage.
+                continue;
+            }
+            int32_t value_m = row->value_m;
+            if (cyd_entity_is_number(row)) {
+                if (!cyd_entity_parse_number(state, &value_m)) value_m = row->value_m;
+            } else {
+                value_m = 0;
+            }
+            if (cyd_model_set_row_entity(row->id, state, value_m, cyd_entity_state_tone(state),
+                                         strcmp(state, "on") == 0)) {
+                changed = true;
+            }
+            continue;
+        }
         if (row->type == CYD_ROW_DIVIDER || row->type == CYD_ROW_ACTION ||
             row->type == CYD_ROW_SCENE_BAR || row->type == CYD_ROW_MESSAGE ||
             row->entity[0] == '\0') {
@@ -954,21 +1282,21 @@ void cyd_ha_poll_start(void) {
 cyd_ha_config_t cyd_ha_config_get(void) {
     cyd_ha_config_t config;
     memset(&config, 0, sizeof(config));
-    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    config_lock_take();
     snprintf(config.url, sizeof(config.url), "%s", s_base_url);
     config.configured = s_configured;
     config.has_token = s_token[0] != '\0';
-    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    config_lock_give();
     return config;
 }
 
 cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token) {
     cyd_ha_config_result_t result;
     memset(&result, 0, sizeof(result));
+    const cyd_ha_config_t current = cyd_ha_config_get();
 
     if (url == NULL && token == NULL) {
         // Nothing to change: report the effective configuration.
-        const cyd_ha_config_t current = cyd_ha_config_get();
         result.ok = true;
         snprintf(result.url, sizeof(result.url), "%s", current.url);
         result.has_token = current.has_token;
@@ -993,7 +1321,7 @@ cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token) {
     // Changing the endpoint must not forward the stored token to a new host: an agent with the
     // device token could otherwise repoint `url` at a host it controls and receive the HA token on
     // the next poll. Require the token in the same call when the URL actually changes.
-    if (url != NULL && token == NULL && s_token[0] != '\0' && strcmp(url, s_base_url) != 0) {
+    if (url != NULL && token == NULL && current.has_token && strcmp(url, current.url) != 0) {
         snprintf(result.error, sizeof(result.error),
                  "token is required when changing the url");
         return result;
@@ -1006,12 +1334,13 @@ cyd_ha_config_result_t cyd_ha_config_set(const char *url, const char *token) {
     }
 
     if (s_lock == NULL) s_lock = xSemaphoreCreateMutex();
-    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    config_lock_init();
+    config_lock_take();
     s_configured = load_config();
     s_up = false;
     snprintf(result.url, sizeof(result.url), "%s", s_base_url);
     result.has_token = s_token[0] != '\0';
-    if (s_lock != NULL) xSemaphoreGive(s_lock);
+    config_lock_give();
 
     result.ok = true;
     // A device that was unconfigured at boot starts polling now that it has credentials.

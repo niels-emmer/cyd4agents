@@ -108,9 +108,9 @@ either surface.
 **I11 — HA polling uses per-entity reads only.** Every poll is `GET /api/states/<entity_id>`, at most
 8 bound entities, staggered every 5 s. The poller never fetches the full `/api/states` dump or a
 template: they do not fit the 2 KB polling buffer and stall the poller. An explicit `ha_states
-{entity}` reads one entity directly; it still never fetches the dump. `ha_scenes` is the one
-deliberate, on-demand exception: it uses a single **fixed** `POST /api/template` (no caller input, a
-4 KB capture, ≤ 48 scenes) to list every scene, and never runs on a timer
+{entity}` reads one entity directly; it still never fetches the dump. `ha_scenes` and `ha_entities` are the
+deliberate, on-demand exceptions: each uses a single **fixed** `POST /api/template` (no caller input,
+a 4 KB capture, ≤ 48 entries) to list scenes or one entity domain, and neither runs on a timer
 ([D15](decisions/D15-ha-scenes-fixed-template.md)).
 *Kept by:* `net/ha.c` builds `/api/states/<entity>` from the requested entity or a bound row (never
 the dump) and caps the response at 2 KB; `ha_scenes` sends one compile-time template body and caps
@@ -124,14 +124,14 @@ update itself.
 *Kept by (M0):* `partitions.csv` (2.0 MB factory + SPIFFS, no `ota_*`); review of any endpoint or
 tool named "update".
 
-**I13 — `tools/list` is a static flash string.** The 19-tool listing is a `const char[]` compiled
+**I13 — `tools/list` is a static flash string.** The 20-tool listing is a `const char[]` compiled
 into the image. It is not generated per request, not stored in RAM, and not assembled from a table at
 runtime. The transport streams it in chunks straight from the constant, so listing the tools allocates
 nothing on the heap and cannot fail for want of a 16 KB block.
-*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (19) is shared with
-`/.well-known/mcp.json`. A device check (`tools/list`) returns 19 tools and the same bytes each call.
+*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (20) is shared with
+`/.well-known/mcp.json`. A device check (`tools/list`) returns 20 tools and the same bytes each call.
 `tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:
-`initialize`, a 19-name `tools/list` under 16 KB, the screen/options schemas, the `tools/call`
+`initialize`, a 20-name `tools/list`, the screen/options schemas, the `tools/call`
 envelope and `-32601`.
 
 **I14 — The device is the authoritative state owner; there is no host daemon.** The screen, prompt,
@@ -155,9 +155,24 @@ opening the socket when `cyd_boot_net_ok(cyd_net_ready(), true)` fails, and `app
 poller only when the station started. `tests/test_status_wifi.c` pins the boot-order rule on the host.
 Device evidence: an NVS-erased board boots once and stays up 60 s+ (`docs/DEBUGGING.md`, F17).
 
+## Interaction
+
+**I16 — A tap never blocks the LVGL task on the network.** Every UI-initiated Home Assistant call
+(`toggle`, HA `action`/`ha_scene`, `stepper`, scene button, thermostat Apply) is queued to the HA
+worker and returns to the renderer immediately; the LVGL lock is never held across an
+`esp_http_client` request. The optimistic model update and the event-ring record happen first, a
+transport failure is reported by a deferred toast, and the poller reconciles the value. The blocking
+HA path stays only for the MCP/REST surfaces, which run on non-LVGL tasks.
+*Kept by ([D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md)):* `app.c` uses
+`cyd_ha_call_async()`, which copies the intended call into a fixed-size job on a bounded FIFO drained
+by the 8 KB `ha_http` worker (`net/ha.c`). The job owns its strings, so a screen change while it is
+queued cannot dangle, and `cyd_ui_toast_async()` defers any failure toast to the LVGL task. Host
+tests (`tests/test_ha.c`) prove enqueue performs no HTTP, the bound is enforced, and a failure maps
+to the caller's toast.
+
 ## How to use this file
 
-A reviewer checks the invariant that the change touches, not all fifteen. A change that requires
+A reviewer checks the invariant that the change touches, not all sixteen. A change that requires
 breaking one opens a decision first; a change that quietly bends one is a defect even if every test
 is green. Where a mechanism says "host test", that test is part of the same milestone's acceptance
 check in [`PLAN.md`](PLAN.md).
