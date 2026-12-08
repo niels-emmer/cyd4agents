@@ -11,6 +11,7 @@
 #include "lvgl.h"
 #include "ui/theme.h"
 #include "ui/ui_logic.h"
+#include "ui/ui_sig_logic.h"
 
 static const char *TAG = "ui";
 
@@ -56,7 +57,12 @@ static char s_banner_sig[48];
 // New modal/overlay state (all static: the LVGL task stack is 10 KB and a cyd_screen_t is ~5.8 KB).
 static lv_obj_t *s_status_modal;
 static bool s_status_modal_open;
-static char s_status_modal_sig[320];
+static uint32_t s_status_modal_sig;
+// The three rows whose values change every heartbeat; refreshed in place so the whole sheet is not
+// deleted and rebuilt on a timer (M7, no flicker loop).
+static lv_obj_t *s_status_fw_value;
+static lv_obj_t *s_status_uptime_value;
+static lv_obj_t *s_status_heap_value;
 static lv_obj_t *s_toast;
 static char s_toast_text[64];
 static cyd_tone_t s_toast_tone;
@@ -1142,7 +1148,10 @@ static void build_screen(void) {
     // The old screen was deleted, so the sheets/toast that were its children are gone too.
     s_status_modal = NULL;
     s_status_modal_open = false;
-    s_status_modal_sig[0] = '\0';
+    s_status_modal_sig = 0;
+    s_status_fw_value = NULL;
+    s_status_uptime_value = NULL;
+    s_status_heap_value = NULL;
     s_thermo_modal = NULL;
     s_thermo.active = false;
     s_entity_modal = NULL;
@@ -1756,8 +1765,9 @@ static void build_entity_modal(void) {
 }
 
 // --- status sheet -------------------------------------------------------------------------------
-static void add_info_row(lv_obj_t *parent, const char *label, const char *value,
-                         uint32_t value_color) {
+// Returns the value label so a sheet can refresh a frequently-changing row in place.
+static lv_obj_t *add_info_row(lv_obj_t *parent, const char *label, const char *value,
+                              uint32_t value_color) {
     lv_obj_t *row = make_obj(parent);
     lv_obj_set_width(row, LV_PCT(100));
     lv_obj_set_height(row, 18);
@@ -1773,6 +1783,30 @@ static void add_info_row(lv_obj_t *parent, const char *label, const char *value,
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_color(v, lv_color_hex(value_color), 0);
     lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+    return v;
+}
+
+// Refreshes the three sheet rows that change on a heartbeat without rebuilding the sheet. The other
+// rows change only with network/HA/prompt identity, which the rebuild signature already covers.
+static void refresh_status_modal_values(void) {
+    if (s_status_modal == NULL) {
+        return;
+    }
+    char line[128];
+    if (s_status_fw_value != NULL) {
+        snprintf(line, sizeof(line), "%s  rev %lu", s_status.fw[0] != '\0' ? s_status.fw : "0",
+                 (unsigned long)cyd_model_rev());
+        set_row_text(s_status_fw_value, line, false);
+    }
+    if (s_status_uptime_value != NULL) {
+        char uptime[24];
+        cyd_ui_format_uptime(s_status.uptime_sec, uptime, sizeof(uptime));
+        set_row_text(s_status_uptime_value, uptime, false);
+    }
+    if (s_status_heap_value != NULL) {
+        snprintf(line, sizeof(line), "%d KB / %d KB", s_status.heap_kb, s_status.free_block_kb);
+        set_row_text(s_status_heap_value, line, false);
+    }
 }
 
 static void build_status_modal(void) {
@@ -1780,24 +1814,40 @@ static void build_status_modal(void) {
         if (s_status_modal != NULL) {
             lv_obj_delete_async(s_status_modal);
             s_status_modal = NULL;
-            s_status_modal_sig[0] = '\0';
+            s_status_modal_sig = 0;
+            s_status_fw_value = NULL;
+            s_status_uptime_value = NULL;
+            s_status_heap_value = NULL;
         }
         return;
     }
 
     cyd_prompt_t prompt;
     const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
-    char sig[320];
-    snprintf(sig, sizeof(sig), "%d|%s|%s|%d|%d|%s|%s|%lu|%d", s_status.wifi ? 1 : 0,
-             s_status.ip, s_status.ssid, s_status.ha ? 1 : 0, s_status.heap_kb, s_status.fw,
-             s_status.ha_url, (unsigned long)cyd_model_rev(), pending ? (int)prompt.id : 0);
-    if (s_status_modal != NULL && strcmp(sig, s_status_modal_sig) == 0) {
+    // Rebuild only when the sheet's identity/layout changes; heap/uptime/rev refresh in place.
+    const cyd_ui_sheet_sig_t sheet = {
+        .wifi = s_status.wifi,
+        .ha = s_status.ha,
+        .prompt_active = pending,
+        .prompt_id = pending ? (int)prompt.id : 0,
+        .ssid = s_status.ssid,
+        .ip = s_status.ip,
+        .hostname = s_status.hostname,
+        .fw = s_status.fw,
+        .ha_url = s_status.ha_url,
+    };
+    const uint32_t sig = cyd_ui_sheet_rebuild_sig(&sheet);
+    if (s_status_modal != NULL && sig == s_status_modal_sig) {
+        refresh_status_modal_values();
         return;
     }
-    snprintf(s_status_modal_sig, sizeof(s_status_modal_sig), "%s", sig);
+    s_status_modal_sig = sig;
     if (s_status_modal != NULL) {
         lv_obj_delete_async(s_status_modal);
         s_status_modal = NULL;
+        s_status_fw_value = NULL;
+        s_status_uptime_value = NULL;
+        s_status_heap_value = NULL;
     }
 
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
@@ -1842,12 +1892,12 @@ static void build_status_modal(void) {
     add_info_row(card, "Network", line, s_status.wifi ? t->text : t->err);
     snprintf(line, sizeof(line), "%s  rev %lu", s_status.fw[0] != '\0' ? s_status.fw : "0",
              (unsigned long)cyd_model_rev());
-    add_info_row(card, "Firmware", line, t->text);
+    s_status_fw_value = add_info_row(card, "Firmware", line, t->text);
     char uptime[24];
     cyd_ui_format_uptime(s_status.uptime_sec, uptime, sizeof(uptime));
-    add_info_row(card, "Uptime", uptime, t->text);
+    s_status_uptime_value = add_info_row(card, "Uptime", uptime, t->text);
     snprintf(line, sizeof(line), "%d KB / %d KB", s_status.heap_kb, s_status.free_block_kb);
-    add_info_row(card, "Heap free/block", line, t->text);
+    s_status_heap_value = add_info_row(card, "Heap free/block", line, t->text);
     add_info_row(card, "Home Assistant", s_status.ha ? "up" : "down",
                  s_status.ha ? t->ok : t->muted);
     add_info_row(card, "HA URL", s_status.ha_url[0] != '\0' ? s_status.ha_url : "(not configured)",
@@ -1922,76 +1972,58 @@ static void build_toast(void) {
 }
 
 // --- change signature ---------------------------------------------------------------------------
-static uint32_t sig_mix(uint32_t hash, uint32_t value) {
-    hash ^= value;
-    hash *= 16777619u;
-    return hash;
-}
-
-static uint32_t sig_str(uint32_t hash, const char *text) {
-    if (text == NULL) {
-        return sig_mix(hash, 0xffffffffu);
-    }
-    while (*text != '\0') {
-        hash = sig_mix(hash, (uint8_t)*text);
-        text++;
-    }
-    return sig_mix(hash, 0x9e3779b9u);
-}
-
+// The mixing itself (cyd_ui_sig_mix/cyd_ui_sig_str) is pure and lives in ui_sig_logic.h so the
+// status-input choices below are host-tested.
 static uint32_t compute_sig(void) {
     uint32_t hash = 2166136261u;
-    hash = sig_mix(hash, cyd_model_struct_gen());
-    hash = sig_mix(hash, cyd_model_rev());
-    hash = sig_mix(hash, (uint32_t)s_theme);
-    hash = sig_mix(hash, s_status.wifi ? 1u : 0u);
-    hash = sig_mix(hash, s_status.ha ? 1u : 0u);
-    hash = sig_mix(hash, (uint32_t)s_status.heap_kb);
-    hash = sig_str(hash, s_status.ip);
-    hash = sig_str(hash, s_status.ssid);
-    hash = sig_str(hash, s_status.ha_url);
+    hash = cyd_ui_sig_mix(hash, cyd_model_struct_gen());
+    hash = cyd_ui_sig_mix(hash, cyd_model_rev());
+    hash = cyd_ui_sig_mix(hash, (uint32_t)s_theme);
+    // Strip / status dot / badge only (M3). Heap, IP, SSID and HA URL are status-sheet-only and
+    // would otherwise force a model snapshot on every heartbeat.
+    hash = cyd_ui_main_status_sig(hash, s_status.wifi, s_status.ha);
 
     cyd_prompt_t prompt;
     const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
-    hash = sig_mix(hash, pending ? 1u : 0u);
+    hash = cyd_ui_sig_mix(hash, pending ? 1u : 0u);
     if (pending) {
-        hash = sig_mix(hash, prompt.id);
-        hash = sig_mix(hash, prompt.answered ? 1u : 0u);
-        hash = sig_mix(hash, prompt.urgent ? 1u : 0u);
-        hash = sig_mix(hash, prompt.replaced ? 1u : 0u);
+        hash = cyd_ui_sig_mix(hash, prompt.id);
+        hash = cyd_ui_sig_mix(hash, prompt.answered ? 1u : 0u);
+        hash = cyd_ui_sig_mix(hash, prompt.urgent ? 1u : 0u);
+        hash = cyd_ui_sig_mix(hash, prompt.replaced ? 1u : 0u);
     }
 
     cyd_alert_t alerts[CYD_ALERTS_MAX];
     const int alert_count = cyd_alerts_active(alerts, CYD_ALERTS_MAX);
-    hash = sig_mix(hash, (uint32_t)alert_count);
+    hash = cyd_ui_sig_mix(hash, (uint32_t)alert_count);
     for (int i = 0; i < alert_count; i++) {
-        hash = sig_mix(hash, alerts[i].id);
-        hash = sig_mix(hash, (uint32_t)alerts[i].tone);
-        hash = sig_mix(hash, alerts[i].sticky ? 1u : 0u);
+        hash = cyd_ui_sig_mix(hash, alerts[i].id);
+        hash = cyd_ui_sig_mix(hash, (uint32_t)alerts[i].tone);
+        hash = cyd_ui_sig_mix(hash, alerts[i].sticky ? 1u : 0u);
     }
 
     char presence[80];
     if (cyd_presence_text(presence, sizeof(presence))) {
-        hash = sig_str(hash, presence);
+        hash = cyd_ui_sig_str(hash, presence);
     } else {
-        hash = sig_mix(hash, 0x1234u);
+        hash = cyd_ui_sig_mix(hash, 0x1234u);
     }
 
-    hash = sig_mix(hash, s_status_modal_open ? 1u : 0u);
-    hash = sig_mix(hash, s_thermo.active ? 1u : 0u);
+    hash = cyd_ui_sig_mix(hash, s_status_modal_open ? 1u : 0u);
+    hash = cyd_ui_sig_mix(hash, s_thermo.active ? 1u : 0u);
     if (s_thermo.active) {
-        hash = sig_str(hash, s_thermo.row_id);
-        hash = sig_mix(hash, (uint32_t)s_thermo.target_m);
+        hash = cyd_ui_sig_str(hash, s_thermo.row_id);
+        hash = cyd_ui_sig_mix(hash, (uint32_t)s_thermo.target_m);
     }
-    hash = sig_mix(hash, s_entity.active ? 1u : 0u);
+    hash = cyd_ui_sig_mix(hash, s_entity.active ? 1u : 0u);
     if (s_entity.active) {
-        hash = sig_str(hash, s_entity.row_id);
-        hash = sig_str(hash, s_entity.row.value);
-        hash = sig_mix(hash, (uint32_t)s_entity.value_m);
+        hash = cyd_ui_sig_str(hash, s_entity.row_id);
+        hash = cyd_ui_sig_str(hash, s_entity.row.value);
+        hash = cyd_ui_sig_mix(hash, (uint32_t)s_entity.value_m);
     }
-    hash = sig_mix(hash, toast_active() ? 1u : 0u);
+    hash = cyd_ui_sig_mix(hash, toast_active() ? 1u : 0u);
     if (toast_active()) {
-        hash = sig_str(hash, s_toast_text);
+        hash = cyd_ui_sig_str(hash, s_toast_text);
     }
     return hash != 0 ? hash : 1u;
 }
@@ -2140,8 +2172,12 @@ bool cyd_ui_debug_control(const char *action) {
 static void do_sync(void) {
     const uint32_t sig = compute_sig();
     // The 2 s heartbeat calls here unconditionally; when nothing that affects the pixels changed,
-    // skip the whole build so a static screen does not flicker.
+    // skip the whole build so a static screen does not flicker. The open status sheet still gets
+    // its in-place heap/uptime/rev refresh from its own inputs (M3/M7), without a model snapshot.
     if (s_screen != NULL && s_have_sig && sig == s_last_sig) {
+        if (s_status_modal_open) {
+            build_status_modal();
+        }
         return;
     }
     const uint32_t gen = cyd_model_struct_gen();
@@ -2230,7 +2266,10 @@ void cyd_ui_init(void) {
     s_last_rev = 0;
     s_status_modal = NULL;
     s_status_modal_open = false;
-    s_status_modal_sig[0] = '\0';
+    s_status_modal_sig = 0;
+    s_status_fw_value = NULL;
+    s_status_uptime_value = NULL;
+    s_status_heap_value = NULL;
     s_toast = NULL;
     s_toast_text[0] = '\0';
     s_thermo_modal = NULL;
