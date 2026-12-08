@@ -83,8 +83,9 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
         return CYD_API_BAD_REQUEST;
     }
     const uint32_t before = cyd_model_rev();
-    if (cyd_model_set_json(screen, screen_len, err, err_cap) != ESP_OK) {
-        return CYD_API_BAD_REQUEST;
+    const esp_err_t result = cyd_model_set_json(screen, screen_len, err, err_cap);
+    if (result != ESP_OK) {
+        return result == ESP_ERR_NO_MEM ? CYD_API_UNAVAILABLE : CYD_API_BAD_REQUEST;
     }
     // A document equal to the current one is a no-op: do not rewrite SPIFFS or rebuild the UI.
     if (cyd_model_rev() != before) {
@@ -103,8 +104,9 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
 static cyd_api_result_t screen_edit(const char *args, size_t len, char *out, size_t cap, char *err,
                                     size_t err_cap) {
     const uint32_t before = cyd_model_rev();
-    if (cyd_model_edit_json(args, len, err, err_cap) != ESP_OK) {
-        return CYD_API_BAD_REQUEST;
+    const esp_err_t result = cyd_model_edit_json(args, len, err, err_cap);
+    if (result != ESP_OK) {
+        return result == ESP_ERR_NO_MEM ? CYD_API_UNAVAILABLE : CYD_API_BAD_REQUEST;
     }
     const uint32_t after = cyd_model_rev();
     const bool changed = after != before;
