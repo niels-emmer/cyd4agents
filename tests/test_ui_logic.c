@@ -6,6 +6,7 @@
 
 #include "test.h"
 #include "ui/ui_logic.h"
+#include "ui/ui_sig_logic.h"
 
 static void test_clamp(void) {
     // Inside the range, already on the grid.
@@ -120,6 +121,61 @@ static void test_formatters(void) {
     CHECK_STR(out, "1d 1h 1m");
 }
 
+static void test_main_status_sig_inputs(void) {
+    // Only the strip/badge state feeds the main signature. Heap, uptime, SSID, IP, hostname and the
+    // HA URL cannot influence it: they are not parameters (M3).
+    const uint32_t base = cyd_ui_main_status_sig(2166136261u, true, false);
+    CHECK_EQ_INT(base, cyd_ui_main_status_sig(2166136261u, true, false));
+    CHECK(base != cyd_ui_main_status_sig(2166136261u, false, false));
+    CHECK(base != cyd_ui_main_status_sig(2166136261u, true, true));
+}
+
+static void test_sheet_rebuild_sig_inputs(void) {
+    const cyd_ui_sheet_sig_t base = {
+        .wifi = true,
+        .ha = true,
+        .prompt_active = false,
+        .prompt_id = 0,
+        .ssid = "home",
+        .ip = "192.168.1.42",
+        .hostname = "cyd4agents",
+        .fw = "0.2.6",
+        .ha_url = "http://ha.local:8123",
+    };
+    const uint32_t sig = cyd_ui_sheet_rebuild_sig(&base);
+    CHECK_EQ_INT(sig, cyd_ui_sheet_rebuild_sig(&base));
+
+    // Every identity/layout field the sheet shows forces a rebuild when it changes.
+    cyd_ui_sheet_sig_t v = base;
+    v.wifi = false;
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.ha = false;
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.prompt_active = true;
+    v.prompt_id = 7;
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.ssid = "other";
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.ip = "10.0.0.2";
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.hostname = "renamed";
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.fw = "0.2.7";
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+    v = base;
+    v.ha_url = "http://other:8123";
+    CHECK(sig != cyd_ui_sheet_rebuild_sig(&v));
+
+    // Heap, free-block, uptime and model rev are deliberately absent from the struct: they are
+    // refreshed in place, so a heartbeat cannot delete and recreate the sheet (M7).
+}
+
 int main(void) {
     test_clamp();
     test_step();
@@ -127,5 +183,7 @@ int main(void) {
     test_scene_slots();
     test_message();
     test_formatters();
+    test_main_status_sig_inputs();
+    test_sheet_rebuild_sig_inputs();
     TEST_SUMMARY();
 }
