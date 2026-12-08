@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
@@ -115,16 +116,23 @@ void app_main(void) {
 
     // Offline first: restore the cached screen before the network exists, otherwise show the
     // compiled welcome screen. A fresh board is never a black rectangle.
-    static char cached[4096];
+    //
+    // The document is read once and never again, so reserving 4 KB of permanent .bss for it costs
+    // every request DRAM for a buffer used only here. Allocate it for the restore and free it
+    // immediately. Failure mode: if the allocation fails, `cached` is NULL, the load is skipped and
+    // the compiled welcome screen is shown, so boot still succeeds (I7) on a board with no heap.
+    enum { BOOT_CACHE_BYTES = 4096 };
+    char *cached = malloc(BOOT_CACHE_BYTES);
     size_t cached_len = 0;
     char err[128] = "";
-    if (cyd_screen_store_load(cached, sizeof(cached), &cached_len) == ESP_OK &&
+    if (cached != NULL && cyd_screen_store_load(cached, BOOT_CACHE_BYTES, &cached_len) == ESP_OK &&
         cyd_model_set_json(cached, cached_len, err, sizeof(err)) == ESP_OK) {
         ESP_LOGI(TAG, "restored cached screen rev=%lu", (unsigned long)cyd_model_rev());
         cyd_ui_sync(false);
     } else {
         cyd_app_show_welcome(false);
     }
+    free(cached);
     cyd_status_set(CYD_STATUS_IDLE);
 
     // The TCP/IP stack before anything that can open a socket. It used to be initialised inside

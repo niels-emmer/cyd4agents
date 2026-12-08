@@ -1,5 +1,6 @@
 #include "capture.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "board.h"
@@ -17,7 +18,10 @@ static volatile bool s_active;
 static cyd_capture_write_t s_write;
 static size_t s_pos;      // source bytes accepted (RGB565)
 static size_t s_emitted;  // RGB888 bytes handed to the writer
-static uint8_t s_out[OUT_CHUNK];
+// Output staging buffer, allocated for the duration of one capture and freed before the call
+// returns. It is 6 KB and needed only by GET /debug/screen.ppm, so a permanent .bss reservation
+// would cost every other request DRAM. A NULL allocation means the capture never starts.
+static uint8_t *s_out;
 static size_t s_out_len;
 
 static void flush_out(void) {
@@ -33,7 +37,7 @@ static void emit_rgb888(const uint8_t *data, size_t len) {
         const uint8_t r = (uint8_t)((pixel >> 11) & 0x1F);
         const uint8_t g = (uint8_t)((pixel >> 5) & 0x3F);
         const uint8_t b = (uint8_t)(pixel & 0x1F);
-        if (s_out_len + 3 > sizeof(s_out)) {
+        if (s_out_len + 3 > OUT_CHUNK) {
             flush_out();
         }
         s_out[s_out_len++] = (uint8_t)((r << 3) | (r >> 2));
@@ -96,7 +100,18 @@ esp_err_t cyd_capture_stream(cyd_capture_write_t write) {
     if (s_display == NULL || write == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    // One checked 6 KB block, held only for this frame. The /debug/screen.ppm handler already
+    // admitted the operation through the heap guard (largest-free-block floor >= 6 KB) and runs on
+    // its own 14 KB task, so this failure is defensive: on ESP_ERR_NO_MEM nothing has been
+    // streamed yet (s_active stays false), never a partial PPM.
+    s_out = malloc(OUT_CHUNK);
+    if (s_out == NULL) {
+        ESP_LOGE(TAG, "capture buffer allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
     if (!lvgl_port_lock(3000)) {
+        free(s_out);
+        s_out = NULL;
         return ESP_ERR_TIMEOUT;
     }
     s_write = write;
@@ -119,6 +134,8 @@ esp_err_t cyd_capture_stream(cyd_capture_write_t write) {
     }
     flush_out();
     lvgl_port_unlock();
+    free(s_out);
+    s_out = NULL;
     ESP_LOGI(TAG, "captured %u RGB888 bytes", (unsigned)s_emitted);
     return s_emitted == FRAME_RGB565 * 3 / 2 ? ESP_OK : ESP_ERR_INVALID_SIZE;
 }
