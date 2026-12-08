@@ -589,7 +589,7 @@ The dashboard row types are ordinary rows in the same document:
 
 | `type` | Fields | Tap behaviour |
 |---|---|---|
-| `status` | `id`, `label`, `value`, `unit?`, `tone?`, `entity?`, `attr?` | Emits an event (or no-op). If `entity`/`attr` are present, the poller keeps `value` current. |
+| `status` | `id`, `label`, `value`, `unit?`, `tone?`, `entity?`, `attr?` | Emits an event (or no-op). If `entity` is present, the poller keeps `value` current from the entity state; `attr` is accepted but ignored by the poller. |
 | `action` | `id`, `label`, `action{kind,…}` | Runs the action, then emits an event |
 | `toggle` | `id`, `label`, `on`, `entity`, `service?` | Calls the service (default `homeassistant.toggle`) and emits an event |
 | `stepper` | `id`, `label`, `value`, `min`, `max`, `step`, `unit?`, `entity`, `service`, `field` | `−`/`+` clamp to `min`/`max`, call the service, emit an event |

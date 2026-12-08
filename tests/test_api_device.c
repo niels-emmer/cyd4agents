@@ -214,6 +214,24 @@ int main(void) {
         CHECK_NOT_CONTAINS(ents, "light.floor");  // limit=1
     }
 
+    // M8: a failed bound-entity snapshot allocation is a structured 503 with a memory message, not a
+    // valid empty array an agent would read as "no bound entities".
+    {
+        extern void cyd_ha_test_fail_states_snapshot(bool);
+        char hs[512];
+        cyd_model_init();
+        cyd_ha_test_set("http://192.168.1.10:8123", "tok");
+        cyd_ha_test_fail_states_snapshot(true);
+        CHECK_EQ_INT(cyd_api_call("ha_states", "{}", 2, hs, sizeof(hs), err, sizeof(err)),
+                     CYD_API_UNAVAILABLE);
+        CHECK_CONTAINS(err, "out of memory reading bound entities");
+        cyd_ha_test_fail_states_snapshot(false);
+        // A genuinely empty screen is still a success with an empty array.
+        CHECK_EQ_INT(cyd_api_call("ha_states", "{}", 2, hs, sizeof(hs), err, sizeof(err)),
+                     CYD_API_OK);
+        CHECK_STR(hs, "[]");
+    }
+
     // The whole guide points at the full table instead of repeating it, and an unknown section falls
     // back to it rather than erroring.
     CHECK_EQ_INT(help_section("all", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
