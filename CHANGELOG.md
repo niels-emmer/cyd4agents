@@ -7,6 +7,58 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-08
+
+Entity release: a tenth row type makes the panel a generic Home Assistant remote — any light, cover,
+lock, media player, vacuum, scene, select or number becomes a row whose tap opens the right controls —
+and a 20th tool discovers real entity ids so an agent can build that screen without guessing. Built on
+the 0.2.5 base plus the tap-path async HA dispatch (D17/I16), which every new sheet action uses.
+
+### Added
+
+- **`entity` row type.** `{id,label,entity,domain?,options?,min?,max?,step?}` renders a label, the live
+  state and an arrow. The domain is inferred from the entity prefix and must be one of `light`,
+  `switch`, `fan`, `cover`, `lock`, `media_player`, `vacuum`, `scene`, `select`, `input_select`,
+  `number`, `input_number`; `climate` keeps its own row and is rejected here. The poller keeps the
+  state current inside the existing ≤ 8-entity budget and colours it (`on`/`open`/`unlocked`/
+  `playing`/`cleaning` → ok; `off`/`closed`/`locked`/`docked` → muted; `unavailable`/`unknown` → err).
+- **Entity action sheet.** A tap opens a modal whose buttons come from one fixed table
+  (`model/entity.c`): `light`/`switch`/`fan` On/Off, `cover` Open/Stop/Close, `lock` Lock/Unlock,
+  `media_player` Play-Pause/Next/Previous, `vacuum` Start/Pause/Dock, `scene` Activate,
+  `select`/`input_select` one button per option (1–4), and `number`/`input_number` a `-`/`+` stepper
+  over the row's `min`/`max`/`step`. Every action writes the row optimistically and queues
+  `cyd_ha_call_async()`, so the LVGL task never waits on HA; a failure raises a deferred toast and the
+  poller reconciles.
+- **`ha_entities {domain,limit?}` (20th tool).** Lists every entity in one whitelisted domain through
+  one fixed, caller-input-free `POST /api/template` per domain (4 KB capture, ≤ 48 entries), returning
+  `[{entity,name,state}]`. REST mirror: `GET /api/ha/entities?domain=&limit=`. An unsupported domain is
+  `400` before any request; unreachable HA is `503`.
+- **Tests and fixtures.** `tests/test_entity.c` proves the domain whitelist/inference, the action →
+  service table, tone mapping, number stepping and service bodies; the model tests cover parse,
+  validation and round-trip; `test_ha.c` covers the discovery parser/bounds and the entity poll.
+  `sim/` renders an entity-row screen and the media, select and number sheets against fresh
+  references.
+
+### Changed
+
+- **`tools/list` and discovery advertise 20 tools** (one `CYD_MCP_TOOL_COUNT`), and the on-device
+  `help` guide documents the tenth row type and `ha_entities`.
+- **The entity/home-assistant templates share one 4 KB capture buffer** instead of one per template
+  (`ha_scenes` + `ha_entities`), keeping the extra tool's DRAM cost at zero.
+
+### Fixed
+
+- **A tap no longer freezes the panel when Home Assistant is slow (H2).** The LVGL task used to make
+  the HA request itself, so one unresponsive endpoint stalled rendering for seconds and the 10 KB
+  LVGL stack was one large local away from a watchdog reset. Every UI-initiated call — toggle,
+  stepper, action, scene, thermostat Apply and every entity-sheet button — now validates in place,
+  queues a small job to the HA worker through `cyd_ha_call_async()`, writes the row optimistically
+  and returns to the render loop; a failure raises a deferred toast and the poller reconciles
+  ([D17](docs/decisions/D17-tap-ha-dispatch-off-lvgl-task.md), [I16](docs/INVARIANTS.md)).
+- **Queued taps survive concurrent traffic.** The tap queue and the worker share one bounded 8 KB
+  stack and a fixed four-job FIFO, so a burst of taps is dropped with an explicit toast instead of
+  growing an allocation.
+
 ## [0.2.5] - 2026-12-07
 
 Boot and onboarding release: a board with no stored WiFi credentials no longer resets in a loop, and

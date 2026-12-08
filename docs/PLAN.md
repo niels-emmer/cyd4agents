@@ -16,16 +16,18 @@ template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 t
 polished UI. **0.2.3** moved LVGL to the ESP-IDF heap (D16: about 85 KB idle free
 and 59 KB largest block, up from a 64 KB reserved pool) and shipped the security quick wins; the
 development `/debug/*` capture routes are compiled out of release images. **0.2.4** adds the browser
-onboarding card/QR and the DHCP hostname `cyd4agents` (D08 — still no mDNS). **0.2.5** (current
-release) fixes the unprovisioned boot loop (F17): the TCP/IP stack is initialised unconditionally
-before the HTTP server (I15), and the flasher page opens on a two-step flash → configure flow. An M11
-data layer adds the
+onboarding card/QR and the DHCP hostname `cyd4agents` (D08 — still no mDNS). **0.2.5** fixed the
+unprovisioned boot loop (F17): the TCP/IP stack is initialised unconditionally before the HTTP server
+(I15), and the flasher page opens on a two-step flash → configure flow. An M11 data layer added the
 `climate`, `multi_status`, `scene_bar` and `message` rows, an idempotent `screen_set` and the richer
-HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
-`help` tool, public discovery and the async `events/wait` handler. **19 tools** are advertised
-(`screen_edit` was added as the small-body screen path, and `\uXXXX` escapes now decode to UTF-8). The
-remaining deviations are the RAM-only event ring and the em-dash placeholder; everything else is
-delivered or recorded as an accepted/deferred deviation.
+HA poll, with its renderer in the UI. The earlier integration added the HA-config surface,
+self-describing `tools/list`, the `help` tool, public discovery and the async `events/wait` handler.
+**0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixed action → service sheet)
+and the `ha_entities` discovery tool, so **20 tools** are advertised (`screen_edit` was added as the
+small-body screen path, and `\uXXXX` escapes now decode to UTF-8); it also fixes H2 by moving every
+UI-initiated HA call off the LVGL task onto the HA worker (D17/I16). The remaining deviations are the
+RAM-only event ring and the em-dash placeholder; everything else is delivered or recorded as an
+accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -38,8 +40,9 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,489,824 bytes** (`0x16bba0`), 29 % of
-the 2.0 MB app partition free (0.2.5 release build; the +12 KB over v3 is the Montserrat 10/12 fonts).
+`check:docs` and the CI jobs exist. Latest measured image: **1,503,696 bytes** (`0x16f1d0`), 28 % of
+the 2.0 MB app partition free (0.2.6 release build; the +14 KB over the 0.2.5 image is the entity
+row, the 20th tool and the async tap queue).
 
 ## M1 — on-device server bring-up
 
@@ -84,7 +87,7 @@ JSON-RPC test).
 **Done when:** an MCP client lists the full tool set and runs `screen_set` then `screen_get` over
 WiFi; a missing token is `401`; an unknown method is `-32601`.
 
-**Status: delivered.** An MCP client lists **19 tools** with self-describing descriptions and input
+**Status: delivered.** An MCP client lists **20 tools** with self-describing descriptions and input
 schemas (including the full screen document and `ask.options`), `screen_set`/`screen_get` work over
 WiFi, an unknown method is `-32601`, and a missing token is `401`.
 
@@ -175,7 +178,7 @@ arguments and result, JSON-RPC examples for the common calls (`screen_set`, `ask
 for Claude Code, OpenCode, Cursor and `mcp-remote`.
 
 **Done when:** an agent or human can configure a client and call every tool from the README alone,
-and the section matches `tools/list` (19 tools).
+and the section matches `tools/list` (20 tools).
 
 **Status: done.**
 
@@ -216,6 +219,24 @@ type and both sheets (0 px against fresh references), the image builds and flash
 verified (dashboard capture, thermostat set/restore against real HA, status sheet, 10 s idle with a
 stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 
+## M12 — Generic entity rows and `ha_entities`
+
+**Delivered — hardware-verified, see [`AUDIT.md`](AUDIT.md).** A tenth row type, `entity`, is a generic
+Home Assistant control: `{id,label,entity,domain?,options?,min?,max?,step?}`. The domain is inferred
+from the entity prefix and must be one of `light`, `switch`, `fan`, `cover`, `lock`, `media_player`,
+`vacuum`, `scene`, `select`, `input_select`, `number`, `input_number` (`climate` keeps its own row).
+The poller keeps the live state current inside the existing ≤ 8-entity budget and maps a tone. A tap
+opens a sheet whose buttons come from one fixed table in `model/entity.c` (`homeassistant.turn_on`/
+`turn_off`, `cover.*`, `lock.*`, `media_player.*`, `vacuum.*`, `scene.turn_on`, `select_option`,
+`set_value` with a min/max/step stepper), so no screen value can invent an HA service. Every sheet
+action writes the optimistic row value and queues `cyd_ha_call_async()` (I16). `ha_entities
+{domain,limit?}` is the 20th tool: one fixed `POST /api/template` per whitelisted domain, 4 KB
+capture, ≤ 48 entries, with the REST mirror at `GET /api/ha/entities?domain=&limit=`.
+
+**Done when:** host tests cover the parser/validator/round-trip, domain inference, the action →
+service mapping, the discovery parser/bounds and the poll update; the simulator covers an entity row
+and each sheet shape; and the device acceptance rows 22–23 pass. **Met.**
+
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
 | # | Check | Needs |
@@ -224,7 +245,7 @@ stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 | 2 | Every other route returns `401` without a token; `/` and discovery are the only other public routes | device |
 | 3 | `screen_set` of 5 rows matches the panel; reboot restores it (two-slot store) | device + human |
 | 4 | `row_update` changes one value without flicker | device + human |
-| 5 | MCP client lists **19** tools and calls `screen_get` | device |
+| 5 | MCP client lists **20** tools and calls `screen_get` | device |
 | 6 | `ask` returns the tap in the same call | device + human |
 | 7 | `ask` timeout holds the prompt 10 s; `wait_for_answer` answers within it | device + human |
 | 8 | `alert` appears and dismisses; sticky needs `dismiss` | device + human |
@@ -234,13 +255,15 @@ stable `rev` and byte-identical PPM, three-theme switch, no reboot).
 | 12 | Boot with no WiFi renders the cached screen | device |
 | 13 | Ring overflow is counted and ordered | host test + device |
 | 14 | `sim:check` passes in CI | host |
-| 15 | `/.well-known/mcp.json` returns 19 tools; `GET /` describes the device | device |
+| 15 | `/.well-known/mcp.json` returns 20 tools; `GET /` describes the device | device |
 | 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
 | 17 | Brightness survives a reboot | device + human |
 | 18 | `ha_scenes` lists real HA scenes; device does not reboot | device + HA |
 | 19 | `screen_set` with slate/paper/contrast renders; in a dev build `/debug/screen.ppm` differs per preset; no reboot | device |
 | 20 | The four dashboard rows render; a climate row's thermostat sheet changes real HA state with no reboot and is restored | device + HA |
 | 21 | 10 s idle on a static screen: `rev` stable and two captures byte-identical (no 2 s flicker) | device |
+| 22 | `ha_entities` lists real entities for every whitelisted domain; an unsupported domain is `400` without a request | device + HA |
+| 23 | An `entity` row shows live state and each sheet control changes real HA state with a responsive UI, no reboot and a restored dashboard | device + HA |
 
 Run with HA configured on the accepted unit (2026-12-06): **9** (`ha_states` returned
 `sensor.niels_phone_battery_level` = `66`/`67`), **10** (`ha_call` toggled `light.desk_light`
@@ -288,7 +311,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer` and `events/wait` on **both** the MCP and REST surfaces (F16); one pending prompt; 25 s cap. |
 | **A response buffer cannot be allocated** | Replies stream (`tools/list` from rodata, a tool result through an emitter); a tool call's only allocation is its checked 4 KB result and failure is `500`/`-32603`, never a truncated reply; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,489,824 bytes / 0x16bba0, 29 % free). |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,503,696 bytes / 0x16f1d0, 28 % free). |
 | **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |

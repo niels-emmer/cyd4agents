@@ -683,6 +683,26 @@ static esp_err_t scenes_get(httpd_req_t *req) {
     return run_tool(req, "ha_scenes", NULL, 0);
 }
 
+// REST mirror of ha_entities: ?domain=light&limit=8. `limit` is parsed as a number, not spliced into
+// the arguments, so a non-numeric query cannot turn into invalid JSON.
+static esp_err_t ha_entities_get(httpd_req_t *req) {
+    char domain[24] = "";
+    char limit_text[12] = "";
+    query_value(req, "domain", domain, sizeof(domain));
+    const bool has_limit = query_value(req, "limit", limit_text, sizeof(limit_text));
+    char args[96];
+    if (has_limit) {
+        char *end = NULL;
+        const long limit = strtol(limit_text, &end, 10);
+        if (end != limit_text && *end == '\0') {
+            snprintf(args, sizeof(args), "{\"domain\":\"%s\",\"limit\":%ld}", domain, limit);
+            return run_tool(req, "ha_entities", args, strlen(args));
+        }
+    }
+    snprintf(args, sizeof(args), "{\"domain\":\"%s\"}", domain);
+    return run_tool(req, "ha_entities", args, strlen(args));
+}
+
 static esp_err_t ha_config_get(httpd_req_t *req) {
     return run_tool(req, "ha_config_get", NULL, 0);
 }
@@ -872,6 +892,7 @@ GATED(presence_post)
 GATED(ha_states_get)
 GATED(ha_call_post)
 GATED(scenes_get)
+GATED(ha_entities_get)
 GATED(ha_config_get)
 GATED(ha_config_post)
 GATED(device_get)
@@ -909,6 +930,7 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/ha/config", .method = HTTP_GET, .handler = ha_config_get_gated},
     {.uri = "/api/ha/config", .method = HTTP_POST, .handler = ha_config_post_gated},
     {.uri = "/api/scenes", .method = HTTP_GET, .handler = scenes_get_gated},
+    {.uri = "/api/ha/entities", .method = HTTP_GET, .handler = ha_entities_get_gated},
     {.uri = "/api/device", .method = HTTP_GET, .handler = device_get_gated},
     {.uri = "/api/brightness", .method = HTTP_POST, .handler = brightness_post_gated},
 #if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS

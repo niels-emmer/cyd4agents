@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "json.h"
+#include "entity.h"
 #include "model.h"
 
 #define SCREEN_JSON_MAX 3072
@@ -356,6 +357,11 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     bool has_target_value = false;
     bool has_sender = false;
     bool has_text = false;
+    bool has_domain = false;
+    bool has_options = false;
+    char entity_domain[24] = "";
+    char option_buf[CYD_ENTITY_OPTIONS_MAX][CYD_OPTION_LEN];
+    int option_count = 0;
     if (!cyd_json_eat(json, '{')) {
         set_error(err, err_cap, "each row must be an object");
         return false;
@@ -393,6 +399,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                 row->type = CYD_ROW_SCENE_BAR;
             } else if (strcmp(type, "message") == 0) {
                 row->type = CYD_ROW_MESSAGE;
+            } else if (strcmp(type, "entity") == 0) {
+                row->type = CYD_ROW_ENTITY;
             } else {
                 set_error(err, err_cap, "unknown row type \"%s\"", type);
                 return false;
@@ -484,6 +492,35 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                              "text")) {
                 return false;
             }
+        } else if (strcmp(name, "domain") == 0) {
+            has_domain = true;
+            if (!read_string(json, entity_domain, sizeof(entity_domain), err, err_cap, "domain")) {
+                return false;
+            }
+        } else if (strcmp(name, "options") == 0) {
+            has_options = true;
+            if (!cyd_json_eat(json, '[')) {
+                set_error(err, err_cap, "options must be an array of strings");
+                return false;
+            }
+            if (!cyd_json_eat(json, ']')) {
+                do {
+                    if (option_count >= CYD_ENTITY_OPTIONS_MAX) {
+                        set_error(err, err_cap, "options accepts at most %d entries",
+                                  CYD_ENTITY_OPTIONS_MAX);
+                        return false;
+                    }
+                    if (!read_string(json, option_buf[option_count], CYD_OPTION_LEN, err, err_cap,
+                                     "option")) {
+                        return false;
+                    }
+                    option_count++;
+                } while (cyd_json_eat(json, ','));
+                if (!cyd_json_eat(json, ']')) {
+                    set_error(err, err_cap, "unterminated options array");
+                    return false;
+                }
+            }
         } else {
             set_error(err, err_cap, "unknown field \"%s\"", name);
             return false;
@@ -533,7 +570,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     switch (row->type) {
         case CYD_ROW_CLIMATE:
             if (has_action || has_on || has_service || has_field || has_value || has_items ||
-                has_message_fields) {
+                has_message_fields || has_domain || has_options) {
                 set_error(err, err_cap,
                           "climate row \"%s\" accepts label, entity, current_value, current_unit, "
                           "target_value, unit, min, max and step only",
@@ -556,7 +593,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         case CYD_ROW_SCENE_BAR:
             if (has_action || has_on || has_service || has_field || has_value || has_unit ||
                 has_min || has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
-                has_climate_fields || has_message_fields) {
+                has_climate_fields || has_message_fields || has_domain || has_options) {
                 set_error(err, err_cap,
                           "%s row \"%s\" accepts id, label and items only",
                           row->type == CYD_ROW_MULTI_STATUS ? "multi_status" : "scene_bar",
@@ -610,7 +647,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         case CYD_ROW_MESSAGE:
             if (has_action || has_on || has_service || has_field || has_unit || has_min ||
                 has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
-                has_climate_fields || has_items) {
+                has_climate_fields || has_items || has_domain || has_options) {
                 set_error(err, err_cap, "message row \"%s\" accepts sender and text only", row->id);
                 return false;
             }
@@ -626,8 +663,86 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                 return false;
             }
             break;
+        case CYD_ROW_ENTITY: {
+            if (has_action || has_on || has_service || has_field || has_unit || has_items ||
+                has_climate_fields || has_message_fields || row->attr[0] != '\0') {
+                set_error(err, err_cap,
+                          "entity row \"%s\" accepts label, entity, domain, options, min, max, "
+                          "step, value and tone only",
+                          row->id);
+                return false;
+            }
+            if (row->entity[0] == '\0') {
+                set_error(err, err_cap, "entity row \"%s\" needs an entity", row->id);
+                return false;
+            }
+            char inferred[24];
+            if (!cyd_entity_domain_of(row->entity, inferred, sizeof(inferred))) {
+                set_error(err, err_cap, "entity row \"%s\" needs a domain.name entity", row->id);
+                return false;
+            }
+            if (!cyd_entity_domain_allowed(inferred)) {
+                set_error(err, err_cap,
+                          "entity row \"%s\" domain \"%s\" is not supported (light, switch, fan, "
+                          "cover, lock, media_player, vacuum, scene, select, input_select, number, "
+                          "input_number)",
+                          row->id, inferred);
+                return false;
+            }
+            if (has_domain && strcmp(entity_domain, inferred) != 0) {
+                set_error(err, err_cap, "entity row \"%s\" domain \"%s\" does not match entity \"%s\"",
+                          row->id, entity_domain, row->entity);
+                return false;
+            }
+            const bool is_select =
+                strcmp(inferred, "select") == 0 || strcmp(inferred, "input_select") == 0;
+            const bool is_number =
+                strcmp(inferred, "number") == 0 || strcmp(inferred, "input_number") == 0;
+            if (is_select) {
+                if (!has_options || option_count == 0) {
+                    set_error(err, err_cap, "select row \"%s\" needs 1-%d options", row->id,
+                              CYD_ENTITY_OPTIONS_MAX);
+                    return false;
+                }
+            } else if (has_options) {
+                set_error(err, err_cap, "options are only valid on a select or input_select row");
+                return false;
+            }
+            if (is_number) {
+                if (!has_min) row->min_m = 0;
+                if (!has_max) row->max_m = 100000;
+                if (!has_step) row->step_m = 1000;
+                if (row->step_m <= 0 || row->max_m <= row->min_m) {
+                    set_error(err, err_cap, "number row \"%s\" has an invalid range", row->id);
+                    return false;
+                }
+            } else if (has_min || has_max || has_step) {
+                set_error(err, err_cap, "min, max and step are only valid on a number row");
+                return false;
+            }
+            for (int i = 0; i < option_count; i++) {
+                const char *option = option_buf[i];
+                if (option[0] == '\0') {
+                    set_error(err, err_cap, "option %d is empty", i);
+                    return false;
+                }
+                for (const char *p = option; *p != '\0'; p++) {
+                    const unsigned char c = (unsigned char)*p;
+                    if (c < 0x20 || c == '"' || c == '\\') {
+                        set_error(err, err_cap,
+                                  "option \"%s\" must not contain quotes, backslashes or control "
+                                  "characters",
+                                  option);
+                        return false;
+                    }
+                }
+                copy_str(row->entity_options[i].label, CYD_OPTION_LEN, option);
+            }
+            row->item_count = (uint8_t)option_count;
+            break;
+        }
         default:
-            if (has_items || has_climate_fields || has_message_fields) {
+            if (has_items || has_climate_fields || has_message_fields || has_domain || has_options) {
                 set_error(err, err_cap, "field is not valid for row \"%s\"", row->id);
                 return false;
             }
@@ -1040,6 +1155,7 @@ static const char *type_name(cyd_row_type_t type) {
         case CYD_ROW_MULTI_STATUS: return "multi_status";
         case CYD_ROW_SCENE_BAR: return "scene_bar";
         case CYD_ROW_MESSAGE: return "message";
+        case CYD_ROW_ENTITY: return "entity";
         case CYD_ROW_STATUS:
         default: return "status";
     }
@@ -1176,6 +1292,29 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
                 w_raw(&w, ",\"sender\":"); w_string(&w, row->message.sender);
                 w_raw(&w, ",\"text\":"); w_string(&w, row->message.text);
                 break;
+            case CYD_ROW_ENTITY: {
+                w_raw(&w, ",\"entity\":"); w_string(&w, row->entity);
+                // Live state is written so screen_get shows it; re-posting it is accepted as the
+                // initial value and the poller refreshes it within one cycle.
+                if (row->value[0] != '\0') { w_raw(&w, ",\"value\":"); w_string(&w, row->value); }
+                if (row->tone != CYD_TONE_DEFAULT) {
+                    w_raw(&w, ",\"tone\":"); w_string(&w, cyd_tone_name(row->tone));
+                }
+                if (row->item_count > 0) {
+                    w_raw(&w, ",\"options\":[");
+                    for (int i = 0; i < row->item_count && i < CYD_ENTITY_OPTIONS_MAX; i++) {
+                        if (i > 0) w_raw(&w, ",");
+                        w_string(&w, row->entity_options[i].label);
+                    }
+                    w_raw(&w, "]");
+                }
+                if (cyd_entity_is_number(row)) {
+                    w_raw(&w, ",\"min\":"); w_milli(&w, row->min_m);
+                    w_raw(&w, ",\"max\":"); w_milli(&w, row->max_m);
+                    w_raw(&w, ",\"step\":"); w_milli(&w, row->step_m);
+                }
+                break;
+            }
             case CYD_ROW_DIVIDER:
             default:
                 break;

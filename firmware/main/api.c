@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "events.h"
+#include "entity.h"
 #include "ha.h"
 #include "json.h"
 #include "model.h"
@@ -472,6 +473,38 @@ static cyd_api_result_t scenes_call(char *out, size_t cap, char *err, size_t err
     return CYD_API_OK;
 }
 
+// Every entity HA knows in one whitelisted domain. Same fixed-template shape as ha_scenes, but the
+// domain is looked up in a compile-time table, so no caller text is interpolated (D15's rule holds).
+static cyd_api_result_t ha_entities_call(const char *args, size_t len, char *out, size_t cap,
+                                         char *err, size_t err_cap) {
+    if (!cyd_ha_configured()) {
+        set_err(err, err_cap, "home assistant is not configured");
+        return CYD_API_UNAVAILABLE;
+    }
+    char domain[24];
+    if (!args_string(args, len, "domain", domain, sizeof(domain)) || domain[0] == '\0') {
+        set_err(err, err_cap, "domain is required");
+        return CYD_API_BAD_REQUEST;
+    }
+    if (!cyd_ha_entity_domain_allowed(domain)) {
+        set_err(err, err_cap,
+                "unsupported domain (light, switch, fan, cover, lock, media_player, vacuum, scene, "
+                "select, input_select, number, input_number)");
+        return CYD_API_BAD_REQUEST;
+    }
+    long limit = 48;
+    args_int(args, len, "limit", &limit);
+    if (limit < 1) limit = 1;
+    if (limit > 48) limit = 48;
+    if (cyd_ha_entities_json(domain, (int)limit, out, cap) < 0) {
+        cyd_status_note_error();
+        set_err(err, err_cap, "home assistant unreachable or returned an invalid response");
+        return CYD_API_UNAVAILABLE;
+    }
+    cyd_status_clear_error();
+    return CYD_API_OK;
+}
+
 // The HA endpoint is agent-configurable, but the long-lived token is write-only: it is accepted,
 // stored in NVS and never returned, echoed in an error, or logged (I9). The `url` is validated by
 // ha.c (plain http:// on the LAN) before it is stored, so it is safe to echo back here.
@@ -545,7 +578,7 @@ static const char HELP_SCREEN[] =
     "posted back.";
 
 static const char HELP_ROWS[] =
-    "Rows: 9 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
+    "Rows: 10 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
     "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider (a divider has no id); label<=24, "
     "value<=24, unit<=9, entity<=63; tone ok|warn|err|muted. One line per type: "
     "name | fields | what a tap does.\\n"
@@ -568,6 +601,14 @@ static const char HELP_ROWS[] =
     "scene_bar | id,label,items[1-4] of {label<=10,entity (scene.*)} | up to 4 scene buttons (3-4 "
     "reads best); a tap runs scene.turn_on with pressed feedback and a toast if HA fails; no "
     "runtime state.\\n"
+    "entity | id,label,entity,domain?,options?,min?,max?,step? | a generic HA control: label, the "
+    "live state and an arrow; a tap opens a domain sheet (light/switch/fan On/Off, cover "
+    "Open/Stop/Close, lock Lock/Unlock, media_player Play-Pause/Next/Previous, vacuum "
+    "Start/Pause/Dock, scene Activate, select/input_select one button per option<=4, "
+    "number/input_number a min/max/step stepper). The poller keeps the state current; every sheet "
+    "action is optimistic and queued, so the UI never waits on HA. Domains: light, switch, fan, "
+    "cover, lock, media_player, vacuum, scene, select, input_select, number, input_number (climate "
+    "keeps its own row); domain is inferred from the prefix.\\n"
     "message | id,sender,text (value is a text alias) | a chat-like two-line card, sender<=16 in "
     "the accent colour, text<=120; row_update {id,value} replaces the text in place, no rebuild, "
     "no height change.\\n"
@@ -580,10 +621,13 @@ static const char HELP_ACTIONS[] =
     "Event data<=40 chars. A tap runs the action and appends to the event ring.";
 
 static const char HELP_TOOLS[] =
-    "Tools (19): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
+    "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
     "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
-    "ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home "
-    "Assistant scenes. Use screen_edit for a small screen change (a client that chunks a large POST "
+    "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes "
+    "lists all Home "
+    "Assistant scenes. ha_entities {domain} lists every entity in one entity-row domain, with its "
+    "live state, so you can find ids for entity rows. Use screen_edit for a small screen change (a "
+    "client that chunks a large POST "
     "gets 501). Use ask for a human decision (it blocks "
     "<=25 s and returns the tap in the same call); use events_get with afterSeq as a cursor "
     "(0=oldest); use presence to show what you are doing.";
@@ -618,15 +662,19 @@ static const char HELP_ALL[] =
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
     "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
     "unit?,min?,max?,step?}; multi_status {id,label,items[1-3]}; scene_bar {id,label,"
-    "items[1-4] of scene.*}; message {id,sender,text}. Tones: ok|warn|err|muted. Every row type in "
+    "items[1-4] of scene.*}; message {id,sender,text}; entity {id,label,entity,domain?,options?,"
+    "min?,max?,step?} (a generic HA control whose tap opens a domain sheet: light/switch/fan, "
+    "cover, lock, media_player, vacuum, scene, select/input_select, number/input_number). Tones: "
+    "ok|warn|err|muted. Every row type in "
     "full, with its fields, limits and what a tap does: help section=rows.\\n"
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
     "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
     "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
     "calls<=25000 ms, event ring 16 entries (overflow counts dropped).\\n"
-    "Tools (19): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
+    "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
     "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
-    "ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes lists all Home "
+    "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes "
+    "lists all Home "
     "Assistant scenes.\\n"
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
     "is 405. Claude Code: claude mcp add --transport http cyd4agents http://<ip>/mcp --header "
@@ -713,7 +761,7 @@ bool cyd_tool_is_heavy(const char *tool) {
     return strcmp(tool, "screen_set") == 0 || strcmp(tool, "screen_edit") == 0 ||
            strcmp(tool, "row_update") == 0 || strcmp(tool, "ha_states") == 0 ||
            strcmp(tool, "ha_call") == 0 || strcmp(tool, "ha_scenes") == 0 ||
-           strcmp(tool, "ha_config_set") == 0;
+           strcmp(tool, "ha_entities") == 0 || strcmp(tool, "ha_config_set") == 0;
 }
 
 // The JSON-RPC body is NUL-terminated by the transport. The tool name appears as a quoted string
@@ -721,7 +769,8 @@ bool cyd_tool_is_heavy(const char *tool) {
 // second full parse. A false positive only runs the guard, which is harmless.
 bool cyd_body_calls_heavy_tool(const char *body) {
     static const char *const names[] = {"screen_set", "screen_edit", "row_update", "ha_states",
-                                        "ha_call",    "ha_scenes",   "ha_config_set"};
+                                        "ha_call",    "ha_scenes",   "ha_entities",
+                                        "ha_config_set"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         char pattern[24];
         snprintf(pattern, sizeof(pattern), "\"%s\"", names[i]);
@@ -749,6 +798,8 @@ cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, ch
     if (strcmp(tool, "ha_states") == 0) return ha_states_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "ha_call") == 0) return ha_call_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "ha_scenes") == 0) return scenes_call(out, cap, err, err_cap);
+    if (strcmp(tool, "ha_entities") == 0)
+        return ha_entities_call(args, len, out, cap, err, err_cap);
     if (strcmp(tool, "ha_config_get") == 0) return ha_config_get_call(out, cap, err, err_cap);
     if (strcmp(tool, "ha_config_set") == 0)
         return ha_config_set_call(args, len, out, cap, err, err_cap);

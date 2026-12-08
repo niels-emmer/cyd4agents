@@ -55,6 +55,7 @@ MODULE_OBJS=""
 for src in firmware/main/ui/ui.c \
            firmware/main/model/model.c \
            firmware/main/model/model_json.c \
+           firmware/main/model/entity.c \
            firmware/main/json.c \
            firmware/main/events/events.c; do
   obj="$BUILD/obj/$(echo "$src" | tr '/' '_' | sed 's/\.c$/.o/')"

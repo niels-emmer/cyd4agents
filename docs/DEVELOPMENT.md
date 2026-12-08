@@ -97,9 +97,9 @@ The board also announces the DHCP hostname `cyd4agents` (option 12), so its leas
 name and `cyd4agents.lan` resolves where the router registers leases in local DNS; reserve MAC
 `78:1c:3c:2c:62:e4` so the address is stable. There is still **no mDNS** in v1 (D08), so the IP
 printed above is always the fallback. Re-provisioning is the fix for a typo; there is no captive
-portal. The browser flasher opens on that job as two steps — **Step 1 Flash** and **Step 2
-Configure** — generates a 32-hex device token, and after the reboot reads `joined "<ssid>" ip=<ip>` to
-show a connection card (IP, MCP URL, token, agent snippets, QR). A board with no stored credentials
+portal. The browser flasher does that job: it generates a 32-hex device token and, after the reboot,
+reads `joined "<ssid>" ip=<ip>` to show a connection card (IP, MCP URL, token, agent snippets, QR).
+A board with no stored credentials
 boots to the cached screen (or the compiled welcome screen on a blank SPIFFS) and stays up while you
 type: lwIP is initialised unconditionally before the HTTP server (I15, F17), so there is no reset loop
 to work around.
@@ -139,9 +139,12 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit and
   legacy migration helpers;
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
-  the fixed scene-line parser (entity/name, cap, truncation), `[a-z0-9_]`/`[a-z0-9_.]` validation and
-  URL/token problems;
-- **MCP dispatcher** (`mcp.c`) — `initialize`, a 19-tool streamed `tools/list`, the
+  the fixed scene/entity-line parsers (cap, truncation, pipes in names), the per-domain template
+  bodies and their bounded parser, `[a-z0-9_]`/`[a-z0-9_.]` validation, URL/token problems and the
+  non-blocking tap queue;
+- **Entity-row rules** (`entity.c`) — the 12-domain whitelist and prefix inference, the fixed
+  action → HA-service table for every domain, state tone, number stepping and service bodies;
+- **MCP dispatcher** (`mcp.c`) — `initialize`, a 20-tool streamed `tools/list`, the
   self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
   `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
@@ -159,9 +162,10 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 ```
 
 `sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
-`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 9
-fixtures (default, dense, alert, modal, modal-long, empty and the three themes: slate, paper,
-contrast). A visual change updates the fixtures/references deliberately; a diff is a regression, not
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 22
+fixtures: the dashboard rows, the three themes (slate, paper, contrast), the ask/alert/status sheets,
+the climate sheet and the entity-row screen plus its light, select and number sheets. A visual change
+updates the fixtures/references deliberately; a diff is a regression, not
 noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` (development build)
 still shows the real framebuffer.
 

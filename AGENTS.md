@@ -14,7 +14,7 @@ WebSocket protocol frees about 27 KB of DRAM for the server.
 
 **Status: v3 integration — implemented and hardware-accepted.** The v2 integration merged five worker
 branches (two-slot store, HA validation/attrs/config, hidden title bar, HTTP fixes, simulator) and
-added the HA-config surface, self-describing `tools/list` (19 tools today), `help`, public discovery
+added the HA-config surface, self-describing `tools/list` (20 tools today), `help`, public discovery
 and async `/api/events/wait`. The v3 integration merged three more: `ha_scenes` now lists every HA
 scene through one fixed `/api/template` (D15), the LED is state-driven with WiFi recovery and a heap
 guard that refuses heavy work with a structured `503`, and M10 adds the slate/paper/contrast theme
@@ -28,7 +28,9 @@ announces the DHCP hostname `cyd4agents` (D08), exposed in `device_status`, disc
 sheet. **0.2.5** fixes the unprovisioned boot loop (F17): the TCP/IP stack comes up unconditionally
 before the HTTP server ([I15](docs/INVARIANTS.md)), so a board with no credentials is a working local
 display instead of a ~2.6 s reset loop, and the flasher page opens on a two-step flash → configure
-flow. **Home Assistant is configured** on the accepted reference unit, and the **event
+flow. **0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixed action → service
+sheet) and `ha_entities` (the 20th tool, domain discovery through one fixed template), and moves every
+UI-initiated HA call off the LVGL task onto the HA worker's bounded FIFO (H2, [D17](docs/decisions/D17-tap-ha-dispatch-off-lvgl-task.md)/[I16](docs/INVARIANTS.md)). **Home Assistant is configured** on the accepted reference unit, and the **event
 ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
 is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 
@@ -53,7 +55,7 @@ An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, statel
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
 one bearer gate, except three designed public routes (`/health`, `/`, `/.well-known/mcp.json`).
 Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
-rows), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
+rows, including the generic HA `entity` row), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
 validated service calls and write-only runtime config against HA's REST API) and `store/` (a
 two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits
@@ -67,10 +69,10 @@ instead of resetting.
 
 | Trigger | File |
 |---|---|
-| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I15, each with the mechanism that keeps it true |
+| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I16, each with the mechanism that keeps it true |
 | Touching the HTTP/MCP contract, tool shapes, screen JSON, limits | [`docs/MCP-API.md`](docs/MCP-API.md) — the full wire contract |
 | Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
-| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D15 with rejected alternatives |
+| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D17 with rejected alternatives |
 | Setting up a machine, building, flashing, provisioning, testing over LAN | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 | Starting or ending any work session (docs + security audit ritual) | [`docs/PROCESS.md`](docs/PROCESS.md) |
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |
@@ -182,7 +184,7 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
   `GET /health` is liveness only (`{ok,uptime}`); use the gated `device_status` for detail.
 - **Tool names, row types, limits and partition sizes are one contract.** Change
   [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
-  count (19) is one macro shared by `tools/list` and discovery.
+  count (20) is one macro shared by `tools/list` and discovery.
 - **Request bodies carry `Content-Length`; chunked is refused by the stack.** esp_http_server answers
   any `Transfer-Encoding: chunked` request with `501` (`httpd_parse.c` has no chunk decoder), so a
   client that chunks above ~975 bytes cannot post a whole screen. That is why `screen_edit` exists:

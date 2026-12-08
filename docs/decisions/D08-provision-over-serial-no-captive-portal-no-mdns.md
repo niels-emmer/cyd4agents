@@ -24,8 +24,7 @@ Two measurements decide the discovery question:
 
 - Provisioning is three **serial console lines at 115200**, written to NVS:
   `CYDWIFI <ssid> <password>`, `CYDHA <base-url> <long-lived-token>`, `CYDTOKEN <device-token>`
-  (and the single-object `CYDPROV {…}` form the browser flasher sends as its **Step 2 — Configure**,
-  after the same page's **Step 1 — Flash** writes the image over that cable).
+  (and the single-object `CYDPROV {…}` form the browser flasher uses).
 - The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` at boot and `wifi=<ip>` in the
   heartbeat.
 - **Discovery is a DHCP hostname plus a DHCP reservation.** `wifi.c` sets the STA netif hostname to
