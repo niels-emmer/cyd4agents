@@ -1,6 +1,7 @@
 #include "provision.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -24,8 +25,6 @@ static const char *TAG = "provision";
 #define CYD_PROV_LINE_MAX 1024
 
 static char s_token[65];
-// ~800 bytes, too large for the provision task's stack for no reason; the task is the only caller.
-static cyd_prov_request_t s_request;
 
 static esp_err_t store_string(const char *key, const char *value) {
     nvs_handle_t handle;
@@ -92,28 +91,37 @@ const char *cyd_token_get(void) {
 // log — only which groups were written. The device then reboots so the browser can read the whole
 // boot log (WiFi join, IP, HA) and see the provisioning take effect. Returns true: line consumed.
 static bool handle_prov_json(const char *text) {
-    const char *problem = cyd_prov_parse(text, strlen(text), &s_request);
+    // ~800 bytes, needed only while one CYDPROV line is being applied. Allocated per line and freed
+    // below (or on the reboot path, which never returns) instead of reserved for the life of the
+    // device; provisioning has no latency budget, so the allocation is harmless here.
+    cyd_prov_request_t *request = malloc(sizeof(*request));
+    if (request == NULL) {
+        ESP_LOGE(TAG, "CYDPROV ignored: out of memory");
+        return true;
+    }
+    const char *problem = cyd_prov_parse(text, strlen(text), request);
     if (problem != NULL) {
         ESP_LOGW(TAG, "CYDPROV rejected: %s", problem);
+        free(request);
         return true;
     }
 
     bool wifi = false;
-    if (s_request.has_ssid) {
-        wifi = cyd_wifi_store_credentials(s_request.ssid, s_request.password) == ESP_OK;
+    if (request->has_ssid) {
+        wifi = cyd_wifi_store_credentials(request->ssid, request->password) == ESP_OK;
         if (wifi) {
-            ESP_LOGI(TAG, "wifi credentials stored (%u + %u chars)", (unsigned)strlen(s_request.ssid),
-                     (unsigned)strlen(s_request.password));
+            ESP_LOGI(TAG, "wifi credentials stored (%u + %u chars)", (unsigned)strlen(request->ssid),
+                     (unsigned)strlen(request->password));
         } else {
             ESP_LOGE(TAG, "could not store wifi credentials");
         }
     }
 
     bool ha = false;
-    if (s_request.has_ha_url || s_request.has_ha_token) {
+    if (request->has_ha_url || request->has_ha_token) {
         const cyd_ha_config_result_t result = cyd_ha_config_set(
-            s_request.has_ha_url ? s_request.ha_url : NULL,
-            s_request.has_ha_token ? s_request.ha_token : NULL);
+            request->has_ha_url ? request->ha_url : NULL,
+            request->has_ha_token ? request->ha_token : NULL);
         ha = result.ok;
         // ha.c's messages name only the field, never the value (no token can leak through here).
         if (ha) {
@@ -124,9 +132,10 @@ static bool handle_prov_json(const char *text) {
     }
 
     bool token = false;
-    if (s_request.has_device_token) {
-        token = store_token(s_request.device_token);
+    if (request->has_device_token) {
+        token = store_token(request->device_token);
     }
+    free(request);
 
     // The ack the browser setup page waits for. Booleans only: no SSID, no password, no token.
     ESP_LOGI(TAG, "provisioned wifi=%d ha=%d token=%d", wifi ? 1 : 0, ha ? 1 : 0, token ? 1 : 0);
@@ -200,7 +209,11 @@ bool cyd_provision_handle_line(const char *line) {
 
 static void provision_task(void *arg) {
     (void)arg;
-    static char line[CYD_PROV_LINE_MAX];
+    // The 1 KB line buffer exists only while a burst of bytes is arriving. Allocating it on the
+    // first byte and releasing it at the end of the line keeps that DRAM available to HTTP and the
+    // UI during the 99.999% of the device's life when nobody is provisioning. A failed allocation
+    // discards the line (the same outcome as an over-long one) rather than touching a NULL buffer.
+    char *line = NULL;
     size_t len = 0;
     bool discard = false;
     for (;;) {
@@ -218,6 +231,8 @@ static void provision_task(void *arg) {
                         ESP_LOGI(TAG, "ignored serial line (%u bytes)", (unsigned)len);
                     }
                 }
+                free(line);
+                line = NULL;
                 len = 0;
                 discard = false;
                 continue;
@@ -227,7 +242,18 @@ static void provision_task(void *arg) {
                 discard = true;
                 continue;
             }
-            if (len + 1 < sizeof(line)) {
+            if (discard) {
+                continue;
+            }
+            if (line == NULL) {
+                line = malloc(CYD_PROV_LINE_MAX);
+                if (line == NULL) {
+                    ESP_LOGE(TAG, "serial line ignored: out of memory");
+                    discard = true;
+                    continue;
+                }
+            }
+            if (len + 1 < CYD_PROV_LINE_MAX) {
                 line[len++] = (char)byte;
             } else {
                 discard = true;
@@ -237,7 +263,8 @@ static void provision_task(void *arg) {
 }
 
 void cyd_provision_start(void) {
-    // 8 KB: the task polls the FIFO, holds the 1 KB line buffer statically, and runs the CYDPROV
-    // handler, whose parse structs are static as well. The headroom is for NVS and HA calls.
+    // 8 KB: the task polls the FIFO and runs the CYDPROV handler. The line and request buffers are
+    // transient heap allocations now, so this stack is headroom for NVS and HA calls rather than a
+    // place to keep them.
     xTaskCreate(provision_task, "provision", 8192, NULL, 2, NULL);
 }
