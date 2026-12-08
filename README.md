@@ -199,6 +199,8 @@ A request body must carry `Content-Length`: the embedded HTTP server rejects **a
 
 `screen_edit` takes `{title?, theme?, clear?, set?: [row], delete?: [id]}`, inserts or replaces rows by `id` (max 8, unique), deletes ids, and returns `{rev,changed,rows}`. A document that changes nothing does not bump `rev` or rewrite the stored screen. The same handler is `POST /api/screen/edit`.
 
+Persistence is coalesced: a structural `screen_set`/`screen_edit` is written to flash before it returns, while a burst of value-only `row_update`s reaches flash at most once per second (the last value is never more than about a second behind, and a reboot restores it).
+
 The complete wire contract — every tool, argument, limit, the screen JSON, the REST mirror and error shapes — is in [`docs/MCP-API.md`](docs/MCP-API.md).
 
 ## Home Assistant

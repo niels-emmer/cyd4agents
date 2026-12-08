@@ -384,8 +384,8 @@ runs at the end of the pass is the **release** build (debug endpoints compiled o
 
 The new code is ~0.9 % of the image: the 20th tool's description and input schema, the per-domain
 template table, the entity sheet renderer, and the pure `model/entity.c` rules. No new task, no new
-buffer, no per-row allocation; `ha_scenes` and `ha_entities` share one 4 KB template capture instead
-of one each, so the tool's DRAM cost is zero.
+buffer, no per-row allocation; `ha_scenes` and `ha_entities` allocate the 4 KB template capture per
+call and free it, so it is no longer permanent DRAM (H3, 0.2.7).
 
 ### Host coverage added
 
@@ -525,3 +525,150 @@ artificial stall.
 **Credentials note.** `~/.config/cyd4agents/ha_token` is **stale** (HA answers `401` with it); the
 device's NVS-held token works. The owner should refresh that file or re-onboard with the live token.
 No token was printed in this pass.
+
+## 0.2.7 — memory headroom, coalesced persistence and review fixes
+
+Three worker branches merged with `--no-ff` on top of `b637f27` (v0.2.6), plus a small `api.c`
+error-mapping patch and a `ha.h` doc line applied during the ship pass:
+
+| Merge | Branch | Commit |
+|---|---|---|
+| H3 idle static buffers → checked heap | `ao/h3-buffers/heap-buffers` (`bba122b`) | `e143999` |
+| M2 coalesced flash writes, M3/M7 redraw signatures | `ao/flash-coalesce/root` (`86116c5`) | `5d6ccb0` |
+| M8 `ha_states` OOM, L7 attribute budget, L6 contract docs | `ao/firmware-fixes/root` (`beb3a22`) | `fe1fafb` |
+
+The three branches touched disjoint files except `api.c`+`ha.c` (the third) and none conflicted; the
+api.c `ESP_ERR_NO_MEM` mapping and the `ha.h` `-2` comment were applied after the merges and before
+the release build. The ship pass pushed `main`, tagged `v0.2.7` and published the release. The board
+final state is the **release** image (debug endpoints compiled out).
+
+### Build and gates
+
+| Gate | Result |
+|---|---|
+| `npm run fw:build` (release, `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=n`) | image **1,506,832 bytes (0x16fe10)**, 0x901f0 (28 %) of the 2.0 MB app free; **+3,136 bytes** over the 0.2.6 image (1,503,696) |
+| `npm run fw:test` | **16 binaries / 1,559 checks / 0 failures** (adds `test_model_oom`; store, UI-logic, HA and API suites extended) |
+| `npm run sim:check` | **22 fixtures**, 320×240, 0 pixels differ beyond tolerance |
+| `npm run check:docs` / `check:secrets` | clean / clean |
+
+### H3 — idle static buffers moved to checked heap
+
+Six file-scope buffers that were reserved for the life of the device but used only on rare paths are
+now per-use checked allocations, freed on every path. No route, tool, limit or wire shape changed.
+
+| Buffer | Bytes | Site | Lifetime |
+|---|---:|---|---|
+| boot cache | 4,096 | `app_main.c` | allocated for the restore, freed after `cyd_model_set_json`; failure shows the welcome screen and boot continues (I7) |
+| capture RGB888 chunk | 6,144 | `ui/capture.c` | allocated per `/debug/screen.ppm` frame, freed on every exit |
+| model write scratch (`cyd_screen_t`) | 5,808 | `model/model.c` | allocated under the model lock for `screen_set`/`screen_edit`, freed after the swap; failure returns `ESP_ERR_NO_MEM` and leaves the live screen, rev and struct generation untouched |
+| serial provisioning (line / request / JSON scratch) | 2,402 | `net/provision.c`, `net/provision_json.c` | allocated per line or per parse and freed before the line completes |
+| **Total removed from `.bss`** | **18,450** | | |
+
+Only `s_error[96]` (the message `cyd_prov_parse` returns, which must outlive the per-call scratch) and
+`s_token[65]` (the bearer gate's in-RAM token) stay static. The H3 branch also moves the 4 KB
+`/api/template` capture shared by `ha_scenes`/`ha_entities` to a per-call allocation (below, the
+third merge's H3 item), so the total permanent DRAM freed in 0.2.7 is 22,546 B.
+
+`api.c` now maps a model `ESP_ERR_NO_MEM` to `CYD_API_UNAVAILABLE` (503) in both `screen_set` and
+`screen_edit`, leaving every other rejection at `400`; the low-heap case is otherwise the heavy-tool
+guard's 503. This closes the residual post-guard allocation-failure window (it had answered 400).
+
+**Measured on the release image, debug endpoints off.** The values are the serial heartbeat
+(`heap=` / `free_block=`), a spot sample that moves with WiFi init and the HA poller's existing
+5.8 KB snapshot; the exact contract is the 18,450 B removed from static DRAM.
+
+| Point | 0.2.6 heap / block | 0.2.7 heap / block | Delta |
+|---|---:|---:|---:|
+| boot 1 s, dashboard restored, WiFi down | 103,608 / 94,208 | 122,000 / 110,592 | +18,392 / +16,384 |
+| idle 7 s, WiFi + HA up | 89,416 / 77,824 | 107,824 / 98,304 | **+18,408 / +20,480** |
+| idle 13 s (during the HA 5.8 KB snapshot) | 79,668 / 77,824 | 98,408 / 94,208 | +18,740 / +16,384 |
+
+The gain survived the merge and the M2/M3/M7 code growth. The pre-flash 0.2.6 unit read
+**86,744 / 69,632** at a steady uptime, and the 0.2.7 unit settles at **105.5–107.8 KB free /
+98.3 KB block** idle after WiFi + HA, so `device_status` under a live request (~91.4 KB / 90.1 KB)
+is the transport's 4 KB pieces below steady state, exactly as before.
+
+**Failure modes.** The model write path allocates under the model lock, frees after the swap on every
+path, and returns `ESP_ERR_NO_MEM` with `"insufficient memory (screen copy)"` before parsing, so the
+live model cannot be touched (`tests/test_model_oom.c` asserts the return code, message, unchanged
+rev, unchanged struct generation and a byte-identical screen for both `screen_set` and `screen_edit`).
+Boot falls back to the welcome screen. Capture returns before setting `s_active`, so no frame bytes
+are emitted. A provisioning line is discarded whole on allocation failure.
+
+### M2 — content-classified saves, coalesced to one write per second
+
+`cyd_screen_store_save` now classifies each incoming document (both sides are canonical
+`cyd_model_write_json` output) with a pure, host-tested scanner (`screen_store_logic.h`):
+
+- **Structural** — a new screen, a row add/remove/retype, a title, theme, entity or action change, or
+  an unparseable/foreign document — is written through the two-slot protocol before the call returns.
+- **Value-only** — `value`, `on`, `tone`, climate live values (`current_value`/`target_value`/
+  `current_unit`) and `multi_status` item values — is kept in a bounded 4096-byte store copy and
+  written by a **1 s `esp_timer`** tick.
+- **Identical** content (including a rev-only difference) is skipped: nothing is written, no `rev` is
+  invented.
+
+The tick runs on the **`esp_timer` task, never the LVGL task**, and adds no task stack. A store mutex
+serialises saves and the tick; failing to take it on a tick simply retries next tick. The two-slot
+write / read-back / NVS-pointer commit (I6) is unchanged and is now behind `store_write_doc`. A load
+— boot restore and any later `cyd_screen_store_load` — **flushes a pending document first**, so a
+reader never observes a stale slot. If the mutex or timer cannot be created, or the 4096-byte buffer
+cannot be allocated, save degrades to the old synchronous write-through: coalescing is an optimisation,
+never a durability requirement.
+
+**Worst-case data-loss window: about one second.** A power cut inside the 1 s tick interval after a
+value-only change can lose that change; the previously flushed document is intact (atomic slot swap),
+so the device boots the last written screen. Structural changes lose nothing.
+
+**Device evidence (release image).** 80 concurrent `PATCH /api/screen/row/out` value updates landed in
+a 6.3 s window and produced **8** `store: screen cached in slot N` writes — one per timer tick, not one
+per call; the host policy sim pins 200 `row_update`s to **2** writes. After the quiet window the board
+was rebooted and `restored cached screen rev=1` returned the **last** burst value (`790`), proving the
+deferred write reached flash. No power-cut test was run; the ~1 s window above is the design bound.
+
+### M3 / M7 — redraw signature trimmed; the status sheet keeps its own freshness
+
+The 2 s heartbeat rebuilds the dashboard only when the signature changes. The signature had hashed
+`heap_kb`, IP, SSID and HA URL, none of which appear on the main screen — so a heartbeat that changed
+only free memory forced a full `cyd_screen_t` snapshot and rebuild every 2 s. Now (`ui_sig_logic.h`):
+
+- the **main** signature hashes only the strip/badge state (`wifi`, `ha`) with `cyd_ui_main_status_sig`;
+  heap, uptime, SSID, IP, hostname and HA URL are gone.
+- the **status sheet** has its own rebuild signature (`cyd_ui_sheet_rebuild_sig`) over what changes its
+  layout/identity — wifi, ha, prompt presence/id, SSID, IP, hostname, firmware, HA URL.
+- **M7:** the sheet signature no longer includes the model `rev`, which changed for row values the
+  sheet never displays; the sheet instead **refreshes heap/free-block/uptime/rev in place**
+  (`refresh_status_modal_values`) while open, so it stays fresh without a 2 s delete/recreate.
+
+**Device evidence.** A truly static screen (three unbound rows) held `rev 6` across a 10 s window with
+no rebuild churn; a real `row_update` still applied (`rev 8 → 9`, value and tone changed). The
+in-place sheet refresh is covered by `tests/test_ui_logic.c` (which pins the signature inputs); a
+release image has no `/debug/click`, so opening the sheet needs a physical tap and was not
+tap-verified in this pass.
+
+### M8 / L7 / L6 — `ha_states` OOM, attribute budget, contract docs
+
+| # | Finding | Status | Evidence |
+|---|---|---|---|
+| M8 | `cyd_ha_states_json()` allocated a ~5.8 KB bound-screen snapshot; on failure it wrote `[]` and returned 0, which `ha_states_call()` rendered as a valid empty array — indistinguishable from "no bound entities". | **fixed** | A snapshot-allocation failure now returns a distinct **-2** (`HA_STATES_ERR_OOM`); `ha_states_call()` maps it to `503` / `isError` with `out of memory reading bound entities`. The explicit-entity `-1` semantics are unchanged. Host tests inject the failure (`tests/test_ha.c` the -2 code and explicit-path isolation; `tests/test_api_device.c` the -2 → `CYD_API_UNAVAILABLE` mapping). `include/ha.h` documents -2. |
+| L7 | `cyd_ha_format_state_entry()` built the attribute object into `char attrs[448]`, an intermediate budget that could in principle omit `min_temp`/`max_temp`/`target_temp_step` when a long `friendly_name` + `unit` crowded it. | **fixed** | The entry is formatted directly into `out`; an entry either carries every present attribute or is refused whole, so it can never emit a valid-but-incomplete object. The fixed subset is 8 keys, all able to appear together (worst-case escaped entry ~386 B, far inside the 4 KB result). Host test: max-length escaped friendly name + max-length unit + the full climate set assert all eight keys. |
+| L6 | The `status` row table in `docs/MCP-API.md` and the `help section=rows` string said `attr` is polled, while `poll_once()` reads `attr` only for `multi_status` items. | **fixed (docs/help only)** | Both now say a `status` row's `attr` is accepted but ignored by the poller. No polling code changed. |
+| H3 | `static char s_template_body[4096]` was permanent `.bss` idle except during `ha_scenes`/`ha_entities`. | **fixed** | The 4 KB `/api/template` response capture is allocated per call by both tools (heap-guarded) and freed on success, empty, HTTP failure and parse failure; a failed allocation is the existing `-1` structured error. `s_state_body` (2 KB, always needed) is untouched; the template source stays a compile-time constant (D15). Host tests inject the allocation failure for both tools. |
+
+**Device evidence.** `ha_states {entity:"climate.office_office"}` returned
+`friendly_name:"Office"`, `current_temperature:19.00`, `temperature:18.00`, `min_temp:5.00`,
+`max_temp:25.00`, `target_temp_step:0.50` — no dropped attribute. The bound path
+(`ha_states {}` → one entry, `climate.office_office`) works. **M8 OOM is host-tested only**; the live
+heap was not exhausted on the device.
+
+**Final state (release image).** `device_status` → `{"fw":"0.2.7","ssid":"ndoo-juu","wifi":true,
+"ha":true,"haUrl":"http://192.168.101.252:8123"}` with **no re-provisioning**: WiFi, HA config and the
+device token all survived the flash. `tools/list` returned **20 tools** and discovery advertises 20.
+The **"Office"** dashboard (5 rows, slate) restored at boot (`restored cached screen rev=1`) and was
+left in place. `/debug/screen.ppm` and `/debug/click` answer **404** with a token, an unauthenticated
+`/api/device` and unknown path answer **401**, and `GET /mcp` is **405**. No token was printed.
+
+**Not verified.** The pre-existing 0.2.6 credential note stands: `~/.config/cyd4agents/ha_token` was
+stale in the 0.2.6 pass and was **refreshed before this pass** (HA calls succeed), so the device's
+NVS token and the file now agree. The status-sheet in-place refresh was not tap-verified (release
+image, no `/debug/click`); a power-cut was not simulated.

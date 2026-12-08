@@ -25,7 +25,16 @@ self-describing `tools/list`, the `help` tool, public discovery and the async `e
 **0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixed action → service sheet)
 and the `ha_entities` discovery tool, so **20 tools** are advertised (`screen_edit` was added as the
 small-body screen path, and `\uXXXX` escapes now decode to UTF-8); it also fixes H2 by moving every
-UI-initiated HA call off the LVGL task onto the HA worker (D17/I16). The remaining deviations are the
+UI-initiated HA call off the LVGL task onto the HA worker (D17/I16). **0.2.7** is a memory and
+persistence pass: H3 moved 18,450 B of rarely used file-scope buffers to per-use checked heap (boot
+restore cache, PPM capture chunk, model write scratch, serial provisioning) and the 4 KB
+scene/entity template capture to a per-call allocation (22,546 B of permanent DRAM freed), so boot
+free heap rose by 18,368 B and the largest free block by 16 KB; M2 classifies saves and coalesces
+value-only `row_update`s into one bounded buffer written by a 1 s timer off the LVGL task; M3/M7 trim
+the redraw signature to what the screen shows and keep the status sheet fresh in place; M8 gives
+`ha_states` a distinct 503 on a bound-snapshot OOM; L7 formats attributes without a fixed budget; and
+L6 corrects the `status.attr` contract text. A model write-path `ESP_ERR_NO_MEM` now answers `503`
+(`CYD_API_UNAVAILABLE`) and leaves the live screen untouched. The remaining deviations are the
 RAM-only event ring and the em-dash placeholder; everything else is delivered or recorded as an
 accepted/deferred deviation.
 
@@ -40,9 +49,9 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,503,696 bytes** (`0x16f1d0`), 28 % of
-the 2.0 MB app partition free (0.2.6 release build; the +14 KB over the 0.2.5 image is the entity
-row, the 20th tool and the async tap queue).
+`check:docs` and the CI jobs exist. Latest measured image: **1,506,832 bytes** (`0x16fe10`), 28 % of
+the 2.0 MB app partition free (0.2.7 release build; the +3 KB over 0.2.6 is the coalescing timer and
+signature helpers).
 
 ## M1 — on-device server bring-up
 
@@ -300,6 +309,13 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G16 | Unbounded concurrent blocking waits | **met** — one atomic waiter slot; a second wait gets `503` (F-3) |
 | G17 | `/health` fingerprinted the build to unauthenticated hosts | **met** — public body is `{ok,uptime}`; detail is behind the gate (F-5) |
 | G18 | Secret scan missed a bare 32-hex device token | **met** — token-shape and exact-32-hex rules, hash/test-vector safe (F-6) |
+| M2 | Every `row_update` wrote SPIFFS synchronously on the calling task | **met** — saves are content-classified; a value-only change coalesces into one bounded 4096 B copy written by a 1 s `esp_timer` off the LVGL task; structural changes write through; a load flushes first; the two-slot protocol is unchanged (I6, I17). 80 concurrent updates → 8 writes on device; 200 → 2 in the host policy sim |
+| M3 | The 2 s heartbeat hashed heap/IP/SSID/HA URL, forcing a full screen rebuild every tick | **met** — the main signature hashes only the strip/badge (WiFi, HA); sheet-only data lives in the sheet (`ui_sig_logic.h`) |
+| M7 | The open status sheet rebuilt on every model `rev` change, including row values it does not show | **met** — the sheet has its own rebuild signature and refreshes heap/uptime/rev in place while open |
+| M8 | A failed bound-snapshot allocation in `ha_states` returned a valid empty array | **met** — distinct `-2` → `503 "out of memory reading bound entities"`; `-1` explicit path unchanged; host-tested |
+| L7 | A fixed 448 B attribute budget could drop `min_temp`/`max_temp`/`target_temp_step` | **met** — formatted directly into the result; all 8 keys can appear (worst escaped ~386 B); host-tested |
+| L6 | `status.attr` documented/helptext as polled when the poller ignores it | **met** — MCP-API and `help` say accepted but ignored; no polling change |
+| H3 | Six idle static buffers (18,450 B) plus the 4 KB template capture were permanent DRAM | **met** — per-use checked heap, freed on every path; model OOM returns `ESP_ERR_NO_MEM` and 503; boot free heap +18.4 KB (I3) |
 
 ## Risks
 
@@ -311,7 +327,8 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer` and `events/wait` on **both** the MCP and REST surfaces (F16); one pending prompt; 25 s cap. |
 | **A response buffer cannot be allocated** | Replies stream (`tools/list` from rodata, a tool result through an emitter); a tool call's only allocation is its checked 4 KB result and failure is `500`/`-32603`, never a truncated reply; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,503,696 bytes / 0x16f1d0, 28 % free). |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,506,832 bytes / 0x16fe10, 28 % free). |
+| **A value update is lost on a power cut** | Value-only saves coalesce on a 1 s timer (I6): up to ~1 s of `row_update` values can be lost, but the last written slot is always complete and a load flushes first. Structural changes write through. |
 | **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |
