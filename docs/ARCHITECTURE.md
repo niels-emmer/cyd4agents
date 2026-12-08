@@ -72,7 +72,7 @@ the last screen before the network even starts.
 | `main/model/` | `model.c` the fixed-array `cyd_screen_t` and in-place row patching (status, action, toggle, stepper, divider, plus the dashboard rows climate, multi_status, scene_bar, message and entity), the poller setters, semantic screen equality for the `screen_set` no-op, and the `theme` enum; `model_json.c` bounded in-place JSON parse and the writer for `screen_get`; `entity.c` the pure entity-row rules (domain whitelist/inference, the fixed action → HA-service table behind the sheet, live-state tone, number stepping and service bodies), host-tested by `tests/test_entity.c`. |
 | `main/events/` | `events.c` holds the 16-entry ring with monotonic `seq`/`dropped`, the one-pending-prompt state machine and its semaphores, alerts, presence, and the 500 ms housekeeping task. |
 | `main/net/` | `wifi.c` the idempotent `cyd_net_init()` (lwIP + default event loop, I15), NVS credentials, the DHCP hostname, a coarse lifecycle state and backoff reconnect; `httpd.c` `esp_http_server` (refuses to start without lwIP), the bearer gate, REST routes, public landing/discovery and the async handlers; `mcp.c` JSON-RPC dispatch and the 20 self-describing tools; `ha.c` `esp_http_client`, validation, attribute subset, runtime config, the per-entity poller, the fixed `ha_scenes`/`ha_entities` templates and the bounded FIFO / 8 KB worker that also drains the non-blocking tap path; `provision.c` serial NVS lines (`CYDPROV` JSON, legacy `CYDWIFI`/`CYDHA`/`CYDTOKEN`, `CYDRESTART`) and the device token, with `provision_json.c` holding the pure, host-tested parser and the 1024-byte line buffer. |
-| `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). |
+| `main/store/` | `screen_store.c` **two-slot** SPIFFS cache plus an NVS pointer: write the inactive slot, read it back, commit the pointer. Restored at boot; a torn write leaves the previous slot intact (I6). 0.2.7 classifies saves (M2): a structural change writes through, a value-only change coalesces into one 4096 B copy flushed by a 1 s `esp_timer` off the LVGL task (I17), and a load flushes first. |
 | `main/status/` | `status.c` state-driven RGB status LED (active-low, refreshed by a timer from WiFi/HA/prompt/agent state, no polling task), the persisted backlight percent (NVS, restored after display init), and the heap guard (`cyd_heap_guard_admit`/`error`, the freeze thresholds). |
 | `json.c`, `args.c` | The bounded JSON cursor and top-level argument lookups shared by the model, MCP and REST paths. |
 | `partitions.csv` | `factory` app **2.0 MB** + `storage` SPIFFS **~1.94 MB** (0x1F0000), no OTA (D11). |
@@ -88,7 +88,9 @@ There is no `proto/` directory: the host wire protocol was deleted, not ported. 
 3. The parser walks the body **in place** with a bounded cursor: ≤ 4 KB body, ≤ 3 KB screen, ≤ 8 rows,
    field lengths enforced, unknown fields rejected with a `400` naming the field (I3).
 4. `model.c` fills `cyd_screen_t`, assigns `rev = previous + 1`, and `store/screen_store.c` writes the
-   inactive SPIFFS slot, reads it back and commits the NVS slot pointer (I6).
+   inactive SPIFFS slot, reads it back and commits the NVS slot pointer (I6). A structural change
+   writes through; a value-only `row_update` coalesces into a bounded RAM copy that a 1 s timer
+   flushes (M2, I17).
 5. `ui/` rebuilds the row widgets. `screen_set` may rebuild the screen; `row_update` patches one row's
    value/tone/label in place, so a polled sensor does not flicker (I2).
 6. The handler returns `{rev}`. A reboot after this point restores and renders the same screen.
@@ -175,9 +177,11 @@ host protocol was, because there is no PSRAM to borrow from.
 | HTTP request body buffer (≤ 4 KB, transient per request) | 4 KB heap, freed |
 | JSON-RPC / REST response buffer (16 KB, transient per request) | 16 KB heap, freed ([D13](decisions/D13-bounded-transient-allocations.md)) |
 | HA response buffer (2 KB, reused per request) | 2 KB static |
-| HA scene capture (one fixed template, on demand) | 4 KB static ([D15](decisions/D15-ha-scenes-fixed-template.md)) |
+| HA scene/entity template capture (one fixed template, per call, freed) | 4 KB heap ([D15](decisions/D15-ha-scenes-fixed-template.md), H3) |
 | Tap-path HA job queue (depth 4, drained by the HA worker, allocated once) | ~2.8 KB heap ([D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md)) |
 | Screen model (`cyd_screen_t`, 8 rows) | ~2 KB static |
+| Model write scratch (`cyd_screen_t`, per `screen_set`/`screen_edit`, under the model lock, freed) | 5,808 B heap (H3) |
+| Boot restore cache, PPM capture chunk, serial provisioning buffers (per use, freed) | 12,642 B heap, no longer static (H3) |
 | `screen_edit` scratch (one row + the ids seen in a `set`, static so the HTTP worker stack stays small) | ~1 KB static |
 | Event ring (16) + prompt + alerts | ~2 KB static |
 | Parsed JSON scratch (in-place, no extra allocation) | 0 |
@@ -190,7 +194,9 @@ for a tool call, one 4 KB tool-result buffer, both freed before the handler retu
 streamed, so no whole-response buffer exists). The boot log prints
 `heap=… free_block=…`; a heap guard fails a request gracefully rather than crashing. With D16 the
 ~64 KB LVGL pool is no longer reserved: on the accepted unit, idle heap rose from 40,132/29,696
-(0.2.2) to about **85 KB free / 59 KB largest block**, and an 8-row screen still leaves 81–83 KB free.
+(0.2.2) to about 85 KB free / 59 KB largest block, and **0.2.7 (H3)** moved 22,546 B of rarely used
+buffers from permanent `.bss` to per-use checked heap, so idle heap is about **105–108 KB free /
+94 KB largest block**; an 8-row screen still leaves ample room.
 If the server does not fit on hardware, the fallbacks are, in order: reduce the response buffer deliberately (and shorten
 the tool listing), reduce rows from 8 to 6, slow the HA poll, or move to the ESP32-S3 (PSRAM)
 variant. The budget is a design input, not a post-hoc excuse.

@@ -22,6 +22,11 @@
 #include "status/status.h"
 #include "ui.h"
 
+// cyd_ha_states_json() (firmware/main/net/ha.c) returns -2 when the bound-entity screen snapshot
+// allocation fails; -1 stays the "a requested entity read failed" code. Same name/value as ha.c so
+// the contract is obvious at both ends.
+#define HA_STATES_ERR_OOM (-2)
+
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
     if (err == NULL || cap == 0) return;
@@ -78,8 +83,9 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
         return CYD_API_BAD_REQUEST;
     }
     const uint32_t before = cyd_model_rev();
-    if (cyd_model_set_json(screen, screen_len, err, err_cap) != ESP_OK) {
-        return CYD_API_BAD_REQUEST;
+    const esp_err_t result = cyd_model_set_json(screen, screen_len, err, err_cap);
+    if (result != ESP_OK) {
+        return result == ESP_ERR_NO_MEM ? CYD_API_UNAVAILABLE : CYD_API_BAD_REQUEST;
     }
     // A document equal to the current one is a no-op: do not rewrite SPIFFS or rebuild the UI.
     if (cyd_model_rev() != before) {
@@ -98,8 +104,9 @@ static cyd_api_result_t screen_set(const char *args, size_t len, char *out, size
 static cyd_api_result_t screen_edit(const char *args, size_t len, char *out, size_t cap, char *err,
                                     size_t err_cap) {
     const uint32_t before = cyd_model_rev();
-    if (cyd_model_edit_json(args, len, err, err_cap) != ESP_OK) {
-        return CYD_API_BAD_REQUEST;
+    const esp_err_t result = cyd_model_edit_json(args, len, err, err_cap);
+    if (result != ESP_OK) {
+        return result == ESP_ERR_NO_MEM ? CYD_API_UNAVAILABLE : CYD_API_BAD_REQUEST;
     }
     const uint32_t after = cyd_model_rev();
     const bool changed = after != before;
@@ -395,6 +402,14 @@ static cyd_api_result_t ha_states_call(const char *args, size_t len, char *out, 
     }
     const int count = cyd_ha_states_json(entity[0] != '\0' ? entity : NULL,
                                          domain[0] != '\0' ? domain : NULL, out, cap);
+    if (count == HA_STATES_ERR_OOM) {
+        // The ~5.8 KB bound-screen snapshot could not be allocated even though the heap guard
+        // admitted the tool. Report it as a memory refusal (M8), not as a valid empty array that an
+        // agent would read as "no bound entities".
+        cyd_status_note_error();
+        set_err(err, err_cap, "out of memory reading bound entities");
+        return CYD_API_UNAVAILABLE;
+    }
     if (count < 0) {
         // A direct read failed (unreachable, timeout, non-2xx or unparsable body): a clean 503
         // rather than a misleading empty array, and a red LED until a read succeeds again.
@@ -583,7 +598,8 @@ static const char HELP_ROWS[] =
     "value<=24, unit<=9, entity<=63; tone ok|warn|err|muted. One line per type: "
     "name | fields | what a tap does.\\n"
     "status | id,label,value,unit?,tone?,entity?,attr? | a label/value line with a tone dot; with "
-    "entity/attr the poller keeps value current; a tap emits an event.\\n"
+    "entity the poller keeps value current from the entity state (attr is accepted but ignored by "
+    "the poller); a tap emits an event.\\n"
     "action | id,label,action | a button; a tap runs the action (kinds: section actions) and emits "
     "an event.\\n"
     "toggle | id,label,on,entity,service? | a switch; a tap calls the entity with service (default "

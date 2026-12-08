@@ -135,7 +135,8 @@ bool cyd_ha_entity_domain_allowed(const char *domain);
 
 // Writes [{"entity":..,"state":..,"attrs":{..}}] for an arbitrary entity (direct read) or for the
 // bound rows matching `domain`; both NULL means every bound entity. Returns the number of entries,
-// or -1 when a directly requested entity could not be read (so the caller can return 503).
+// or -1 when a directly requested entity could not be read, or -2 when the bound-entity screen
+// snapshot could not be allocated (both so the caller can return 503).
 int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t cap);
 
 #if defined(CYD_HA_HOST_TEST)

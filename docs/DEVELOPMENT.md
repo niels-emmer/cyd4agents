@@ -136,8 +136,9 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
   `afterSeq` filtering;
 - argument / provision-line lookups (`args.c`) — string/int/bool/number lookups, missing keys,
   malformed bodies;
-- the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit and
-  legacy migration helpers;
+- the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit,
+  legacy migration helpers, and the 0.2.7 content classification / write policy (`screen_store_logic.h`:
+  structural → write-through, value-only → 1 s coalesced flush) with a burst write-count check;
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
   the fixed scene/entity-line parsers (cap, truncation, pipes in names), the per-domain template
   bodies and their bounded parser, `[a-z0-9_]`/`[a-z0-9_.]` validation, URL/token problems and the

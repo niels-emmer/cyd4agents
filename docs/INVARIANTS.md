@@ -28,15 +28,19 @@ fields) with a `400` naming the field; `ui/ui.c` is the only code that lays out 
 body is capped at 4 KB and the screen document at 3 KB; parsing is an in-place cursor over the receive
 buffer with strict bounds; replies are streamed from small bounded pieces rather than built in one
 whole-response buffer. Malformed or oversized input is rejected whole, never partially applied. The
-model/protocol path does not allocate; the HTTP/MCP transport takes one checked, bounded body per
-request and frees it before the response completes, and a tool call's only other allocation is its
-4 KB result (accepted by [D13](decisions/D13-bounded-transient-allocations.md), which amends the
-original "never malloc" wording).
+JSON parser and writer allocate nothing. Two checked, bounded transient allocations are accepted: the
+HTTP/MCP transport's one body per request (≤ 4 KB) and its 4 KB tool result
+([D13](decisions/D13-bounded-transient-allocations.md)), and the model write path's one
+`cyd_screen_t` scratch copy (5,808 B), taken under the model lock for `screen_set`/`screen_edit` and
+freed before the call returns; a failed allocation returns `ESP_ERR_NO_MEM` and leaves the live
+screen untouched (H3).
 *Kept by:* `model_json.c` is the only screen-document parser; host tests feed truncated, oversized,
-wrong-typed and unknown-field documents and assert rejection with no model change. `httpd.c`/`mcp.c`
+wrong-typed and unknown-field documents and assert rejection with no model change, and
+`tests/test_model_oom.c` asserts the write path's allocation-failure mapping. `httpd.c`/`mcp.c`
 allocate `BODY_MAX` (4096) per request and stream the reply (`tools/list` from rodata, a tool result
 through an emit callback), check every allocation, and fail with `500`/`-32603` rather than
-truncating. A leak or an unbounded allocation is a defect.
+truncating. Every transient allocation is freed on every path; a leak or an unbounded allocation is a
+defect.
 
 **I4 — One pending prompt at a time.** There is exactly one `ask` slot. A new `ask` replaces the
 pending one; the replaced call resolves as replaced and emits an event. There is no queue of prompts,
@@ -54,14 +58,18 @@ is gone, the last 16 remain in order, and `dropped == 1`.
 
 ## State and storage
 
-**I6 — Screen revisions are monotonic; persistence is atomic across a reboot.** `screen_set` assigns
-`rev = previous + 1`; `row_update` bumps `rev` only on a real change. The store keeps **two slots** in
-SPIFFS: a save writes the inactive slot, reads it back to verify, then commits an NVS pointer naming
-it. A power cut therefore leaves the previous slot intact and the device boots the last known-good
-screen.
-*Kept by:* `store/screen_store.c` is the only writer; the monotonic `rev` and the slot selection are
-host-tested (`tests/test_store.c`); boot falls back to the other slot, then to the compiled welcome
-screen.
+**I6 — Screen revisions are monotonic; each write is atomic, and persistence catches up within a
+second.** `screen_set` assigns `rev = previous + 1`; `row_update` bumps `rev` only on a real change.
+The store keeps **two slots** in SPIFFS: a write writes the inactive slot, reads it back to verify,
+then commits an NVS pointer naming it, so each individual write is atomic and a power cut leaves the
+previous slot intact. A **structural** change is written before `screen_set`/`screen_edit` returns; a
+**value-only** change (`row_update` value/on/tone, live climate or item values) is held in one bounded
+RAM copy and written by a 1 s timer, so at most about one second of value updates can be lost to a
+power cut, and the last written screen is always a complete, consistent slot. A load flushes a
+pending document first, so a restore never observes a stale slot.
+*Kept by:* `store/screen_store.c` is the only writer; the monotonic `rev`, the content classification
+and the write action are host-tested (`tests/test_store.c`); boot falls back to the other slot, then
+to the compiled welcome screen.
 
 **I7 — The device boots and renders offline.** Before WiFi starts, the cached screen is restored and
 rendered; if no cache exists, the compiled-in default screen is shown. No agent and no network are
@@ -170,9 +178,18 @@ queued cannot dangle, and `cyd_ui_toast_async()` defers any failure toast to the
 tests (`tests/test_ha.c`) prove enqueue performs no HTTP, the bound is enforced, and a failure maps
 to the caller's toast.
 
+**I17 — No SPIFFS write runs on the LVGL task.** The two-slot screen cache is written by the HTTP
+worker (a structural save) or by the store's own 1 s `esp_timer` tick (a coalesced value write) —
+never from the renderer. A flash erase/program is a long, unpredictable stall; running it on the LVGL
+task would freeze the panel and can trip the task watchdog.
+*Kept by:* `store/screen_store.c` owns the only write to SPIFFS and the flush timer
+(`dispatch_method = ESP_TIMER_TASK`); the only caller of `cyd_screen_store_save` is `api.c`'s
+`persist_screen` (HTTP/REST task), and a tap handler updates the model without persisting. `ui/ui.c`
+never calls the store's write path.
+
 ## How to use this file
 
-A reviewer checks the invariant that the change touches, not all sixteen. A change that requires
+A reviewer checks the invariant that the change touches, not all seventeen. A change that requires
 breaking one opens a decision first; a change that quietly bends one is a defect even if every test
 is green. Where a mechanism says "host test", that test is part of the same milestone's acceptance
 check in [`PLAN.md`](PLAN.md).

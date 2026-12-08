@@ -17,6 +17,9 @@ extern const char *stub_http_post(void);
 extern int stub_http_call_count(void);
 extern const char *stub_ui_last_toast(void);
 extern void stub_ui_reset_toast(void);
+// Host-only fault-injection hooks defined in ha.c under CYD_HA_HOST_TEST.
+extern void cyd_ha_test_fail_states_snapshot(bool fail);
+extern void cyd_ha_test_fail_template_alloc(bool fail);
 
 static void set_screen(const char *doc);
 
@@ -207,6 +210,61 @@ static void check_format(void) {
     // A buffer too small for the object is refused rather than truncated.
     char tiny[8];
     CHECK_EQ_INT(cyd_ha_format_state_entry("light.kitchen", "on", NULL, tiny, sizeof(tiny)), -1);
+
+    // L7: a max-length friendly name (quotes force escaping) plus a max-length unit plus the full
+    // climate set must keep EVERY attribute. The entry is formatted directly into `out`, so there is
+    // no fixed attribute budget that could silently drop min_temp/max_temp/target_temp_step.
+    cyd_ha_attrs_t wide;
+    memset(&wide, 0, sizeof(wide));
+    wide.has_friendly_name = true;
+    static char wide_name[48];
+    memset(wide_name, 'N', 47);
+    wide_name[0] = '"';
+    wide_name[46] = '"';
+    wide_name[47] = '\0';
+    strcpy(wide.friendly_name, wide_name);
+    wide.has_unit = true;
+    strcpy(wide.unit, "%CelsiusUnit15!");  // 15 chars, the longest unit the parser keeps
+    wide.has_current_temperature = true;
+    wide.current_temperature = 21.5;
+    wide.has_brightness = true;
+    wide.brightness = 200;
+    wide.has_temperature = true;
+    wide.temperature = 22.0;
+    wide.has_min_temp = true;
+    wide.min_temp = 16;
+    wide.has_max_temp = true;
+    wide.max_temp = 28;
+    wide.has_target_temp_step = true;
+    wide.target_temp_step = 0.5;
+
+    char wide_out[512];
+    memset(wide_out, 0, sizeof(wide_out));
+    const int w = cyd_ha_format_state_entry("climate.living_room", "heat", &wide, wide_out,
+                                            sizeof(wide_out));
+    CHECK(w > 0);
+    CHECK_EQ_INT(w, (int)strlen(wide_out));
+    CHECK_CONTAINS(wide_out, "\"friendly_name\":\"\\\"NNN");  // name survived and is escaped
+    CHECK_CONTAINS(wide_out, "\"unit_of_measurement\":\"%CelsiusUnit15!\"");
+    CHECK_CONTAINS(wide_out, "\"current_temperature\":21.50");
+    CHECK_CONTAINS(wide_out, "\"brightness\":200");
+    CHECK_CONTAINS(wide_out, "\"temperature\":22.00");
+    CHECK_CONTAINS(wide_out, "\"min_temp\":16.00");
+    CHECK_CONTAINS(wide_out, "\"max_temp\":28.00");
+    CHECK_CONTAINS(wide_out, "\"target_temp_step\":0.50");
+    // Eight attributes are present, none dropped.
+    int attr_keys = 0;
+    static const char *const KEYS[] = {"friendly_name", "unit_of_measurement", "current_temperature",
+                                       "brightness",    "temperature",          "min_temp",
+                                       "max_temp",      "target_temp_step"};
+    for (size_t i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); i++) {
+        if (strstr(wide_out, KEYS[i]) != NULL) attr_keys++;
+    }
+    CHECK_EQ_INT(attr_keys, 8);
+    // When the whole entry cannot fit, it is refused whole rather than emitted with missing attrs.
+    char narrow[120];
+    CHECK_EQ_INT(cyd_ha_format_state_entry("climate.living_room", "heat", &wide, narrow,
+                                          sizeof(narrow)), -1);
 }
 
 static void check_config(void) {
@@ -342,6 +400,19 @@ static void check_http(void) {
     stub_http_set_response("", 200, ESP_OK);
     CHECK_EQ_INT(cyd_ha_states_json("sensor.x", NULL, json, sizeof(json)), -1);
 
+    // M8: a failed bound-screen snapshot allocation is a DISTINCT OOM code (-2), never a valid empty
+    // array; the explicit-entity path keeps its -1 semantics even while the snapshot fault is armed.
+    cyd_model_init();
+    stub_http_reset();
+    stub_http_set_response("", 200, ESP_OK);
+    cyd_ha_test_fail_states_snapshot(true);
+    CHECK_EQ_INT(cyd_ha_states_json(NULL, NULL, json, sizeof(json)), -2);
+    CHECK_EQ_INT(cyd_ha_states_json("sensor.x", NULL, json, sizeof(json)), -1);
+    cyd_ha_test_fail_states_snapshot(false);
+    // Fault cleared on an empty screen: a genuine "no bound entities" empty array.
+    CHECK_EQ_INT(cyd_ha_states_json(NULL, NULL, json, sizeof(json)), 0);
+    CHECK_STR(json, "[]");
+
     // ha_call builds the service URL and a body carrying entity_id; failure is a return code.
     stub_http_reset();
     stub_http_set_response("[]", 200, ESP_OK);
@@ -431,6 +502,17 @@ static void check_scenes(void) {
     CHECK_EQ_INT(cyd_ha_parse_scene_lines("", 0, json, 2), -1);
     CHECK_EQ_INT(cyd_ha_parse_scene_lines("scene.a|A\n", strlen("scene.a|A\n"), json, 3), 0);
     CHECK_STR(json, "[]");
+
+    // H3: when the per-call template capture cannot be allocated, both scene and entity listing
+    // return the existing structured error (-1), never an empty list or a crash.
+    cyd_ha_test_fail_template_alloc(true);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), -1);
+    CHECK_EQ_INT(cyd_ha_entities_json("light", 0, json, sizeof(json)), -1);
+    cyd_ha_test_fail_template_alloc(false);
+    // The fault clears cleanly: the next call allocates and succeeds again.
+    stub_http_reset();
+    stub_http_set_response("scene.ok|OK\n", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_scenes_json(json, sizeof(json)), 1);
 
     // Unconfigured HA has no request to make.
     cyd_ha_test_set("", "");

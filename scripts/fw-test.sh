@@ -21,6 +21,11 @@ $CC $CFLAGS tests/test_args.c firmware/main/json.c firmware/main/args.c -o "$OUT
 $CC $CFLAGS tests/test_model.c firmware/main/json.c firmware/main/model/model_json.c \
   firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
   -o "$OUT/test_model"
+# H3: compile model.c with the scratch allocator forced to NULL and assert screen_set/screen_edit
+# fail cleanly (ESP_ERR_NO_MEM) without touching the live screen.
+$CC $CFLAGS -DCYD_MODEL_TEST_ALLOC_FAIL tests/test_model_oom.c firmware/main/json.c \
+  firmware/main/model/model_json.c firmware/main/model/model.c firmware/main/model/entity.c \
+  tests/stubs/stubs.c -pthread -o "$OUT/test_model_oom"
 $CC $CFLAGS tests/test_theme.c firmware/main/json.c firmware/main/model/model_json.c \
   firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
   -o "$OUT/test_theme"
@@ -42,7 +47,7 @@ $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_j
   -o "$OUT/test_sim_fixtures"
 
 status=0
-for test in test_json test_args test_model test_theme test_events test_store test_mcp test_ha \
+for test in test_json test_args test_model test_model_oom test_theme test_events test_store test_mcp test_ha \
   test_api_device test_sim_fixtures; do
   echo "--- $test ---"
   "$OUT/$test" || status=1

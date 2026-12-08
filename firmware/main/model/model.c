@@ -12,11 +12,24 @@
 static const char *TAG = "model";
 
 static cyd_screen_t s_screen;
-// A full-screen scratch slot shared by screen_set and screen_edit. One writer at a time (s_lock);
-// cyd_screen_t is ~5.8 KB so it cannot live on the boot, HTTP-worker or LVGL stacks (F15).
-static cyd_screen_t s_scratch;
 static SemaphoreHandle_t s_lock;
 static uint32_t s_struct_gen;
+
+// The write path's scratch copy. It is one full ~5.8 KB screen, needed only while screen_set or
+// screen_edit parses a document, so it is a checked heap block held under the model lock and freed
+// before the call returns — not a permanent .bss slot. Allocation failure is mapped to
+// ESP_ERR_NO_MEM and leaves the live screen untouched; the transports' heavy-tool heap guard is
+// what normally turns pressure into a structured 503 before this point. The host-test build forces
+// the failure branch so it can be asserted without hardware.
+#if defined(CYD_MODEL_TEST_ALLOC_FAIL)
+static cyd_screen_t *scratch_alloc(void) {
+    return NULL;
+}
+#else
+static cyd_screen_t *scratch_alloc(void) {
+    return malloc(sizeof(cyd_screen_t));
+}
+#endif
 
 static void lock(void) {
     if (s_lock != NULL) {
@@ -144,42 +157,62 @@ void cyd_model_set(const cyd_screen_t *screen) {
 
 esp_err_t cyd_model_set_json(const char *json, size_t len, char *err, size_t err_cap) {
     lock();
-    const esp_err_t result = cyd_model_parse_json(json, len, &s_scratch, err, err_cap);
+    cyd_screen_t *scratch = scratch_alloc();
+    if (scratch == NULL) {
+        unlock();
+        if (err != NULL && err_cap > 0) {
+            snprintf(err, err_cap, "insufficient memory (screen copy)");
+        }
+        return ESP_ERR_NO_MEM;
+    }
+    const esp_err_t result = cyd_model_parse_json(json, len, scratch, err, err_cap);
     if (result == ESP_OK) {
         // screen_set is idempotent: re-posting the document already held (rev ignored) is not a
         // state change, so it must not bump rev or force the UI to rebuild.
-        if (cyd_model_screen_equal(&s_scratch, &s_screen)) {
+        if (cyd_model_screen_equal(scratch, &s_screen)) {
             unlock();
+            free(scratch);
             return ESP_OK;
         }
-        s_scratch.rev = s_screen.rev + 1;
-        s_screen = s_scratch;
+        scratch->rev = s_screen.rev + 1;
+        s_screen = *scratch;
         s_struct_gen++;
         ESP_LOGI(TAG, "screen set: title=\"%s\" rows=%d rev=%lu", s_screen.title, s_screen.row_count,
                  (unsigned long)s_screen.rev);
     }
     unlock();
+    free(scratch);
     return result;
 }
 
 esp_err_t cyd_model_edit_json(const char *json, size_t len, char *err, size_t err_cap) {
     lock();
-    s_scratch = s_screen;
-    const esp_err_t result = cyd_model_apply_edit(&s_scratch, json, len, err, err_cap);
+    cyd_screen_t *scratch = scratch_alloc();
+    if (scratch == NULL) {
+        unlock();
+        if (err != NULL && err_cap > 0) {
+            snprintf(err, err_cap, "insufficient memory (screen copy)");
+        }
+        return ESP_ERR_NO_MEM;
+    }
+    *scratch = s_screen;
+    const esp_err_t result = cyd_model_apply_edit(scratch, json, len, err, err_cap);
     if (result == ESP_OK) {
         // An edit that changes nothing (an identical title, a re-set row) is a no-op: no rev bump, no
         // struct generation bump, so the UI does not rebuild and nothing is re-persisted.
-        if (cyd_model_screen_equal(&s_scratch, &s_screen)) {
+        if (cyd_model_screen_equal(scratch, &s_screen)) {
             unlock();
+            free(scratch);
             return ESP_OK;
         }
-        s_scratch.rev = s_screen.rev + 1;
-        s_screen = s_scratch;
+        scratch->rev = s_screen.rev + 1;
+        s_screen = *scratch;
         s_struct_gen++;
         ESP_LOGI(TAG, "screen edit: title=\"%s\" rows=%d rev=%lu", s_screen.title, s_screen.row_count,
                  (unsigned long)s_screen.rev);
     }
     unlock();
+    free(scratch);
     return result;
 }
 

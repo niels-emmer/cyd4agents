@@ -354,7 +354,11 @@ in that domain; with neither, every bound entity. It never fetches the full `/ap
 `attrs` is a **fixed subset** that fits the device buffer: `friendly_name`, `unit_of_measurement`,
 `current_temperature`, `brightness`, `temperature`, `min_temp`, `max_temp`, `target_temp_step`.
 Other HA attributes are not returned. When HA is unconfigured the tool returns `503` / `isError`
-with `"home assistant is not configured"`.
+with `"home assistant is not configured"`. A bound-entity read needs a transient snapshot of the
+screen's bound rows; if that snapshot cannot be allocated the tool returns a distinct
+`503` / `isError` with `"out of memory reading bound entities"` rather than an empty array (M8), so
+"no bound entities" and "could not read them" are never confused. (A directly requested `entity` that
+cannot be read is the separate `503` "home assistant unreachable…" path.)
 
 #### `ha_call`
 
@@ -589,7 +593,7 @@ The dashboard row types are ordinary rows in the same document:
 
 | `type` | Fields | Tap behaviour |
 |---|---|---|
-| `status` | `id`, `label`, `value`, `unit?`, `tone?`, `entity?`, `attr?` | Emits an event (or no-op). If `entity`/`attr` are present, the poller keeps `value` current. |
+| `status` | `id`, `label`, `value`, `unit?`, `tone?`, `entity?`, `attr?` | Emits an event (or no-op). If `entity` is present, the poller keeps `value` current from the entity state; `attr` is accepted but ignored by the poller. |
 | `action` | `id`, `label`, `action{kind,…}` | Runs the action, then emits an event |
 | `toggle` | `id`, `label`, `on`, `entity`, `service?` | Calls the service (default `homeassistant.toggle`) and emits an event |
 | `stepper` | `id`, `label`, `value`, `min`, `max`, `step`, `unit?`, `entity`, `service`, `field` | `−`/`+` clamp to `min`/`max`, call the service, emit an event |
@@ -689,6 +693,7 @@ partial screen is never applied.
 | `500` | `{"error":"home assistant call failed"}` | HA service call failed |
 | `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
 | `503` | `{"error":"home assistant unreachable or returned an invalid response"}` | `ha_states`/`ha_scenes` when configured HA cannot be read |
+| `503` | `{"error":"out of memory reading bound entities"}` | `ha_states` when the bound-entity screen snapshot cannot be allocated (M8) |
 | `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `screen_edit`, `row_update`, `ha_*`) or, in a dev build, `/debug/screen.ppm` when free heap/largest block is below the guard floor. The guard is checked on the **decoded** MCP tool name, so an escaped name cannot skip it |
 | `503` | `{"error":"another blocking wait is in progress"}` | A second concurrent `ask`, `wait_for_answer` or `/api/events/wait`; only one waiter is allowed |
 

@@ -7,6 +7,51 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-08
+
+Memory and persistence pass. No route, tool, limit or wire shape changed beyond the documented
+`ha_states` OOM semantics; the tool count stays 20.
+
+### Changed
+
+- **Idle static buffers moved to checked heap (H3).** The boot restore cache (4 KB), the PPM capture
+  chunk (6 KB), the model write scratch `cyd_screen_t` (5,808 B), the serial provisioning buffers
+  (2,402 B) and the 4 KB scene/entity template capture are now per-use checked allocations freed on
+  every path — 22,546 B of permanent DRAM freed. On the release image boot free heap rose by 18,368 B
+  and the largest free block by 16 KB; idle free heap is ~105–108 KB / 94 KB block.
+- **`row_update` writes are coalesced (M2).** The store classifies each save: a structural change
+  writes through; a value-only change is kept in a bounded 4096 B copy and written by a 1 s
+  `esp_timer` off the LVGL task. A load flushes a pending document first. The two-slot
+  write/read-back/NVS-pointer protocol (I6) is unchanged; the worst-case data-loss window on a power
+  cut is about one second. 80 concurrent `row_update`s cost **8** flash writes on device (200 → **2**
+  in the host policy sim) instead of one per call.
+- **Redraw signature trimmed (M3/M7).** The 2 s heartbeat no longer hashes heap, uptime, SSID, IP or
+  HA URL, so a static screen is not rebuilt every tick; the open status sheet has its own rebuild
+  signature and refreshes heap/free-block/uptime/rev in place, and `rev` no longer forces a sheet
+  rebuild.
+- **`ha_states` OOM is no longer an empty array (M8).** A failed bound-entity snapshot now returns a
+  distinct `503 "out of memory reading bound entities"`; the explicit-entity `-1` path is unchanged.
+- **`ha_states` attributes have no fixed intermediate budget (L7).** The state entry is formatted
+  directly into the result, so all eight attributes can be returned together; a max-length
+  `friendly_name` + `unit` no longer crowds out the climate set.
+- **`status` row `attr` contract corrected (L6).** `docs/MCP-API.md` and the `help` row text now say
+  a `status` row's `attr` is accepted but ignored by the poller (only `multi_status` items poll
+  `attr`). No polling code changed.
+
+### Fixed
+
+- A model write-path allocation failure (`screen_set`/`screen_edit`) now answers `503`
+  (`ESP_ERR_NO_MEM` → `CYD_API_UNAVAILABLE`) instead of `400`, and leaves the live screen untouched;
+  every other rejection stays `400`.
+
+### Tests
+
+- `tests/test_model_oom.c` (write-path allocation failure leaves the live screen intact),
+  `tests/test_store.c` (document classification, write policy, burst write count), and
+  `tests/test_ui_logic.c` (signature inputs) added/extended; `tests/test_ha.c` and
+  `tests/test_api_device.c` cover the `-2` OOM path. 16 binaries / 1,559 checks / 0 failures; 22
+  simulator fixtures, 0 pixels differ.
+
 ## [0.2.6] - 2026-12-08
 
 Entity release: a tenth row type makes the panel a generic Home Assistant remote — any light, cover,

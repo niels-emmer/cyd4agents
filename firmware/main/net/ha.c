@@ -31,6 +31,13 @@ static const char *TAG = "ha";
 // the buffer.
 #define HA_SCENE_MAX 48
 #define HA_SCENE_BODY_MAX 4096
+// cyd_ha_states_json() returns the entry count (>= 0) or one of these distinct failures:
+//   -1  an explicitly requested entity could not be read (HA unreachable or invalid response)
+//   -2  the bound-entity screen snapshot could not be allocated (out of memory)
+// The two are kept separate so the caller can answer a memory refusal with its own message instead
+// of reporting HA as unreachable.
+#define HA_STATES_ERR_READ (-1)
+#define HA_STATES_ERR_OOM (-2)
 
 static char s_base_url[97];
 // 512 characters: a real HA long-lived JWT is ~200, but the browser setup form and `ha_config_set`
@@ -48,9 +55,16 @@ static SemaphoreHandle_t s_config_lock;
 // Shared /api/states response buffer: every HA request is serialised by the single ha_http worker,
 // so one buffer is safe and keeps 2 KB off both the HTTP worker and the poller's stack.
 static char s_state_body[HA_BODY_MAX];
-// Shared POST /api/template capture for scenes and entities. Requests are serialised by s_lock and
-// the caller blocks until the worker filled it, so one 4 KB buffer covers both, not two.
-static char s_template_body[HA_SCENE_BODY_MAX];
+// The POST /api/template response capture (scenes and entities) is deliberately NOT a permanent
+// static: it is 4 KB used only by ha_scenes/ha_entities, so each call allocates it for the duration
+// of the request and frees it afterwards (a failed allocation is the existing -1 structured error,
+// never an empty list). Requests are serialised by s_lock, so two captures never coexist.
+#if defined(CYD_HA_HOST_TEST)
+// Test-only: force the bound-entity snapshot allocation in cyd_ha_states_json() to fail (M8 mapping
+// test), and the per-call /api/template capture in ha_scenes/ha_entities to fail (H3 test).
+static bool s_test_fail_states_snapshot;
+static bool s_test_fail_template_alloc;
+#endif
 
 static void config_lock_init(void) {
     if (s_config_lock == NULL) {
@@ -777,15 +791,18 @@ static void format_fixed2(char *dst, size_t cap, double value) {
     }
 }
 
-// Appends one complete "key":value fragment, or leaves the string unchanged if it cannot fit.
-static void append_attr(char *out, size_t cap, size_t *used, bool *first, const char *fragment) {
+// Appends one complete ",key":value fragment to `out` at *used. Returns false when it does not fit,
+// so the caller can refuse the whole entry instead of emitting an object that silently lacks a
+// later attribute. The caller rewinds `out` to the entry start on a refusal, so any bytes written
+// past the terminator are harmless.
+static bool append_attr_to(char *out, size_t cap, size_t *used, bool *first,
+                           const char *fragment) {
+    if (*used >= cap) return false;
     const int n = snprintf(out + *used, cap - *used, "%s%s", *first ? "" : ",", fragment);
-    if (n > 0 && (size_t)n < cap - *used) {
-        *used += (size_t)n;
-        *first = false;
-    } else {
-        out[*used] = '\0';
-    }
+    if (n <= 0 || (size_t)n >= cap - *used) return false;
+    *used += (size_t)n;
+    *first = false;
+    return true;
 }
 
 int cyd_ha_format_state_entry(const char *entity, const char *state,
@@ -794,71 +811,77 @@ int cyd_ha_format_state_entry(const char *entity, const char *state,
     char escaped_state[96];
     json_escape(escaped_state, sizeof(escaped_state), state);
 
-    char attrs[448];
-    size_t used = 0;
+    // Build the whole object directly in `out`. There is no intermediate fixed-size attribute buffer
+    // whose budget could silently omit a later attribute (L7): an entry either carries every present
+    // attribute or it is refused (-1) and the caller drops it, never a valid-but-incomplete object.
+    // The entry stays bounded by `cap` (the 4 KB tool result); the worst-case attribute set is
+    // ~386 B, so a real entry is far inside that bound.
+    const int head = snprintf(out, cap, "{\"entity\":\"%s\",\"state\":\"%s\",\"attrs\":{", entity,
+                              escaped_state);
+    if (head < 0 || (size_t)head >= cap) return -1;
+    size_t used = (size_t)head;
     bool first = true;
-    attrs[0] = '\0';
     if (attributes != NULL) {
         if (attributes->has_friendly_name) {
             char escaped[96];
             char fragment[160];
             json_escape(escaped, sizeof(escaped), attributes->friendly_name);
             snprintf(fragment, sizeof(fragment), "\"friendly_name\":\"%s\"", escaped);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_unit) {
             char escaped[96];
             char fragment[160];
             json_escape(escaped, sizeof(escaped), attributes->unit);
             snprintf(fragment, sizeof(fragment), "\"unit_of_measurement\":\"%s\"", escaped);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_current_temperature) {
             char number[24];
             char fragment[64];
             format_fixed2(number, sizeof(number), attributes->current_temperature);
             snprintf(fragment, sizeof(fragment), "\"current_temperature\":%s", number);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_brightness) {
             char fragment[64];
             snprintf(fragment, sizeof(fragment), "\"brightness\":%ld", attributes->brightness);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_temperature) {
             char number[24];
             char fragment[64];
             format_fixed2(number, sizeof(number), attributes->temperature);
             snprintf(fragment, sizeof(fragment), "\"temperature\":%s", number);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_min_temp) {
             char number[24];
             char fragment[64];
             format_fixed2(number, sizeof(number), attributes->min_temp);
             snprintf(fragment, sizeof(fragment), "\"min_temp\":%s", number);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_max_temp) {
             char number[24];
             char fragment[64];
             format_fixed2(number, sizeof(number), attributes->max_temp);
             snprintf(fragment, sizeof(fragment), "\"max_temp\":%s", number);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
         if (attributes->has_target_temp_step) {
             char number[24];
             char fragment[80];
             format_fixed2(number, sizeof(number), attributes->target_temp_step);
             snprintf(fragment, sizeof(fragment), "\"target_temp_step\":%s", number);
-            append_attr(attrs, sizeof(attrs), &used, &first, fragment);
+            if (!append_attr_to(out, cap, &used, &first, fragment)) return -1;
         }
     }
 
-    const int n = snprintf(out, cap, "{\"entity\":\"%s\",\"state\":\"%s\",\"attrs\":{%s}}", entity,
-                           escaped_state, attrs);
-    if (n < 0 || (size_t)n >= cap) return -1;
-    return n;
+    const int close = snprintf(out + used, cap - used, "}}");
+    if (close < 0 || (size_t)close >= cap - used) return -1;
+    used += (size_t)close;
+    return (int)used;
 }
 
 // Returns true when a state was read (even if the formatted entry did not fit): the direct-entity
@@ -893,23 +916,31 @@ int cyd_ha_states_json(const char *entity, const char *domain, char *out, size_t
         // (-1) so the caller returns a structured 503 instead of a misleading empty array.
         if (!append_state_entry(entity, out, cap, &used, &written)) {
             out[0] = '\0';
-            return -1;
+            return HA_STATES_ERR_READ;
         }
     } else {
         // No dump (I11): enumerate only the entities the current screen binds. The snapshot is
         // ~3.7 KB (sizeof(cyd_screen_t)); keeping it on the heap stops it from being reserved on
-        // the 6144-byte HTTP worker stack.
+        // the 6144-byte HTTP worker stack. A failed allocation is reported distinctly (M8) so the
+        // caller can answer a memory refusal, instead of an empty array that reads as "no bound
+        // entities".
+#if defined(CYD_HA_HOST_TEST)
+        cyd_screen_t *screen = s_test_fail_states_snapshot ? NULL : malloc(sizeof(*screen));
+#else
         cyd_screen_t *screen = malloc(sizeof(*screen));
-        if (screen != NULL) {
-            cyd_model_snapshot(screen);
-            for (int i = 0; i < screen->row_count && used + 2 < cap; i++) {
-                const char *id = screen->rows[i].entity;
-                if (id[0] == '\0') continue;
-                if (!row_entity_matches(id, domain)) continue;
-                append_state_entry(id, out, cap, &used, &written);
-            }
-            free(screen);
+#endif
+        if (screen == NULL) {
+            out[0] = '\0';
+            return HA_STATES_ERR_OOM;
         }
+        cyd_model_snapshot(screen);
+        for (int i = 0; i < screen->row_count && used + 2 < cap; i++) {
+            const char *id = screen->rows[i].entity;
+            if (id[0] == '\0') continue;
+            if (!row_entity_matches(id, domain)) continue;
+            append_state_entry(id, out, cap, &used, &written);
+        }
+        free(screen);
     }
     snprintf(out + used, cap - used, "]");
     return written;
@@ -982,18 +1013,30 @@ int cyd_ha_scenes_json(char *out, size_t cap) {
     if (out == NULL || cap < 3) return -1;
     out[0] = '\0';
     if (!s_configured) return -1;
-    // Static (not stack): every HA request is serialised by s_lock and the caller blocks until the
-    // worker has filled it, so one shared buffer is safe and keeps 4 KB off the HTTP worker stack.
+    // The 4 KB capture is allocated for this call only (H3): it is idle the rest of the time, and
+    // ha_scenes is heap-guarded. Requests are serialised by s_lock, so one capture is in flight at a
+    // time. A failed allocation is the existing -1 structured error, never an empty list.
+#if defined(CYD_HA_HOST_TEST)
+    char *body = s_test_fail_template_alloc ? NULL : malloc(HA_SCENE_BODY_MAX);
+#else
+    char *body = malloc(HA_SCENE_BODY_MAX);
+#endif
+    if (body == NULL) return -1;
     int status = 0;
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
-    const esp_err_t result = request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, s_template_body,
-                                     sizeof(s_template_body), &status);
+    const esp_err_t result =
+        request("POST", "/api/template", HA_SCENE_TEMPLATE_BODY, body, HA_SCENE_BODY_MAX, &status);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
     // A timeout, refused connection, allocation failure or non-2xx is a clean structured error so
     // the caller can answer 503. Only a 2xx body may be interpreted, and an empty one means "HA has
     // no scenes"; a malformed body yields the valid scenes it could parse (possibly none).
-    if (result != ESP_OK || status < 200 || status >= 300) return -1;
-    return cyd_ha_parse_scene_lines(s_template_body, strlen(s_template_body), out, cap);
+    if (result != ESP_OK || status < 200 || status >= 300) {
+        free(body);
+        return -1;
+    }
+    const int written = cyd_ha_parse_scene_lines(body, strlen(body), out, cap);
+    free(body);
+    return written;
 }
 
 // --- entity discovery ---------------------------------------------------------------------------
@@ -1113,13 +1156,26 @@ int cyd_ha_entities_json(const char *domain, int limit, char *out, size_t cap) {
     if (domain == NULL || !cyd_entity_domain_allowed(domain)) return -1;
     const char *template_body = entity_template_body(domain);
     if (template_body == NULL) return -1;
+    // Same per-call 4 KB capture as ha_scenes (H3), freed on every path; a failed allocation is the
+    // existing -1 structured error. The template itself stays a compile-time constant (D15).
+#if defined(CYD_HA_HOST_TEST)
+    char *body = s_test_fail_template_alloc ? NULL : malloc(HA_SCENE_BODY_MAX);
+#else
+    char *body = malloc(HA_SCENE_BODY_MAX);
+#endif
+    if (body == NULL) return -1;
     int status = 0;
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
-    const esp_err_t result = request("POST", "/api/template", template_body, s_template_body,
-                                     sizeof(s_template_body), &status);
+    const esp_err_t result =
+        request("POST", "/api/template", template_body, body, HA_SCENE_BODY_MAX, &status);
     if (s_lock != NULL) xSemaphoreGive(s_lock);
-    if (result != ESP_OK || status < 200 || status >= 300) return -1;
-    return cyd_ha_parse_entity_lines(s_template_body, strlen(s_template_body), limit, out, cap);
+    if (result != ESP_OK || status < 200 || status >= 300) {
+        free(body);
+        return -1;
+    }
+    const int written = cyd_ha_parse_entity_lines(body, strlen(body), limit, out, cap);
+    free(body);
+    return written;
 }
 
 // True when `domain` is one the entities tool and the entity row accept. Re-exported so api.c has a
@@ -1256,6 +1312,15 @@ static void poll_once(void) {
 #if defined(CYD_HA_HOST_TEST)
 void cyd_ha_test_poll_once(void) {
     poll_once();
+}
+
+// Test-only: inject the bound-entity snapshot allocation failure that M8 maps to a structured 503.
+// Declared extern by the tests; not in ha.h because it exists only in the host build.
+void cyd_ha_test_fail_states_snapshot(bool fail) {
+    s_test_fail_states_snapshot = fail;
+}
+void cyd_ha_test_fail_template_alloc(bool fail) {
+    s_test_fail_template_alloc = fail;
 }
 #endif
 
