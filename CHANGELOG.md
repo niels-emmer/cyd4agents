@@ -7,7 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.2.6] - 2026-12-07
+## [0.2.6] - 2026-12-08
 
 Entity release: a tenth row type makes the panel a generic Home Assistant remote — any light, cover,
 lock, media player, vacuum, scene, select or number becomes a row whose tap opens the right controls —
@@ -45,6 +45,19 @@ the 0.2.5 base plus the tap-path async HA dispatch (D17/I16), which every new sh
   `help` guide documents the tenth row type and `ha_entities`.
 - **The entity/home-assistant templates share one 4 KB capture buffer** instead of one per template
   (`ha_scenes` + `ha_entities`), keeping the extra tool's DRAM cost at zero.
+
+### Fixed
+
+- **A tap no longer freezes the panel when Home Assistant is slow (H2).** The LVGL task used to make
+  the HA request itself, so one unresponsive endpoint stalled rendering for seconds and the 10 KB
+  LVGL stack was one large local away from a watchdog reset. Every UI-initiated call — toggle,
+  stepper, action, scene, thermostat Apply and every entity-sheet button — now validates in place,
+  queues a small job to the HA worker through `cyd_ha_call_async()`, writes the row optimistically
+  and returns to the render loop; a failure raises a deferred toast and the poller reconciles
+  ([D17](docs/decisions/D17-tap-ha-dispatch-off-lvgl-task.md), [I16](docs/INVARIANTS.md)).
+- **Queued taps survive concurrent traffic.** The tap queue and the worker share one bounded 8 KB
+  stack and a fixed four-job FIFO, so a burst of taps is dropped with an explicit toast instead of
+  growing an allocation.
 
 ## [0.2.5] - 2026-12-07
 

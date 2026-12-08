@@ -16,16 +16,18 @@ template (D15), the state-driven LED / WiFi recovery / heap guard, and the M10 t
 polished UI. **0.2.3** moved LVGL to the ESP-IDF heap (D16: about 85 KB idle free
 and 59 KB largest block, up from a 64 KB reserved pool) and shipped the security quick wins; the
 development `/debug/*` capture routes are compiled out of release images. **0.2.4** adds the browser
-onboarding card/QR and the DHCP hostname `cyd4agents` (D08 — still no mDNS). **0.2.5** fixed the unprovisioned boot loop (F17): the TCP/IP stack is initialised unconditionally
-before the HTTP server (I15), and the flasher page opens on a two-step flash → configure flow. An M11
-data layer adds the
+onboarding card/QR and the DHCP hostname `cyd4agents` (D08 — still no mDNS). **0.2.5** fixed the
+unprovisioned boot loop (F17): the TCP/IP stack is initialised unconditionally before the HTTP server
+(I15), and the flasher page opens on a two-step flash → configure flow. An M11 data layer added the
 `climate`, `multi_status`, `scene_bar` and `message` rows, an idempotent `screen_set` and the richer
-HA poll; its UI renderer is the next worker. The earlier integration added the HA-config surface, self-describing `tools/list`, the
-`help` tool, public discovery and the async `events/wait` handler. **0.2.6** adds the generic
-`entity` row and the `ha_entities` discovery tool, so **20 tools** are advertised (`screen_edit` was
-added as the small-body screen path, and `\uXXXX` escapes now decode to UTF-8). The
-remaining deviations are the RAM-only event ring and the em-dash placeholder; everything else is
-delivered or recorded as an accepted/deferred deviation.
+HA poll, with its renderer in the UI. The earlier integration added the HA-config surface,
+self-describing `tools/list`, the `help` tool, public discovery and the async `events/wait` handler.
+**0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixed action → service sheet)
+and the `ha_entities` discovery tool, so **20 tools** are advertised (`screen_edit` was added as the
+small-body screen path, and `\uXXXX` escapes now decode to UTF-8); it also fixes H2 by moving every
+UI-initiated HA call off the LVGL task onto the HA worker (D17/I16). The remaining deviations are the
+RAM-only event ring and the em-dash placeholder; everything else is delivered or recorded as an
+accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -38,8 +40,9 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,489,824 bytes** (`0x16bba0`), 29 % of
-the 2.0 MB app partition free (0.2.5 release build; the +12 KB over v3 is the Montserrat 10/12 fonts).
+`check:docs` and the CI jobs exist. Latest measured image: **1,503,696 bytes** (`0x16f1d0`), 28 % of
+the 2.0 MB app partition free (0.2.6 release build; the +14 KB over the 0.2.5 image is the entity
+row, the 20th tool and the async tap queue).
 
 ## M1 — on-device server bring-up
 
@@ -308,7 +311,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | **Blocking waits stall the server** | Async handler for `ask`, `wait_for_answer` and `events/wait` on **both** the MCP and REST surfaces (F16); one pending prompt; 25 s cap. |
 | **A response buffer cannot be allocated** | Replies stream (`tools/list` from rodata, a tool result through an emitter); a tool call's only allocation is its checked 4 KB result and failure is `500`/`-32603`, never a truncated reply; `free_block` is exposed and monitored. |
 | **JSON parsing bugs** | In-place cursor with strict bounds; host tests exercise malformed, oversized and unknown-field input. |
-| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,489,824 bytes / 0x16bba0, 29 % free). |
+| **Flash overflow** | Re-partition to 2.0 MB app; `-Os`; measure the image every build (currently 1,503,696 bytes / 0x16f1d0, 28 % free). |
 | **HA payload size** | Per-entity `/api/states/<entity>` only for polling; fixed 2 KB buffer; never the full dump. `ha_scenes` is the one on-demand exception: one fixed template, 4 KB capture, ≤48 scenes, never polled (D15). |
 | **Watchdog reset during long work** | HA on its own 8 KB `ha_http` task with a bounded (4 s) timeout; never block the LVGL or HTTP worker with HA I/O; stagger the first poll after WiFi (F14). |
 | **HA HTTP overflows a worker stack** | All HA I/O runs on the dedicated `ha_http` task, never the 6144-byte HTTP worker; the response body is captured through an event handler; every failure is a structured `503` (F14). |

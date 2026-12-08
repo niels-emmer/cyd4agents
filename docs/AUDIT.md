@@ -369,8 +369,9 @@ printing its token line.
 ## 0.2.6 — generic entity rows and `ha_entities`
 
 Point-in-time verification of the entity-row feature on the accepted reference unit, built on
-`450248b` plus the H2 tap-path commit `35b0593` (D17/I16). Local only: no push. The image the board
-runs at the end of this pass is the **release** build (debug endpoints compiled out).
+`450248b` plus the H2 tap-path commit `35b0593` (D17/I16). The feature pass was local; the 0.2.6 ship
+pass at the end of this section pushed `main`, tagged `v0.2.6` and published it. The image the board
+runs at the end of the pass is the **release** build (debug endpoints compiled out).
 
 ### Build and gates
 
@@ -463,3 +464,64 @@ restored at `rev 1` after the flash; `heap` ≈ 80 KB, `freeBlock` 73 KB; `wifi`
   body; the parser now keeps `state` when the attributes tail is truncated, so an entity row on such
   a light works (`light.wled` direct read → `state:"on"`, `attrs:{}`). Before the fix the whole read
   failed. The full attribute set is still not available, by design.
+
+### 0.2.6 ship verification (release image)
+
+Shipped on `dbf5512` plus `ao/ha-entities/root` (`3fe854b`: H2 `35b0593`, then the entity commit) merged
+with `--no-ff`; this pass pushed `main`, tagged `v0.2.6` and published the release. The board was flashed
+with the **release** image only for the final state; a temporary `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`
+build was used solely to inject the sheet taps and capture frames (the release image has no
+`/debug/*`), then the release binary was reflashed and re-verified. Sizes and gates above were
+re-measured on this tree and matched.
+
+**Release state after the final flash.** `device_status` →
+`{"fw":"0.2.6","ssid":"ndoo-juu","wifi":true,"ha":true,"haUrl":"http://192.168.101.252:8123"}` with no
+re-provisioning; uptime climbed from boot, so no reset. `tools/list` returns **20 tools**
+(`ha_entities` present, `ha_scenes` unchanged); discovery advertises `"tools":20`. The cached
+**"Office"** dashboard (slate; status, climate, car, scene bar and message rows) restored at `rev 4`.
+`/debug/screen.ppm` and `/debug/click` answer **404**, and an unauthenticated `/api/device` answers
+**401**.
+
+| `ha_entities` domain | Entities | Domain | Entities |
+|---|---|---|---|
+| `light` | 12 | `switch` | 16 |
+| `media_player` | 6 | `scene` | 3 |
+| `select` | 11 | `number` | 2 |
+| `input_select` | 1 | `fan`, `cover`, `lock`, `vacuum`, `input_number` | 0 |
+
+`GET /api/ha/entities?domain=light&limit=2` returned live entities over REST; an empty domain is a
+valid empty list.
+
+**Entity rows and sheets (dev image for tap injection, same source).** A seven-row screen
+(`light.desk_light`, `switch.wled_reverse`, `media_player.wall_tv`, `select.wled_color_palette`,
+`number.wled_speed`, `scene.office_work`, a status hint) rendered through
+`/debug/screen.ppm`: label, live state and arrow per row, `unavailable` in the error colour. The poller
+updated the rows without a rebuild (`screen_get` rev 5 → 13; values `off`/`off`/`unavailable`/`Default`/
+`0`).
+
+| Sheet | Tap sequence | Tap request | Result |
+|---|---|---|---|
+| Light | open → On → open → Off | 0.060 s / 0.172 s (opens 0.39 s / 0.83 s) | `light.desk_light` off → **on** → **off** (restored) |
+| Switch | open → On → open → Off | 0.071 s / 0.090 s | `switch.wled_reverse` off → **on** → **off** (restored) |
+| Select | open → Rainbow → open → Default | 0.087 s / 0.293 s | `select.wled_color_palette` Default → **Rainbow** → **Default** (restored) |
+| Number | open → + → open → − | 0.133 s / 0.472 s | `number.wled_speed` 0 → **5** → **0** (restored) |
+| Media | open → Close | 0.133 s | Play/Pause, Next and Previous render; not invoked |
+| Scene | open → Close | 0.176 s | Activate renders; not invoked (not restorable) |
+
+`/health` answered in **0.115 s** immediately after the light On tap, and a `/debug/screen.ppm`
+capture taken with a sheet open rendered the frame (0.9–5.6 s for the whole full-frame stream), so the
+LVGL task was never parked on the network call. The media sheet was left un-pressed because
+`media_player.wall_tv` is `unavailable`, and the scene sheet because activating an office scene cannot
+be undone from the panel; `switch.wled_nightlight` accepted `turn_on` but stayed `off` on this pass
+(WLED device offline), so the switch sheet was verified with `switch.wled_reverse`.
+
+**H2 black-hole test not run.** Pointing the device at a black-hole endpoint needs `ha_config_set`
+with a new URL *and* the stored HA token in the same call (the firmware refuses a URL change without
+it, so a device token cannot redirect the HA token); the live token is not available to this session
+and must not be read out. H2 is therefore evidenced structurally (the tap queues a fixed job and
+performs no HTTP on the LVGL task, `tests/test_ha.c`) and by the sub-0.5 s taps above instead of an
+artificial stall.
+
+**Credentials note.** `~/.config/cyd4agents/ha_token` is **stale** (HA answers `401` with it); the
+device's NVS-held token works. The owner should refresh that file or re-onboard with the live token.
+No token was printed in this pass.

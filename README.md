@@ -16,17 +16,18 @@ The device **is** the server. Nothing runs on a desktop, laptop or home server a
 **[Flash the firmware from your browser →](https://niels-emmer.github.io/cyd4agents/)** — plug in the board, open the page in Chrome or Edge, click install. No Docker, no `esptool`, no build.
 
 
-You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model. The hero above is one screen holding every dashboard row — a status row, a thermostat, three live status cells, a four-button scene bar and a message card; the classic rows (`status`, `toggle`, `stepper`, `action`, `divider`) look like [this](sim/reference/default.png).
+You write no pixels and place no widgets. You tell your agent what to show ("living-room temperature, the kitchen light, and a Good night button") and the firmware owns every rectangle. A screen is a title plus up to **8 typed rows**; that is the whole model. The hero above is one screen holding every dashboard row — a status row, a thermostat, three live status cells, a four-button scene bar and a message card; the classic rows (`status`, `toggle`, `stepper`, `action`, `divider`) look like [this](sim/reference/default.png), and a generic Home Assistant `entity` row looks like [this](sim/reference/entity.png).
 
 ## What your agent can do with it
 
-- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical.
+- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar, generic Home Assistant entity rows and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical.
+- **Turn any entity into a control.** An `entity` row takes a real entity id — light, switch, fan, cover, lock, media player, vacuum, scene, select or number — and a tap opens the right sheet: On/Off, Open/Stop/Close, Lock/Unlock, Play-Pause/Next/Previous, Start/Pause/Dock, Activate, one button per option, or a −/+ stepper. The poller keeps the live state and colour current. Every tap is queued off the render task, so the panel stays responsive even when Home Assistant is slow.
 - **Set the temperature from the panel.** Tap a climate row for an on-device thermostat sheet: current and target temperature, −/+ steps clamped to the entity's range, then Apply calls `climate.set_temperature`.
 - **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
 - **Ask a question and get the tap.** Yes/no, or up to 4 choices, shown as a modal; the tap returns inside the same tool call. If the call runs out of time first, the question stays up for about 10 s so the agent can keep waiting for it, then clears itself.
 - **Send an alert.** A banner that grabs attention, sticky until dismissed or auto-dismissing after a timeout.
 - **Read taps and control events.** Every tap, toggle, step and answer lands in a small event ring your agent can read from a cursor.
-- **Control Home Assistant.** Read any entity's state, call services, list and trigger scenes. Bound rows follow live state, so the panel stays current with no agent attached.
+- **Control Home Assistant.** Read any entity's state, call services, list and trigger scenes, and discover real entity ids by domain with `ha_entities`. Bound rows follow live state, so the panel stays current with no agent attached.
 - **Switch theme and set brightness.** Three look-and-feel presets and a persisted backlight level.
 - **Show presence and health.** A status strip can show "Claude · thinking…", and the agent can read the device's IP, free memory, WiFi/HA state and any pending question. Tap the bottom-right WiFi/HA cluster for an on-device status sheet (SSID, IP, firmware, uptime, heap, HA status/URL, screen rev and pending prompt — never a token).
 
@@ -59,6 +60,11 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 |---|---|
 | ![A dashboard with a status row, a climate row, a three-cell car status row, four scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
 | Every dashboard row type on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
+
+| Entity rows | Entity sheet |
+|---|---|
+| ![A screen of generic Home Assistant entity rows: a light, a switch, a media player, a select, a number and a scene](sim/reference/entity.png) | ![A light entity sheet with On, Off and Cancel](sim/reference/entity-light-modal.png) |
+| Any whitelisted Home Assistant domain as a row; the poller keeps the state and tone live. | One tap opens the domain's fixed controls; each button queues an HA call off the render task. |
 
 | Device status | Scenes |
 |---|---|
@@ -202,8 +208,9 @@ Point the board at your Home Assistant once — over serial with `CYDHA <base-ur
 After that:
 
 - **Bound rows stay live.** A status row with an `entity` polls it every 5 s; a toggle row shows its on/off state; a climate row follows the thermostat's current and target temperature and its range; entity-bound `multi_status` cells update too. No agent needed.
-- **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`.
-- **Scenes are discoverable.** `ha_scenes` lists every scene so your agent can offer them without guessing entity ids; `ha_call` invokes any service.
+- **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`; an `entity` row opens a domain-appropriate sheet and every button calls one fixed service from a compile-time table.
+- **Taps never freeze the panel.** A UI-initiated HA call is validated in place, queued to the HA worker and applied optimistically, so the render task keeps drawing while Home Assistant is slow or unreachable; a failed call raises a toast and the poller reconciles.
+- **Entities and scenes are discoverable.** `ha_entities` lists every entity in one whitelisted domain (12 domains) and `ha_scenes` every scene, so your agent can build the screen without guessing ids; `ha_call` invokes any service.
 
 Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-20-tools).
 

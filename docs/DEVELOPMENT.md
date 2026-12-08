@@ -139,9 +139,12 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit and
   legacy migration helpers;
 - **HA parsing and validation** (`ha.c`) — state/attribute extraction, the fixed attribute subset,
-  the fixed scene-line parser (entity/name, cap, truncation), `[a-z0-9_]`/`[a-z0-9_.]` validation and
-  URL/token problems;
-- **MCP dispatcher** (`mcp.c`) — `initialize`, a 19-tool streamed `tools/list`, the
+  the fixed scene/entity-line parsers (cap, truncation, pipes in names), the per-domain template
+  bodies and their bounded parser, `[a-z0-9_]`/`[a-z0-9_.]` validation, URL/token problems and the
+  non-blocking tap queue;
+- **Entity-row rules** (`entity.c`) — the 12-domain whitelist and prefix inference, the fixed
+  action → HA-service table for every domain, state tone, number stepping and service bodies;
+- **MCP dispatcher** (`mcp.c`) — `initialize`, a 20-tool streamed `tools/list`, the
   self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
   `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
@@ -159,9 +162,10 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 ```
 
 `sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
-`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 9
-fixtures (default, dense, alert, modal, modal-long, empty and the three themes: slate, paper,
-contrast). A visual change updates the fixtures/references deliberately; a diff is a regression, not
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 22
+fixtures: the dashboard rows, the three themes (slate, paper, contrast), the ask/alert/status sheets,
+the climate sheet and the entity-row screen plus its light, select and number sheets. A visual change
+updates the fixtures/references deliberately; a diff is a regression, not
 noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` (development build)
 still shows the real framebuffer.
 

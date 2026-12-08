@@ -158,8 +158,8 @@ Device evidence: an NVS-erased board boots once and stays up 60 s+ (`docs/DEBUGG
 ## Interaction
 
 **I16 — A tap never blocks the LVGL task on the network.** Every UI-initiated Home Assistant call
-(`toggle`, HA `action`/`ha_scene`, `stepper`, scene button, thermostat Apply) is queued to the HA
-worker and returns to the renderer immediately; the LVGL lock is never held across an
+(`toggle`, HA `action`/`ha_scene`, `stepper`, scene button, thermostat Apply, every `entity`-sheet
+button) is queued to the HA worker and returns to the renderer immediately; the LVGL lock is never held across an
 `esp_http_client` request. The optimistic model update and the event-ring record happen first, a
 transport failure is reported by a deferred toast, and the poller reconciles the value. The blocking
 HA path stays only for the MCP/REST surfaces, which run on non-LVGL tasks.

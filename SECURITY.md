@@ -34,7 +34,7 @@ and — through HA — do anything that particular HA token is allowed to do.
 | **Plain HTTP on a trusted LAN** | Deliberate; TLS is absent because the ESP32 has no PSRAM and a server handshake does not fit (D07). Not safe on an untrusted network. |
 | **Secrets only in NVS** | WiFi password, HA long-lived token and device API token are written over the serial console, never compiled in, never in the repo, never in a screen document (I9). |
 | **Bounded parsing** | Fixed buffers, in-place JSON cursor, 4 KB request cap, 3 KB screen cap, 8 rows. Malformed or oversized input is rejected with `400`, not partially applied (I3). |
-| **Explicit HA targets** | Every HA *action* names its own entity and service; there is no default entity, no wildcard, no "admin" path (D04). `ha_scenes` is a read-only listing through one fixed, caller-input-free template (D15). |
+| **Explicit HA targets** | Every HA *action* names its own entity and service; there is no default entity, no wildcard, no "admin" path (D04). An `entity` row acts only on its own `entity`, and its sheet can only pick a service from the compile-time table for a whitelisted domain — a caller cannot name a service or another entity. `ha_scenes` and `ha_entities` are read-only listings through one fixed, caller-input-free template each (D15); `ha_entities` rejects an unlisted domain before any request. |
 | **No OTA** | Firmware changes require physical USB access (I12). There is no remote update path to attack. |
 | **No runtime dependency** | The Node toolchain is build/flash/provision only; a compromised build machine is out of the runtime threat model. |
 

@@ -28,7 +28,9 @@ announces the DHCP hostname `cyd4agents` (D08), exposed in `device_status`, disc
 sheet. **0.2.5** fixes the unprovisioned boot loop (F17): the TCP/IP stack comes up unconditionally
 before the HTTP server ([I15](docs/INVARIANTS.md)), so a board with no credentials is a working local
 display instead of a ~2.6 s reset loop, and the flasher page opens on a two-step flash → configure
-flow. **Home Assistant is configured** on the accepted reference unit, and the **event
+flow. **0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixed action → service
+sheet) and `ha_entities` (the 20th tool, domain discovery through one fixed template), and moves every
+UI-initiated HA call off the LVGL task onto the HA worker's bounded FIFO (H2, [D17](docs/decisions/D17-tap-ha-dispatch-off-lvgl-task.md)/[I16](docs/INVARIANTS.md)). **Home Assistant is configured** on the accepted reference unit, and the **event
 ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
 is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 
