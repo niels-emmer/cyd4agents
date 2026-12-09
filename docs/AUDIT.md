@@ -673,7 +673,7 @@ stale in the 0.2.6 pass and was **refreshed before this pass** (HA calls succeed
 NVS token and the file now agree. The status-sheet in-place refresh was not tap-verified (release
 image, no `/debug/click`); a power-cut was not simulated.
 
-## 0.2.7 UI — climate row leading icon
+## 0.2.8 — climate row leading icon
 
 The climate row now leads with the same 8×8 circular dot the status row already renders, followed by
 the label in a shared flex group (6 px gap, vertically centred on the 18 px label). Before this change
@@ -693,9 +693,24 @@ only the status card carried a leading marker.
 - **No interaction change.** The dot clears `LV_OBJ_FLAG_CLICKABLE` (as the status dot does), so the
   whole row still taps through to the thermostat sheet. No schema, screen field, tool or font change.
 
-**Evidence.** `npm run sim:check` passes 22 fixtures. Only `dashboard` and `climate` references moved
-(615 and 1137 pixels, confined to the climate row band); `climate-modal` is unchanged (the sheet
+**Evidence (gates).** `npm run sim:check` passes 22 fixtures. Only `dashboard` and `climate` references
+moved (615 and 1137 pixels, confined to the climate row band); `climate-modal` is unchanged (the sheet
 covers the row). Slate, paper and contrast fit `Living room` + `17.5 °C` + `18 °C` + arrow inside
-320 px. `npm run fw:test`, `check:docs` and `check:secrets` are clean; `npm run fw:build` produced
-1,506,944 bytes (0x16fe80, 28 % of the app partition free), debug endpoints off. Verified on the
-simulator only this round — no flash, so the physical panel is not re-confirmed.
+320 px. `npm run fw:test` (16 binaries / 1,559 checks / 0 failures), `check:docs` and `check:secrets`
+are clean. `npm run fw:build` with `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=n` produced **1,506,944 bytes
+(0x16fe80)**, 0x90180 (28 %) of the 2.0 MB app partition free — **+112 bytes** over the 0.2.7 image
+(1,506,832).
+
+**Evidence (device, shipped 0.2.8).** The release image was flashed once from the branch head.
+`device_status` reported `fw:"0.2.8"`, `ssid:"ndoo-juu"`, `wifi:true`, `ha:true` with no
+re-provisioning, and `tools/list` returned **20 tools**. The **"Office"** dashboard (5 rows, slate,
+`rev 1`) restored at boot; idle heap was ~101.8 KB free / 92 KB block, in line with 0.2.7. With a
+token, `/debug/screen.ppm` and `/debug/click` answered **404**.
+
+A temporary development image (`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`, 1,508,944 bytes) was flashed to
+see the glass: a 320×240 `/debug/screen.ppm` capture shows the accent dot to the left of **Office** on
+the climate row, and the row still fits `17.9` + `18 °C` + arrow with no clipping or ellipsis.
+`/debug/click {"id":"thermo"}` opened the thermostat sheet (`Now 17.9`, target `18 °C`, −/+, and
+Cancel/Apply), `thermo-cancel` dismissed it, and no Apply was sent, so no HA target changed. The
+**release** image was re-flashed afterwards; the dashboard restored and `/debug/*` is 404 again. No
+token was printed.

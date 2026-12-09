@@ -7,6 +7,33 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-09
+
+A visual release. The climate row's title now leads with an accent-coloured dot, matching the status
+row's leading marker. No route, tool, limit, screen field or wire shape changed, and there is no
+memory or behaviour change; the tool count stays 20.
+
+### Changed
+
+- **The climate row title leads with a dot.** The row renders the same 8×8 circular dot the status row
+  already carries, followed by the label in one flex group (6 px gap, vertically centred on the 18 px
+  label). The dot uses the theme **accent**, not the status row's `tone` colour: green on a climate
+  card would read as "online", while accent matches the row's target value and arrow and marks it as
+  the climate category / interactive target.
+- **A ball rather than a thermometer glyph.** LVGL 9.6's stock symbol set has no thermometer —
+  `LV_SYMBOL_TINT` is a water droplet and `LV_SYMBOL_CHARGE` a lightning bolt — and a real glyph would
+  need a custom bitmap, which the no-PSRAM / no-bitmap UI rules exclude. The dot is the honest
+  fallback.
+- **`build_title_group()` extracted.** The dot+label group is now one helper in `ui.c`; the climate row
+  is its first caller, so another row type can adopt the same treatment in one line. Only the climate
+  row is restyled. The dot clears `LV_OBJ_FLAG_CLICKABLE`, so a tap still opens the thermostat sheet.
+
+### Tests
+
+- `npm run sim:check`: 22 fixtures; only the `dashboard` and `climate` references moved (615 and
+  1,137 pixels, confined to the climate row), `climate-modal` is unchanged. Host tests, docs links and
+  the secret scan are unchanged and clean.
+
 ## [0.2.7] - 2026-12-08
 
 Memory and persistence pass. No route, tool, limit or wire shape changed beyond the documented
