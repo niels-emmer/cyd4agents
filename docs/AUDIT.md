@@ -672,3 +672,30 @@ left in place. `/debug/screen.ppm` and `/debug/click` answer **404** with a toke
 stale in the 0.2.6 pass and was **refreshed before this pass** (HA calls succeed), so the device's
 NVS token and the file now agree. The status-sheet in-place refresh was not tap-verified (release
 image, no `/debug/click`); a power-cut was not simulated.
+
+## 0.2.7 UI — climate row leading icon
+
+The climate row now leads with the same 8×8 circular dot the status row already renders, followed by
+the label in a shared flex group (6 px gap, vertically centred on the 18 px label). Before this change
+only the status card carried a leading marker.
+
+- **Ball, not a thermometer.** LVGL 9.6's stock symbol set has no thermometer glyph. Its closest
+  candidates are `LV_SYMBOL_TINT` (a water droplet — reads as humidity) and `LV_SYMBOL_CHARGE` (a
+  lightning bolt — power/charging); neither is a thermometer, and a real glyph would need a custom
+  bitmap, which the no-PSRAM / M10 "no bitmaps" rules exclude. The ball is the honest fallback.
+- **Accent, not tone.** The status dot encodes availability (`tone`, green = ok). On a climate card a
+  green dot would falsely read as "online", so the climate dot uses the theme **accent** — the same
+  colour as the row's target value and arrow — marking it as the climate category / interactive
+  target. Tone colouring is untouched.
+- **Reusable form.** The dot+label group is extracted as `build_title_group()` in `ui.c`; the climate
+  row is its first caller, so another row type can adopt the same treatment in one line. Only the
+  climate row was restyled in this change.
+- **No interaction change.** The dot clears `LV_OBJ_FLAG_CLICKABLE` (as the status dot does), so the
+  whole row still taps through to the thermostat sheet. No schema, screen field, tool or font change.
+
+**Evidence.** `npm run sim:check` passes 22 fixtures. Only `dashboard` and `climate` references moved
+(615 and 1137 pixels, confined to the climate row band); `climate-modal` is unchanged (the sheet
+covers the row). Slate, paper and contrast fit `Living room` + `17.5 °C` + `18 °C` + arrow inside
+320 px. `npm run fw:test`, `check:docs` and `check:secrets` are clean; `npm run fw:build` produced
+1,506,944 bytes (0x16fe80, 28 % of the app partition free), debug endpoints off. Verified on the
+simulator only this round — no flash, so the physical panel is not re-confirmed.
