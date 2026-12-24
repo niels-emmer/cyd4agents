@@ -356,6 +356,29 @@ static lv_obj_t *make_group(lv_obj_t *parent) {
     return group;
 }
 
+// A leading dot + label that fills the left side of a row: the same form build_status_row() builds by
+// hand (its dot tracks tone at runtime through s_row_dot). Extracted so a row type can adopt it in one
+// line; the climate row is the first caller. The dot is decorative — clear CLICKABLE so it cannot
+// swallow the row's tap (the whole row stays clickable and opens the sheet).
+static void build_title_group(lv_obj_t *parent, int index, const char *text, uint32_t dot_rgb) {
+    lv_obj_t *group = make_group(parent);
+    lv_obj_set_flex_grow(group, 1);
+    lv_obj_set_height(group, LV_PCT(100));
+
+    lv_obj_t *dot = make_obj(group);
+    lv_obj_set_size(dot, STATUS_DOT, STATUS_DOT);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, lv_color_hex(dot_rgb), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *label = make_label(group, text, &s_st_label);
+    lv_obj_set_flex_grow(label, 1);
+    lv_obj_set_height(label, 18);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    s_row_label[index] = label;
+}
+
 // --- interaction callbacks ----------------------------------------------------------------------
 static void row_event_cb(lv_event_t *event) {
     if (s_action_cb == NULL) {
@@ -678,11 +701,12 @@ static void build_stepper_row(lv_obj_t *panel, int index, const cyd_row_t *row) 
 
 static void build_climate_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
-    lv_obj_t *label = make_label(panel, row->label, &s_st_label);
-    lv_obj_set_flex_grow(label, 1);
-    lv_obj_set_height(label, 18);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    s_row_label[index] = label;
+    // Leading dot + label, matching the status row's geometry. The dot is ACCENT, not tone: the
+    // status dot reports availability (green = ok), but a green dot on a climate card would falsely
+    // read as "online"; accent is the same colour as this row's target value and arrow, marking it as
+    // the climate category / interactive target. LVGL's stock symbol set has no thermometer (TINT is
+    // a water droplet, CHARGE a bolt), so the ball is the honest fallback rather than a wrong glyph.
+    build_title_group(panel, index, row->label, t->accent);
 
     lv_obj_t *group = make_group(panel);
     lv_obj_set_style_pad_column(group, 6, 0);
