@@ -34,9 +34,11 @@ value-only `row_update`s into one bounded buffer written by a 1 s timer off the 
 the redraw signature to what the screen shows and keep the status sheet fresh in place; M8 gives
 `ha_states` a distinct 503 on a bound-snapshot OOM; L7 formats attributes without a fixed budget; and
 L6 corrects the `status.attr` contract text. A model write-path `ESP_ERR_NO_MEM` now answers `503`
-(`CYD_API_UNAVAILABLE`) and leaves the live screen untouched. The remaining deviations are the
-RAM-only event ring and the em-dash placeholder; everything else is delivered or recorded as an
-accepted/deferred deviation.
+(`CYD_API_UNAVAILABLE`) and leaves the live screen untouched. **0.2.8** is a visual release: the
+climate row title now leads with the same 8×8 accent dot the status row carries, via a reusable
+`build_title_group()` helper, so the two title cards read consistently; no route, tool, limit or
+memory behaviour changed. The remaining deviations are the RAM-only event ring and the em-dash
+placeholder; everything else is delivered or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -49,9 +51,9 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,506,832 bytes** (`0x16fe10`), 28 % of
-the 2.0 MB app partition free (0.2.7 release build; the +3 KB over 0.2.6 is the coalescing timer and
-signature helpers).
+`check:docs` and the CI jobs exist. Latest measured image: **1,506,944 bytes** (`0x16fe80`), 28 % of
+the 2.0 MB app partition free (0.2.8 release build; +112 bytes over 0.2.7 for the shared title-group
+helper).
 
 ## M1 — on-device server bring-up
 
