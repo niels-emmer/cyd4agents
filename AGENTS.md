@@ -37,8 +37,9 @@ unit:** a durable, wall-clock-stamped SPIFFS event journal (D19, appends flushed
 housekeeping tick by D24), a `timer` row and scheduled `alert {at}` (D20), an `ha_event` action that
 fires a Home Assistant event on tap (D21), a persisted display policy for quiet hours and a
 day/night theme schedule (D22), and a `clock` row plus the footer date-time and `device_status`
-`time`/`synced`/`tzOffsetMin` (D23). **12 row types, 21 tools, 27 simulator fixtures, 20 host test
-binaries.** On-device checks for M14 cover the API surface over WiFi (tools/list, device_status,
+`time`/`synced`/`tzOffsetMin` (D23). **0.3.0** packages M13/M14 and the review fixes (version string
+`0.3.0` in the firmware, the browser flasher bins/manifest/page). **12 row types, 21 tools, 27
+simulator fixtures, 20 host test binaries.** On-device checks for M14 cover the API surface over WiFi (tools/list, device_status,
 display_config, events, aliveness) and the human confirmed the display on the panel after the
 review-fix image (the footer date-time and clock-row rendering are accepted on the glass; no
 `/debug/screen.ppm` capture yet). Interactive/HA checks still pending: timer sheet, scheduled

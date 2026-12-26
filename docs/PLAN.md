@@ -44,7 +44,9 @@ to the housekeeping tick by D24), a `timer` row and scheduled `alert {at}` (D20)
 action that fires a Home Assistant event on tap (D21), a persisted display policy for quiet hours
 and a day/night theme schedule (D22), and a `clock` row, `device_status` `time`/`synced`/
 `tzOffsetMin` and the footer date-time (D23). **12 row types, 21 tools, 27 simulator fixtures, 20
-host test binaries.** The remaining deviation is the em-dash placeholder; everything else is
+host test binaries.** **0.3.0** is the release that packages M13, M14 and the review fixes; the
+browser flasher binaries/manifest/page were refreshed to it. The remaining deviation is the em-dash
+placeholder; everything else is
 delivered or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
