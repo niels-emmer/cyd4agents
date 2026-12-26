@@ -16,6 +16,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "clock.h"
+#include "clock_stub.h"
 #include "esp_http_client.h"
 #include "nvs.h"
 #include "ui.h"
@@ -34,6 +36,31 @@ void stub_advance_us(int64_t delta_us) {
 
 void stub_reset_clock(void) {
     g_now_us = 0;
+}
+
+// --- wall clock -------------------------------------------------------------------------------
+// Host tests drive the epoch directly; 0 means the device clock is not synchronised yet.
+
+static uint32_t g_epoch;
+
+void stub_set_epoch(uint32_t epoch) {
+    g_epoch = epoch;
+}
+
+uint32_t stub_get_epoch(void) {
+    return g_epoch;
+}
+
+uint32_t cyd_clock_epoch(void) {
+    return g_epoch >= CYD_CLOCK_MIN_EPOCH ? g_epoch : 0;
+}
+
+bool cyd_clock_synced(void) {
+    return cyd_clock_epoch() != 0;
+}
+
+esp_err_t cyd_clock_start(void) {
+    return ESP_OK;
 }
 
 // --- semaphores -------------------------------------------------------------------------------

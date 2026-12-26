@@ -248,6 +248,28 @@ capture, ≤ 48 entries, with the REST mirror at `GET /api/ha/entities?domain=&l
 service mapping, the discovery parser/bounds and the poll update; the simulator covers an entity row
 and each sheet shape; and the device acceptance rows 22–23 pass. **Met.**
 
+## M13 — Message detail sheet and SNTP timestamps
+
+**Delivered — see [D18](decisions/D18-message-detail-sheet-sntp.md).** A `message` row is now
+tappable (accent arrow) and opens a read-only detail sheet: sender and `YYYY-MM-DD HH:MM UTC`
+timestamp in the header, the full untruncated text in a vertically scrollable body, and a close icon
+(backdrop tap also closes). `message` rows carry a device-owned `ts` (UTC epoch seconds): `time/clock.c`
+starts SNTP (`pool.ntp.org`) once WiFi has an IP, the model stamps new/changed content and
+re-stamps on `row_update {value}`, keeps `ts` for unchanged content (idempotent `screen_set`/
+round-trip) and
+offline boot restores, and omits it while the clock is unset. `screen_get` writes `ts`, the parser
+accepts it for round-trips, and other row types reject it.
+
+**Done when:** `npm run fw:test` covers the timestamp stamping/preservation rules and the UTC
+formatter, `npm run sim:check` covers the new `message-modal` fixture (and the tap arrow), and the
+device shows the sheet with the full text and timestamp on tap. **Met** — host tests (16 binaries,
+1,611 checks) and `sim:check` (23 fixtures) green. On the accepted unit (dev build with `/debug/*`):
+`screen_edit` stamped `ts` equal to host UTC; an identical re-post returned `changed:false` with the
+same `ts`; `row_update` re-stamped; `/debug/click {"id":"note"}` opened the sheet and the PPM showed
+sender `marvin`, `2026-12-26 08:04 UTC`, the full 117-char text and the close icon; `message-close`
+returned to the dashboard. After flashing the release image (`/debug/*` **404**, boot heap
+100,180 B / block 94,208 B) the cached message timestamp survived the reboot (`ts=1798272303`).
+
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
 | # | Check | Needs |

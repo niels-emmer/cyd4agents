@@ -43,3 +43,6 @@ CONFIG_HTTPD_MAX_URI_LEN=256
 # Development-only /debug/* routes are compiled out of release images. A local dev build may flip
 # this to y (see docs/DEVELOPMENT.md); never commit a release with it enabled.
 CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=n
+
+# SNTP: sync the wall clock as soon as WiFi joins (message timestamps), with no random startup delay.
+CONFIG_LWIP_SNTP_STARTUP_DELAY=n

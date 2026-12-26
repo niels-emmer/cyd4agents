@@ -131,7 +131,8 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 
 - bounded JSON parse/write (`json.c`) — escapes, truncation, saturated ints, malformed containers;
 - screen-model validation and limits (`model_json.c`) — 8 rows, title/label/value caps, id slugs,
-  duplicate ids, unknown fields, bytes over 3072, round-trip write, and the `theme` field/presets;
+  duplicate ids, unknown fields, bytes over 3072, round-trip write, the `theme` field/presets, and
+  the device-owned message `ts` timestamp rule (stamp on change, preserve on no-op/offline restore);
 - event ring (`events.c`) — order, the 16-entry wrap, `dropped` counting, `events_get` JSON and
   `afterSeq` filtering;
 - argument / provision-line lookups (`args.c`) — string/int/bool/number lookups, missing keys,
@@ -163,9 +164,10 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 ```
 
 `sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
-`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 22
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 23
 fixtures: the dashboard rows, the three themes (slate, paper, contrast), the ask/alert/status sheets,
-the climate sheet and the entity-row screen plus its light, select and number sheets. A visual change
+the climate sheet, the message detail sheet and the entity-row screen plus its light, select and
+number sheets. A visual change
 updates the fixtures/references deliberately; a diff is a regression, not
 noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` (development build)
 still shows the real framebuffer.

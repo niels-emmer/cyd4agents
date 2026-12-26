@@ -101,6 +101,33 @@ static bool read_milli(cyd_json_t *json, int32_t *out, char *err, size_t err_cap
     return true;
 }
 
+// Reads a `ts` epoch as a plain unsigned 32-bit integer. The generic cyd_json_int() saturates at
+// 2,147,483,647, which would silently accept an out-of-range value as 2038; this rejects anything
+// that is not digits or exceeds UINT32_MAX.
+static bool read_ts(cyd_json_t *json, uint32_t *out, char *err, size_t err_cap) {
+    const char *raw = NULL;
+    size_t span = 0;
+    if (!cyd_json_raw(json, &raw, &span) || span == 0) {
+        set_error(err, err_cap, "ts must be a non-negative 32-bit integer");
+        return false;
+    }
+    uint64_t value = 0;
+    for (size_t i = 0; i < span; i++) {
+        if (raw[i] < '0' || raw[i] > '9') {
+            set_error(err, err_cap, "ts must be a non-negative 32-bit integer");
+            return false;
+        }
+        const uint64_t digit = (uint64_t)(raw[i] - '0');
+        if (value > ((uint64_t)UINT32_MAX - digit) / 10u) {
+            set_error(err, err_cap, "ts must be a non-negative 32-bit integer");
+            return false;
+        }
+        value = value * 10u + digit;
+    }
+    *out = (uint32_t)value;
+    return true;
+}
+
 static bool parse_action(cyd_json_t *json, cyd_action_t *action, char *err, size_t err_cap) {
     if (!cyd_json_eat(json, '{')) {
         set_error(err, err_cap, "action must be an object");
@@ -357,6 +384,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     bool has_target_value = false;
     bool has_sender = false;
     bool has_text = false;
+    bool has_ts = false;
     bool has_domain = false;
     bool has_options = false;
     char entity_domain[24] = "";
@@ -492,6 +520,13 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                              "text")) {
                 return false;
             }
+        } else if (strcmp(name, "ts") == 0) {
+            // Device-owned metadata (written by screen_get); accepted so a cached or round-tripped
+            // document parses unchanged. The model re-stamps changed content when the clock is set.
+            has_ts = true;
+            if (!read_ts(json, &row->message.ts, err, err_cap)) {
+                return false;
+            }
         } else if (strcmp(name, "domain") == 0) {
             has_domain = true;
             if (!read_string(json, entity_domain, sizeof(entity_domain), err, err_cap, "domain")) {
@@ -566,7 +601,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     // than silently ignoring it (same strictness as the unknown-field rule above).
     const bool has_climate_fields =
         has_current_value || has_current_unit || has_target_value;
-    const bool has_message_fields = has_sender || has_text;
+    const bool has_message_fields = has_sender || has_text || has_ts;
     switch (row->type) {
         case CYD_ROW_CLIMATE:
             if (has_action || has_on || has_service || has_field || has_value || has_items ||
@@ -648,7 +683,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             if (has_action || has_on || has_service || has_field || has_unit || has_min ||
                 has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
                 has_climate_fields || has_items || has_domain || has_options) {
-                set_error(err, err_cap, "message row \"%s\" accepts sender and text only", row->id);
+                set_error(err, err_cap, "message row \"%s\" accepts sender, text and ts only", row->id);
                 return false;
             }
             if (!has_text && has_value) {
@@ -1291,6 +1326,11 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
             case CYD_ROW_MESSAGE:
                 w_raw(&w, ",\"sender\":"); w_string(&w, row->message.sender);
                 w_raw(&w, ",\"text\":"); w_string(&w, row->message.text);
+                if (row->message.ts != 0) {
+                    char ts[20];
+                    snprintf(ts, sizeof(ts), ",\"ts\":%lu", (unsigned long)row->message.ts);
+                    w_raw(&w, ts);
+                }
                 break;
             case CYD_ROW_ENTITY: {
                 w_raw(&w, ",\"entity\":"); w_string(&w, row->entity);

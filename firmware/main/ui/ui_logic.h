@@ -1,8 +1,8 @@
 // Pure layout/value helpers for the dashboard row renderers.
 //
 // Header-only and LVGL-free so `tests/test_ui_logic.c` can exercise the clamping, modal geometry,
-// scene-bar splitting and message ellipsis rules on the host without a display. `ui.c` maps these
-// results onto widgets; the agent still cannot supply pixels or coordinates (I2).
+// scene-bar splitting, message ellipsis and timestamp rules on the host without a display. `ui.c`
+// maps these results onto widgets; the agent still cannot supply pixels or coordinates (I2).
 #pragma once
 
 #include <stdbool.h>
@@ -140,6 +140,35 @@ static inline bool cyd_ui_message_needs_ellipsis(int text_len, int chars_per_lin
         return true;
     }
     return text_len > chars_per_line * max_lines;
+}
+
+// --- message timestamp --------------------------------------------------------
+
+// Formats a Unix epoch as "YYYY-MM-DD HH:MM UTC"; 0 (unset / clock not synced) writes an empty
+// string. Pure civil-date conversion (no localtime/TZ dependency), so host tests are deterministic.
+static inline void cyd_ui_format_timestamp(uint32_t epoch, char *out, size_t cap) {
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (epoch == 0) {
+        out[0] = '\0';
+        return;
+    }
+    const uint32_t days = epoch / 86400u;
+    const uint32_t secs = epoch % 86400u;
+    // Howard Hinnant's civil_from_days, shifted to the 0000-03-01 era.
+    const int64_t z = (int64_t)days + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const uint32_t doe = (uint32_t)(z - era * 146097);
+    const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t y = (int64_t)yoe + era * 400;
+    const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint32_t mp = (5 * doy + 2) / 153;
+    const uint32_t day = doy - (153 * mp + 2) / 5 + 1;
+    const uint32_t month = mp < 10 ? mp + 3 : mp - 9;
+    const int64_t year = y + (month <= 2 ? 1 : 0);
+    snprintf(out, cap, "%04ld-%02u-%02u %02u:%02u UTC", (long)year, (unsigned)month,
+             (unsigned)day, (unsigned)(secs / 3600u), (unsigned)((secs % 3600u) / 60u));
 }
 
 // --- status modal -------------------------------------------------------------

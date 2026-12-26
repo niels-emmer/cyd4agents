@@ -26,6 +26,7 @@ static const char *const FIXTURES[] = {
     "sim/fixtures/multi-status.json",
     "sim/fixtures/scene-bar.json",
     "sim/fixtures/message.json",
+    "sim/fixtures/message-modal.json",
     "sim/fixtures/status-modal.json",
     "sim/fixtures/dashboard.json",
     "sim/fixtures/entity.json",

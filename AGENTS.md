@@ -111,6 +111,11 @@ instead of resetting.
 - **The LVGL task stack is 10 KB for a reason.** Tap handlers build a `cyd_screen_t` (~2 KB) on the
   LVGL task; a 6 KB stack overflowed and rebooted the board right after the tap event. If you add a
   large local to a tap/flush handler, raise `port_config.task_stack` in `display.c`.
+- **There is no RTC.** The device has no battery-backed clock: `time/clock.c` starts SNTP
+  (`pool.ntp.org`) once WiFi has an IP (idempotent call from `refresh_status()` in the heartbeat
+  loop, so the first request does not race DHCP), and `cyd_clock_epoch()` reports 0 until the clock
+  is plausible (>= 2024-01-01). Message `ts` stamps depend on it; an offline board or a pre-sync row
+  shows no timestamp rather than a fabricated one. Host tests link the stub in `tests/stubs/`.
 
 ## Build and verify
 
@@ -148,6 +153,11 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 
 - **Screens carry geometry and values, never pixels.** A screen document is a title and up to 8 rows;
   the firmware owns every rectangle. An agent cannot place anything at absolute coordinates (I2).
+- **A tapped `message` row opens a read-only detail sheet.** The row is a two-line preview with a
+  tap arrow; the sheet shows sender + device-stamped UTC `ts` + the full scrollable text and a close
+  icon (backdrop tap also closes). `ts` is device-owned: stamped via SNTP when content changes,
+  preserved for unchanged content/round-trips/offline restores, re-stamped by `row_update {value}`,
+  and omitted while the clock is unset ([MCP-API.md](docs/MCP-API.md#rows), [D18](docs/decisions/D18-message-detail-sheet-sntp.md)).
 - **The model is fixed arrays and JSON is parsed in place.** `cyd_screen_t` is fixed arrays and the
   parser is a bounded cursor. The transport allocates one checked, bounded 4 KB body per request and
   streams the reply: `tools/list` straight from its static string, a `tools/call` through a small

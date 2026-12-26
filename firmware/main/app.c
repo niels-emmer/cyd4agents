@@ -276,6 +276,11 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
             cyd_ui_open_entity_modal(row);
             return;
 
+        case CYD_ROW_MESSAGE:
+            // The message detail sheet is UI-owned; tap opens the full text, close dismisses it.
+            cyd_ui_open_message_modal(row);
+            return;
+
         case CYD_ROW_ACTION:
             emit_event(row, row->action.kind == CYD_ACTION_EVENT ? row->action.event : "");
             if (row->action.kind == CYD_ACTION_EVENT) {

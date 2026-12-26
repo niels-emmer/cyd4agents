@@ -21,11 +21,21 @@ the PPM capture workflow, is [`DISPLAY-HARDWARE.md`](DISPLAY-HARDWARE.md).
 | Replay a tap without touching the glass | `curl -s -X POST http://<ip>/debug/click -H "Authorization: Bearer <device-token>" -H 'Content-Type: application/json' -d '{"id":"ok"}'` (**dev build only**) |
 | Answer a pending prompt without touching the glass | `curl -s -X POST http://<ip>/debug/click … -d '{"id":"<option-id>"}'` (**dev build only**; this is why it is not in a release image) |
 | Open or close the device status sheet | `curl -s -X POST http://<ip>/debug/click … -d '{"id":"status"}'` (**dev build only**) |
+| Open a message detail sheet / close it | `… -d '{"id":"<message-row-id>"}'` then `… -d '{"id":"message-close"}'` (**dev build only**) |
 | Why a request failed | the response body (`400` names the field; `401` means the token; `405` means the wrong method) |
 
 Only one process may hold the serial port. A stray `screen` session is the most common cause of
 “device not found”. The device logs at boot and then heartbeats; if you attach after boot, wait for a
 heartbeat rather than concluding the board is dead.
+
+## A message sheet shows sender but no timestamp
+
+*Cause:* the device clock is not synchronised yet. The board has no RTC; `time/clock.c` starts SNTP
+(`pool.ntp.org`, UDP 123) only when the WiFi station starts, and `cyd_clock_epoch()` reports 0 until
+the reply arrives (the serial log prints `sntp started (pool.ntp.org)` and then
+`wall clock synced epoch=…`). An offline board, an unprovisioned board, blocked outbound UDP/DNS,
+or a note set before the first sync shows sender and full text with no timestamp. Rows restored with
+`ts` keep it across reboot; an old row with `ts` absent is stamped when its text changes.
 
 ## The device is silent (no serial output at all)
 

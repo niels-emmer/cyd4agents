@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "clock_stub.h"
 #include "esp_err.h"
 #include "model.h"
 #include "test.h"
@@ -763,6 +764,126 @@ int main(void) {
             CHECK_STR(screen.rows[3].id, "msg1");
             CHECK_STR(screen.rows[3].message.text, "hi");
         }
+    }
+
+    // --- message timestamps (device-owned, SNTP-stamped) ----------------------------------------
+    {
+        char doc[512];
+        char json[512];
+        cyd_screen_t screen;
+        cyd_row_t row;
+        const uint32_t t0 = 1798295400u;
+        const uint32_t t1 = t0 + 30;
+
+        // A new message is stamped from the synced wall clock and written as `ts`.
+        stub_set_epoch(t0);
+        cyd_model_init();
+        snprintf(doc, sizeof(doc),
+                 "{\"rows\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\","
+                 "\"text\":\"hi\"}]}");
+        CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, t0);
+        CHECK(cyd_model_to_json(json, sizeof(json)));
+        CHECK_CONTAINS(json, "\"ts\":1798295400");
+        CHECK_EQ_INT(parse(json, &screen, err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(screen.rows[0].message.ts, t0);
+
+        // Re-posting the same document (no ts) or the screen_get round trip is a no-op: no rev bump
+        // and the device timestamp is preserved.
+        CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 1);
+        CHECK_EQ_INT(cyd_model_set_json(json, strlen(json), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 1);
+
+        // Same content at a later clock value stays unchanged, including through screen_edit.
+        stub_set_epoch(t1);
+        const char *same_edit =
+            "{\"set\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\",\"text\":\"hi\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(same_edit, strlen(same_edit), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 1);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, t0);
+
+        // Changed text is a new message: re-stamped with the new clock.
+        const char *changed =
+            "{\"set\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\",\"text\":\"bye\"}]}";
+        CHECK_EQ_INT(cyd_model_edit_json(changed, strlen(changed), err, sizeof(err)), ESP_OK);
+        CHECK_EQ_INT(cyd_model_rev(), 2);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, t1);
+
+        // row_update changes the displayed text, so it re-stamps too.
+        stub_set_epoch(t1 + 60);
+        cyd_row_patch_t patch = {0};
+        patch.has_value = true;
+        snprintf(patch.value, sizeof(patch.value), "latest");
+        CHECK(cyd_model_patch_row("m", &patch, err, sizeof(err)));
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, t1 + 60);
+        CHECK_STR(row.message.text, "latest");
+        CHECK_STR(row.value, "");  // value stays a patch alias, not a second copy
+        CHECK(cyd_model_to_json(json, sizeof(json)));
+        CHECK_CONTAINS(json, "\"text\":\"latest\"");
+        CHECK_CONTAINS(json, "\"ts\":1798295490");
+
+        // No synced clock (offline boot restore): a cached ts survives, a new row stays 0.
+        stub_set_epoch(0);
+        cyd_model_init();
+        snprintf(doc, sizeof(doc),
+                 "{\"rows\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\","
+                 "\"text\":\"hi\",\"ts\":1650000000}]}");
+        CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, 1650000000);
+        cyd_model_init();
+        snprintf(doc, sizeof(doc),
+                 "{\"rows\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\","
+                 "\"text\":\"hi\"}]}");
+        CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, 0);
+
+        // ts is message-only and must be a non-negative 32-bit integer.
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\","
+                           "\"text\":\"hi\",\"ts\":-1}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "ts must be");
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\","
+                           "\"text\":\"hi\",\"ts\":4294967296}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+        CHECK_CONTAINS(err, "ts must be");
+        CHECK_EQ_INT(parse("{\"rows\":[{\"id\":\"s\",\"type\":\"status\",\"label\":\"L\","
+                           "\"value\":\"v\",\"ts\":1}]}",
+                           &screen, err, sizeof(err)),
+                     ESP_ERR_INVALID_ARG);
+
+        // An agent-supplied ts on a synced device is not authoritative: a new message is stamped
+        // with the device clock instead of trusting the document.
+        stub_set_epoch(t0);
+        cyd_model_init();
+        snprintf(doc, sizeof(doc),
+                 "{\"rows\":[{\"id\":\"m\",\"type\":\"message\",\"sender\":\"a\","
+                 "\"text\":\"hi\",\"ts\":1650000000}]}");
+        CHECK_EQ_INT(cyd_model_set_json(doc, strlen(doc), err, sizeof(err)), ESP_OK);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, t0);
+
+        // cyd_model_set (compiled screens) never invents a timestamp.
+        cyd_model_init();
+        cyd_screen_t compiled;
+        memset(&compiled, 0, sizeof(compiled));
+        compiled.row_count = 1;
+        compiled.rows[0].type = CYD_ROW_MESSAGE;
+        snprintf(compiled.rows[0].id, sizeof(compiled.rows[0].id), "m");
+        snprintf(compiled.rows[0].message.sender, sizeof(compiled.rows[0].message.sender), "a");
+        snprintf(compiled.rows[0].message.text, sizeof(compiled.rows[0].message.text), "hi");
+        cyd_model_set(&compiled);
+        CHECK(cyd_model_find_row("m", &row));
+        CHECK_EQ_INT(row.message.ts, 0);
+        stub_set_epoch(0);
     }
 
     TEST_SUMMARY();

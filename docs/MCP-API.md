@@ -202,7 +202,7 @@ at all. See [Client notes](#client-notes).
 | Argument | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Row id to patch |
-| `value` | string \| number | no | New value text (≤ 24) |
+| `value` | string \| number | no | New value text (≤ 24; on a `message` row it replaces `text` and re-stamps `ts`; use `screen_edit` for a longer note) |
 | `on` | boolean | no | New toggle state |
 | `tone` | string | no | `ok` \| `warn` \| `err` \| `muted` |
 | `label` | string | no | New label (≤ 24) |
@@ -474,7 +474,8 @@ string, so it works before any other call and does not depend on the screen stat
 `name | fields | what a tap does`, covering `status`, `action`, `toggle`, `stepper`, `divider`,
 `climate` (whole-row tap opens the thermostat sheet), `multi_status` (up to 3 polled cells),
 `scene_bar` (up to 4 scene buttons), `message` (chat-like card whose text `row_update` patches in
-place) and `entity` (a generic Home Assistant control whose tap opens a domain sheet), plus the
+place and whose tap opens the full-text sheet) and `entity` (a generic Home Assistant control whose
+tap opens a domain sheet), plus the
 shared id/label/value limits. `section=all` summarises the types and points at
 `rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
 ~2.1 KB, which fits the 4096-byte MCP tool-result buffer with ~2 KB to spare; an unknown `section`
@@ -602,13 +603,24 @@ The dashboard row types are ordinary rows in the same document:
 | `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. Rendered as up to three cells with a small label above the value and thin dividers. |
 | `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity with pressed feedback; an HA failure raises a brief toast. Item labels are ≤ 10 chars; no runtime state. |
 | `entity` | `id`, `label`, `entity`, `domain?`, `options?`, `min?`, `max?`, `step?` | Whole-row tap opens a domain-appropriate sheet. `domain` is inferred from the entity prefix (and must match if supplied). The poller keeps the live state current and maps the tone (`on`/`open`/`unlocked`/`playing`/`cleaning` → ok, `off`/`closed`/`locked`/`docked` → muted, `unavailable`/`unknown` → err). Sheet controls per domain: `light`/`switch`/`fan` On/Off (`homeassistant.turn_on`/`turn_off`); `cover` Open/Stop/Close (`cover.*`); `lock` Lock/Unlock; `media_player` Play-Pause/Next/Previous; `vacuum` Start/Pause/Dock; `scene` Activate (`scene.turn_on`); `select`/`input_select` one button per `options` entry (1–4, `select_option`); `number`/`input_number` a `min`/`max`/`step` stepper (`set_value`). Every action updates the row optimistically and is queued off the LVGL task (I16); a failure toasts and the poller reconciles. |
-| `message` | `id`, `sender`, `text` (`value` is a text alias) | None; a 12 px two-line message card (sender in the accent colour, text in the text colour, ellipsis beyond two lines). `sender` ≤ 16 and `text` ≤ 120 chars. A `row_update` with `value` replaces the displayed text in place with no rebuild and no height change. |
+| `message` | `id`, `sender`, `text` (`value` is a text alias), `ts` (device-owned, optional in input) | Whole-row tap opens a message detail sheet: header with sender and the device-stamped UTC timestamp, the full text in a scrollable body, and a close icon (a backdrop tap also closes). The row itself is a 12 px two-line preview (sender in the accent colour, text in the text colour, ellipsis beyond two lines) with a tap arrow. `sender` ≤ 16 and `text` ≤ 120 chars. A `row_update` with `value` (≤ 24 chars, the `value` limit) replaces the displayed text in place and re-stamps it, with no rebuild and no height change; use `screen_edit` `set` for a longer note. |
 
 `climate`, `multi_status`, `scene_bar`, `message` and `entity` are the dashboard row types.
 `climate` keeps its own row for the thermostat sheet; `entity` is the generic control for every other
 whitelisted domain (it deliberately rejects `climate.*`). Existing rows are
 unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime values are JSON
 numbers; the firmware stores them as thousandths internally (the same representation as `stepper`).
+
+**Message timestamps.** A `message` row carries a device-owned `ts`: Unix epoch seconds when its
+content was set or changed, formatted as `YYYY-MM-DD HH:MM UTC` in the detail sheet (omitted while
+the clock is unset). The device has no battery-backed RTC; it starts SNTP (`pool.ntp.org`) when
+WiFi starts, so a new or edited message is stamped once the clock has synchronised. `screen_get`
+writes `ts` so a cached screen keeps it across a reboot, and `screen_set`/`screen_edit` preserve an
+existing timestamp while `sender`/`text` are unchanged (re-posting the same document or a
+`screen_get` round-trip is still a no-op); `row_update` of `value` (≤ 24 chars) re-stamps. An incoming
+`ts` is accepted for round-trips but is not authoritative: on a synced device a new or changed
+message is re-stamped with the device clock, and with no synced clock a parsed/cached `ts` is
+preserved (offline boot restore). A `ts` above `UINT32_MAX` is rejected.
 
 Tapping the bottom-right status-strip cluster (the WiFi/HA/alert area) opens a device status sheet
 with SSID, the DHCP hostname and IP together on one Network line, firmware, uptime, free heap/largest
@@ -649,6 +661,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `multi_status` item label | ≤ 16 chars | parser |
 | `scene_bar` item label | ≤ 10 chars | parser |
 | `message` `sender` / `text` | ≤ 16 / ≤ 120 chars | parser |
+| `message` `ts` | non-negative integer, device-owned (UTC epoch seconds; omitted while 0) | parser + model |
 | `multi_status` / `scene_bar` items | 1–3 / 1–4 | parser |
 | `entity` `options` | 1–4 entries, each ≤ 24 chars (select/input_select only; no quotes/backslashes) | parser |
 | `ha_entities` result | ≤ 48 entries | device |
@@ -871,6 +884,10 @@ listing an open question.
     order in the document. `set` replaces by id in place and appends a new id; ids in one `set` array
     must be unique; an unknown `delete` id is a tool error. A document whose result equals the current
     screen is a no-op (no `rev` bump, no rebuild, no store write).
+14. **Message `ts` ownership.** Device-owned Unix epoch seconds (UTC), stamped by SNTP when the
+    content is set/changed; preserved across an unchanged round-trip or reboot, re-stamped by
+    `row_update` of `value`, and omitted while the clock is unsynchronised. The detail sheet is
+    opened by a tap and is read-only.
 
 ## Known implementation deviations
 
