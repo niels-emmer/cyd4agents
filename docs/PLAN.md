@@ -278,6 +278,14 @@ The SNTP client from M13 unlocked features that were not possible on a board wit
 item lands as its own verified change with host tests, simulator fixtures where the UI changes, and
 the documentation in the same change.
 
+**Delivered — clock row and `device_status` time (D23).** A `clock` row (`label?`, `showDate?`
+default `true`) shows local `HH:MM` from SNTP plus the display policy `tzOffsetMin`, with a short
+date line (`Sat 26 Dec`) when enabled, repainted at 1 Hz without a model change (`--:--` while
+unsynced). `device_status` adds `time` (UTC epoch, 0 unsynced), `synced` and `tzOffsetMin`, so an
+agent can read the device clock and convert to panel-local time. Pure formatters are host-tested
+(`test_ui_logic`, 82 checks), parse/write/equality by `test_clock` (27 checks), the schema by
+`test_mcp`, and the simulator gains a `clock` fixture (26 fixtures).
+
 **Delivered — display policy (D22).** A persisted NVS policy (`display_config`,
 `GET`/`POST /api/display`; 21 tools now) holds a fixed UTC offset (`tzOffsetMin`), a local quiet
 window (`quietFrom`/`quietTo`, `quietBrightness`) and an optional day/night `themeSchedule`

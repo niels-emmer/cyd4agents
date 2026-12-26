@@ -120,6 +120,21 @@ static void test_formatters(void) {
     cyd_ui_format_uptime(90061, out, sizeof(out));
     CHECK_STR(out, "1d 1h 1m");
 
+    // Clock text: local HH:MM and short date from a local epoch; unsynced (0) shows --:-- and "".
+    cyd_ui_format_hhmm(0, out, sizeof(out));
+    CHECK_STR(out, "--:--");
+    cyd_ui_format_clock_date(0, out, sizeof(out));
+    CHECK_STR(out, "");
+    // 1798272303 = 2026-12-26 08:05 UTC (a Saturday); +16 h rolls to Sunday 00:05.
+    cyd_ui_format_hhmm(1798272303u, out, sizeof(out));
+    CHECK_STR(out, "08:05");
+    cyd_ui_format_clock_date(1798272303u, out, sizeof(out));
+    CHECK_STR(out, "Sat 26 Dec");
+    cyd_ui_format_hhmm(1798272303u + 16u * 3600u, out, sizeof(out));
+    CHECK_STR(out, "00:05");
+    cyd_ui_format_clock_date(1798272303u + 16u * 3600u, out, sizeof(out));
+    CHECK_STR(out, "Sun 27 Dec");
+
     // Timer countdown: M:SS (minutes may exceed 59), H:MM:SS from an hour, 0:00 at zero.
     cyd_ui_format_countdown(0, out, sizeof(out));
     CHECK_STR(out, "0:00");

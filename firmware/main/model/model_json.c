@@ -394,6 +394,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     bool has_options = false;
     bool has_seconds = false;
     bool has_tone = false;
+    bool has_show_date = false;
     bool action_data_object = false;
     long seconds = 0;
     char entity_domain[24] = "";
@@ -440,6 +441,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                 row->type = CYD_ROW_ENTITY;
             } else if (strcmp(type, "timer") == 0) {
                 row->type = CYD_ROW_TIMER;
+            } else if (strcmp(type, "clock") == 0) {
+                row->type = CYD_ROW_CLOCK;
             } else {
                 set_error(err, err_cap, "unknown row type \"%s\"", type);
                 return false;
@@ -544,6 +547,12 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             if (!read_string(json, entity_domain, sizeof(entity_domain), err, err_cap, "domain")) {
                 return false;
             }
+        } else if (strcmp(name, "showDate") == 0) {
+            has_show_date = true;
+            if (!cyd_json_bool(json, &row->clock.show_date)) {
+                set_error(err, err_cap, "showDate must be true or false");
+                return false;
+            }
         } else if (strcmp(name, "seconds") == 0) {
             has_seconds = true;
             if (!cyd_json_int(json, &seconds)) {
@@ -594,7 +603,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         set_error(err, err_cap, "row \"%s\" is missing type", row->id);
         return false;
     }
-    if (row->type != CYD_ROW_DIVIDER && row->type != CYD_ROW_MESSAGE && row->label[0] == '\0') {
+    if (row->type != CYD_ROW_DIVIDER && row->type != CYD_ROW_MESSAGE &&
+        row->type != CYD_ROW_CLOCK && row->label[0] == '\0') {
         set_error(err, err_cap, "row \"%s\" is missing label", row->id);
         return false;
     }
@@ -628,7 +638,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     switch (row->type) {
         case CYD_ROW_CLIMATE:
             if (has_action || has_on || has_service || has_field || has_value || has_items ||
-                has_message_fields || has_domain || has_options || has_seconds) {
+                has_message_fields || has_domain || has_options || has_seconds || has_show_date) {
                 set_error(err, err_cap,
                           "climate row \"%s\" accepts label, entity, current_value, current_unit, "
                           "target_value, unit, min, max and step only",
@@ -652,7 +662,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             if (has_action || has_on || has_service || has_field || has_value || has_unit ||
                 has_min || has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
                 has_climate_fields || has_message_fields || has_domain || has_options ||
-                has_seconds) {
+                has_seconds || has_show_date) {
                 set_error(err, err_cap,
                           "%s row \"%s\" accepts id, label and items only",
                           row->type == CYD_ROW_MULTI_STATUS ? "multi_status" : "scene_bar",
@@ -706,7 +716,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         case CYD_ROW_MESSAGE:
             if (has_action || has_on || has_service || has_field || has_unit || has_min ||
                 has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
-                has_climate_fields || has_items || has_domain || has_options || has_seconds) {
+                has_climate_fields || has_items || has_domain || has_options || has_seconds ||
+                has_show_date) {
                 set_error(err, err_cap, "message row \"%s\" accepts sender, text and ts only", row->id);
                 return false;
             }
@@ -724,7 +735,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             break;
         case CYD_ROW_ENTITY: {
             if (has_action || has_on || has_service || has_field || has_unit || has_items ||
-                has_climate_fields || has_message_fields || row->attr[0] != '\0' || has_seconds) {
+                has_climate_fields || has_message_fields || row->attr[0] != '\0' || has_seconds ||
+                has_show_date) {
                 set_error(err, err_cap,
                           "entity row \"%s\" accepts label, entity, domain, options, min, max, "
                           "step, value and tone only",
@@ -804,7 +816,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             if (has_action || has_on || has_service || has_field || has_value || has_unit ||
                 has_min || has_max || has_step || has_tone || row->entity[0] != '\0' ||
                 row->attr[0] != '\0' || has_items || has_climate_fields || has_message_fields ||
-                has_domain || has_options) {
+                has_domain || has_options || has_show_date) {
                 set_error(err, err_cap, "timer row \"%s\" accepts label and seconds only", row->id);
                 return false;
             }
@@ -818,9 +830,22 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             row->timer.remaining_ms = row->timer.seconds * 1000u;
             row->timer.deadline_ms = 0;
             break;
+        case CYD_ROW_CLOCK:
+            if (has_action || has_on || has_service || has_field || has_value || has_unit ||
+                has_min || has_max || has_step || has_tone || row->entity[0] != '\0' ||
+                row->attr[0] != '\0' || has_items || has_climate_fields || has_message_fields ||
+                has_domain || has_options || has_seconds) {
+                set_error(err, err_cap, "clock row \"%s\" accepts label and showDate only", row->id);
+                return false;
+            }
+            // showDate defaults to true (a time with its date line) when omitted.
+            if (!has_show_date) {
+                row->clock.show_date = true;
+            }
+            break;
         default:
             if (has_items || has_climate_fields || has_message_fields || has_domain || has_options ||
-                has_seconds) {
+                has_seconds || has_show_date) {
                 set_error(err, err_cap, "field is not valid for row \"%s\"", row->id);
                 return false;
             }
@@ -1255,6 +1280,7 @@ static const char *type_name(cyd_row_type_t type) {
         case CYD_ROW_MESSAGE: return "message";
         case CYD_ROW_ENTITY: return "entity";
         case CYD_ROW_TIMER: return "timer";
+        case CYD_ROW_CLOCK: return "clock";
         case CYD_ROW_STATUS:
         default: return "status";
     }
@@ -1427,6 +1453,9 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
                 w_raw(&w, seconds);
                 break;
             }
+            case CYD_ROW_CLOCK:
+                w_raw(&w, row->clock.show_date ? ",\"showDate\":true" : ",\"showDate\":false");
+                break;
             case CYD_ROW_DIVIDER:
             default:
                 break;

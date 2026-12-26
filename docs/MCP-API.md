@@ -130,7 +130,7 @@ Names, argument shapes and result shapes are exactly these. There are 21; `tools
 | | `ha_entities` | `{domain,limit?}` | `[{entity,name,state}]` |
 | | `ha_config_get` | — | `{url,configured,hasToken}` |
 | | `ha_config_set` | `{url?,token?}` | `{url,configured,hasToken}` |
-| System | `device_status` | — | `{fw,ip,hostname,ssid,uptimeSec,heap,freeBlock,wifi,ha,haUrl,rev,pendingPrompt}` |
+| System | `device_status` | — | `{fw,ip,hostname,ssid,uptimeSec,heap,freeBlock,wifi,ha,haUrl,rev,pendingPrompt,time,synced,tzOffsetMin}` |
 | | `set_brightness` | `{percent}` | `{ok}` |
 | | `display_config` | `{tzOffsetMin?,quiet?,quietFrom?,quietTo?,quietBrightness?,themeSchedule?,dayTheme?,nightTheme?}` | the resulting policy (see below) |
 | Meta | `help` | `{section?}` | `{section,guide}` |
@@ -466,7 +466,7 @@ No arguments.
 ```json
 {"fw":"0.2.6","ip":"192.168.1.42","hostname":"cyd4agents","ssid":"home","uptimeSec":3600,
  "heap":79120,"freeBlock":57344,"wifi":true,"ha":false,"haUrl":"http://192.168.1.10:8123",
- "rev":7,"pendingPrompt":null}
+ "rev":7,"pendingPrompt":null,"time":1798272303,"synced":true,"tzOffsetMin":60}
 ```
 
 `heap` is free heap and `freeBlock` the largest free block, both in bytes. `ssid` is the configured
@@ -475,7 +475,10 @@ WiFi network name (never the password). `hostname` is the DHCP hostname announce
 boot. `haUrl` is the configured Home Assistant base URL; the HA token is **never** included. `wifi`
 and `ha` are JSON **booleans** (`ha` is `false` when unconfigured *or* the most recent HA HTTP call
 failed; `ha_states`' `503` distinguishes "not configured"). `pendingPrompt` is `null` or
-`{"id":<integer>}` (the full question is not included).
+`{"id":<integer>}` (the full question is not included). `time` is the device's wall clock in UTC
+epoch seconds (`0` while SNTP has not synced), `synced` is a JSON boolean (`true` once the clock is
+plausible), and `tzOffsetMin` is the display policy's fixed UTC offset — the same time source and
+offset the `clock` row and the quiet-hours window use.
 
 #### `set_brightness`
 
@@ -531,13 +534,13 @@ Returns `{"section":"all","guide":"…"}` with a compact, accurate usage guide: 
 row types, action kinds, limits, the tool list, client connection recipes and auth. It is a static
 string, so it works before any other call and does not depend on the screen state.
 
-`section=rows` returns the **full 11-row-type reference**: one line per type, shaped
+`section=rows` returns the **full 12-row-type reference**: one line per type, shaped
 `name | fields | what a tap does`, covering `status`, `action`, `toggle`, `stepper`, `divider`,
 `climate` (whole-row tap opens the thermostat sheet), `multi_status` (up to 3 polled cells),
-`scene_bar` (up to 4 scene buttons), `timer` (countdown with a Start/Pause/Reset sheet),
-`message` (chat-like card whose text `row_update` patches in place and whose tap opens the
-full-text sheet) and `entity` (a generic Home Assistant control whose tap opens a domain sheet),
-plus the shared id/label/value limits. `section=all` summarises the types and points at
+`scene_bar` (up to 4 scene buttons), `timer` (countdown with a Start/Pause/Reset sheet), `clock`
+(local HH:MM from SNTP + the policy offset) and `message` (chat-like card whose text `row_update`
+patches in place and whose tap opens the full-text sheet) and `entity` (a generic Home Assistant
+control whose tap opens a domain sheet), plus the shared id/label/value limits. `section=all` summarises the types and points at
 `rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
 ~3.0 KB, which fits the 4096-byte MCP tool-result buffer with ~1 KB to spare; an unknown `section`
 falls back to `all` rather than erroring.
@@ -665,11 +668,12 @@ The dashboard row types are ordinary rows in the same document:
 | `climate` | `id`, `label`, `entity` (`climate.*`), `current_value?`, `current_unit?`, `target_value?`, `unit?`, `min?`, `max?`, `step?` | Whole-row tap opens the on-device thermostat sheet. Apply clamps the chosen target to `min`/`max`/`step`, calls `climate.set_temperature`, and updates the target optimistically; the poller reconciles it. The poller fills `current_value`/`current_unit` from `current_temperature` + `unit_of_measurement`, `target_value`/`unit` from `temperature`, and `min`/`max`/`step` from `min_temp`/`max_temp`/`target_temp_step`. Defaults until the first poll: 5–30, step 0.5. |
 | `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. Rendered as up to three cells with a small label above the value and thin dividers. |
 | `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity with pressed feedback; an HA failure raises a brief toast. Item labels are ≤ 10 chars; no runtime state. |
+| `clock` | `id`, `label?`, `showDate?` (default `true`) | Local `HH:MM` from SNTP plus the display policy `tzOffsetMin` on the right; the optional label and a short date line (`Sat 26 Dec`, when `showDate` is true) on the left. Repainted once a second from the wall clock (no `rev` change); shows `--:--` and no date while the clock is unsynced. No tap. |
 | `timer` | `id`, `label`, `seconds` (1–86400) | Whole-row tap opens the timer sheet: Start / Pause / Reset. The countdown renders as `M:SS` (`H:MM:SS` from an hour) and repaints once a second from RAM state; completion sets DONE, raises a non-sticky `ok` "Timer done" alert (6 s) and appends a `timer_done` event (data: the label). Each control emits a `timer` event with data `start` / `pause` / `reset`. Runtime state is RAM-only: a reboot returns the timer to IDLE at its full duration. |
 | `entity` | `id`, `label`, `entity`, `domain?`, `options?`, `min?`, `max?`, `step?` | Whole-row tap opens a domain-appropriate sheet. `domain` is inferred from the entity prefix (and must match if supplied). The poller keeps the live state current and maps the tone (`on`/`open`/`unlocked`/`playing`/`cleaning` → ok, `off`/`closed`/`locked`/`docked` → muted, `unavailable`/`unknown` → err). Sheet controls per domain: `light`/`switch`/`fan` On/Off (`homeassistant.turn_on`/`turn_off`); `cover` Open/Stop/Close (`cover.*`); `lock` Lock/Unlock; `media_player` Play-Pause/Next/Previous; `vacuum` Start/Pause/Dock; `scene` Activate (`scene.turn_on`); `select`/`input_select` one button per `options` entry (1–4, `select_option`); `number`/`input_number` a `min`/`max`/`step` stepper (`set_value`). Every action updates the row optimistically and is queued off the LVGL task (I16); a failure toasts and the poller reconciles. |
 | `message` | `id`, `sender`, `text` (`value` is a text alias), `ts` (device-owned, optional in input) | Whole-row tap opens a message detail sheet: header with sender and the device-stamped UTC timestamp, the full text in a scrollable body, and a close icon (a backdrop tap also closes). The row itself is a 12 px two-line preview (sender in the accent colour, text in the text colour, ellipsis beyond two lines) with a tap arrow. `sender` ≤ 16 and `text` ≤ 120 chars. A `row_update` with `value` (≤ 24 chars, the `value` limit) replaces the displayed text in place and re-stamps it, with no rebuild and no height change; use `screen_edit` `set` for a longer note. |
 
-`climate`, `multi_status`, `scene_bar`, `message`, `entity` and `timer` are the dashboard row types.
+`climate`, `multi_status`, `scene_bar`, `message`, `entity`, `timer` and `clock` are the dashboard row types.
 `climate` keeps its own row for the thermostat sheet; `entity` is the generic control for every other
 whitelisted domain (it deliberately rejects `climate.*`). Existing rows are
 unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime values are JSON
@@ -731,6 +735,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `scene_bar` item label | ≤ 10 chars | parser |
 | `message` `sender` / `text` | ≤ 16 / ≤ 120 chars | parser |
 | `timer` `seconds` | integer 1–86400 (runtime state is RAM-only, not in the document) | parser + model |
+| `clock` `showDate` | boolean (default `true`); `label` optional; no other fields | parser |
 | `alert` `at` | UTC epoch seconds, ≤ 24 h ahead (needs a synced clock) | api |
 | Display policy | `tzOffsetMin` -720..840; `quietFrom`/`quietTo` `HH:MM` < 24 h, distinct; `quietBrightness` 0..100; themes slate/paper/contrast | api + policy |
 | `message` `ts` | non-negative integer, device-owned (UTC epoch seconds; omitted while 0) | parser + model |
