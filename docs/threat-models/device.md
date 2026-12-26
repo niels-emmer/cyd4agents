@@ -85,8 +85,11 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
   is HA-side scoping and revocation, not on-device crypto.
 - **Physical access is root.** Serial provisioning and flashing are unauthenticated by design; the
   device lives in the owner's home.
-- **No device-side audit log.** Events are RAM-only and unattributed; there is no tamper-evident
-  history. Accepted for a single-user panel (D05).
+- **Event history is durable but unattributed and not tamper-evident.** The newest 64 events persist
+  in `/spiffs/events.log` with a wall-clock `at` once SNTP has synced (D19). Any holder of the device
+  token can read them (same gate as the screen); a tap is anonymous and flash contents are not
+  signed. The stored data is row ids, kinds, short data and timestamps — never a credential or token
+  (I9 unaffected). Accepted for a single-user panel (D05).
 - **Unauthenticated SNTP.** The wall clock comes from plain UDP SNTP; a spoofed reply can only
   change the displayed message timestamp (display metadata, not used for any security decision).
   The single fixed time source keeps the outbound surface to one hostname.

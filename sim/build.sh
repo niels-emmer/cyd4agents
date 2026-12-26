@@ -57,7 +57,8 @@ for src in firmware/main/ui/ui.c \
            firmware/main/model/model_json.c \
            firmware/main/model/entity.c \
            firmware/main/json.c \
-           firmware/main/events/events.c; do
+           firmware/main/events/events.c \
+           firmware/main/events/event_log.c; do
   obj="$BUILD/obj/$(echo "$src" | tr '/' '_' | sed 's/\.c$/.o/')"
   compile "$src" "$obj"
   MODULE_OBJS="$MODULE_OBJS $obj"

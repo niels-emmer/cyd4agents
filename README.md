@@ -26,7 +26,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 - **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
 - **Ask a question and get the tap.** Yes/no, or up to 4 choices, shown as a modal; the tap returns inside the same tool call. If the call runs out of time first, the question stays up for about 10 s so the agent can keep waiting for it, then clears itself.
 - **Send an alert.** A banner that grabs attention, sticky until dismissed or auto-dismissing after a timeout.
-- **Read taps and control events.** Every tap, toggle, step and answer lands in a small event ring your agent can read from a cursor.
+- **Read taps and control events.** Every tap, toggle, step and answer lands in a durable event journal (newest 64, persisted across reboots and stamped with wall-clock time once SNTP has synced) that your agent reads from a cursor, or catches up on with `since`.
 - **Control Home Assistant.** Read any entity's state, call services, list and trigger scenes, and discover real entity ids by domain with `ha_entities`. Bound rows follow live state, so the panel stays current with no agent attached.
 - **Switch theme and set brightness.** Three look-and-feel presets and a persisted backlight level.
 - **Show presence and health.** A status strip can show "Claude · thinking…", and the agent can read the device's IP, free memory, WiFi/HA state and any pending question. Tap the bottom-right WiFi/HA cluster for an on-device status sheet (SSID, IP, firmware, uptime, heap, HA status/URL, screen rev and pending prompt — never a token).
@@ -258,7 +258,7 @@ When something misbehaves, [`docs/DEBUGGING.md`](docs/DEBUGGING.md) maps symptom
 
 ## How it works, contributing, license
 
-The design in one line: **the device is the server.** It owns the screen model, the event ring, the Home Assistant poller and the HTTP/MCP surface, so there is no host process at runtime. Why it is shaped that way, and how the parts fit, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); milestone-by-milestone status is in [`docs/PLAN.md`](docs/PLAN.md).
+The design in one line: **the device is the server.** It owns the screen model, the durable event history, the Home Assistant poller and the HTTP/MCP surface, so there is no host process at runtime. Why it is shaped that way, and how the parts fit, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); milestone-by-milestone status is in [`docs/PLAN.md`](docs/PLAN.md).
 
 Contributions are welcome — read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) first; the numbered invariants in [`docs/INVARIANTS.md`](docs/INVARIANTS.md) must hold.
 

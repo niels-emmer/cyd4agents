@@ -565,11 +565,47 @@ static esp_err_t row_patch(httpd_req_t *req) {
 
 // --- events ------------------------------------------------------------------------------------
 
+// Strictly parses a non-negative decimal query value into `out`. `present` reports whether the key
+// was given at all; returns false when it was given but is not a plain non-negative integer, so a
+// raw query string is never interpolated into the tool arguments (which would allow key injection).
+static bool query_nonneg_long(httpd_req_t *req, const char *key, long *out, bool *present) {
+    char text[16] = "";
+    *present = query_value(req, key, text, sizeof(text));
+    if (!*present) {
+        return true;
+    }
+    if (text[0] == '\0') {
+        return false;
+    }
+    for (const char *p = text; *p != '\0'; p++) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+    }
+    char *end = NULL;
+    const long value = strtol(text, &end, 10);
+    if (end == text || *end != '\0' || value < 0) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
 static esp_err_t events_get(httpd_req_t *req) {
-    char after[16] = "0";
-    query_value(req, "after", after, sizeof(after));
-    char args[48];
-    snprintf(args, sizeof(args), "{\"afterSeq\":%s}", after);
+    long after = 0;
+    long since = 0;
+    bool have_after = false;
+    bool have_since = false;
+    if (!query_nonneg_long(req, "after", &after, &have_after) ||
+        !query_nonneg_long(req, "since", &since, &have_since)) {
+        return send_error(req, "400 Bad Request", "after and since must be non-negative integers");
+    }
+    char args[80];
+    if (have_since) {
+        snprintf(args, sizeof(args), "{\"afterSeq\":%ld,\"since\":%ld}", after, since);
+    } else {
+        snprintf(args, sizeof(args), "{\"afterSeq\":%ld}", after);
+    }
     return run_tool(req, "events_get", args, strlen(args));
 }
 

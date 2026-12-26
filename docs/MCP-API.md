@@ -122,7 +122,7 @@ Names, argument shapes and result shapes are exactly these. There are 20; `tools
 | Ask | `ask` | `{agent?,question,options[{id,label,tone?}],timeoutMs?,urgent?}` | `{promptId,option}` \| `{promptId,timeout:true}` \| `{promptId,replaced:true}` |
 | | `wait_for_answer` | `{promptId,timeoutMs?}` | same union; tool error if no longer pending |
 | | `cancel_prompt` | `{promptId}` | `{ok}` |
-| Observe | `events_get` | `{afterSeq}` | `{events[],nextSeq,dropped}` |
+| Observe | `events_get` | `{afterSeq,since?}` | `{events[],nextSeq,dropped,more?}` |
 | | `presence` | `{agent,state,detail?}` | `{ok}` |
 | HA | `ha_states` | `{entity?,domain?}` | `[{entity,state,attrs}]` |
 | | `ha_call` | `{domain,service,entity_id?,data?}` | `{ok}` |
@@ -309,19 +309,37 @@ modal; a waiter on that prompt resolves as cancelled.
 
 | Argument | Type | Required | Notes |
 |---|---|---|---|
-| `afterSeq` | integer | yes | Return events with `seq > afterSeq`; `0` means “from the start of the ring” |
+| `afterSeq` | integer | yes | Return events with `seq > afterSeq`; `0` means “from the start of the retained history” |
+| `since` | integer | no | Wall-clock filter: return only events with `at >= since` (UTC epoch seconds). Events without an `at` (recorded while the clock was unsynchronised) never match a `since` filter |
 
 Returns:
 
 ```json
-{"events":[{"seq":41,"ts":912340,"row":"klight","kind":"toggle","data":"on"}],"nextSeq":42,"dropped":0}
+{"events":[{"seq":41,"ts":912340,"at":1798272303,"row":"klight","kind":"toggle","data":"on"}],"nextSeq":42,"dropped":0}
 ```
 
-The event key is **`row`** (not `rowId`), and the response always includes `dropped`. `ts` is
-milliseconds since boot (monotonic, not wall time). Emitted kinds: `tap`, `step`, `toggle`, `answer`,
-`cancelled`, `replaced`, `user_call`. Ring capacity is 16; overflow drops the oldest and increments
-`dropped`. If `afterSeq` is older than the oldest retained event, the response starts at the oldest
-and the gap is visible in the sequence numbers.
+The event key is **`row`** (not `rowId`), and the response always includes `dropped`. Emitted kinds:
+`tap`, `step`, `toggle`, `answer`, `cancelled`, `replaced`, `user_call` (plus the timer kinds added by
+the timer row). `ts` is milliseconds since boot (monotonic, not wall time). `at` is the event's
+device-stamped UTC epoch seconds, present only once SNTP has synchronised the clock — the same
+honesty rule as `message.ts` (an unsynced event carries no `at`, never a guessed one).
+
+**Durable history.** Events persist across reboots: the firmware keeps a journal (`/spiffs/events.log`)
+of the newest **64** events on SPIFFS and replays it at boot, so an agent that was offline can call
+`events_get {afterSeq:0, since:<last-seen-epoch>}` and see what the human did while it was away.
+`seq` continues after the last journal record across a reboot (it does not restart at 1). A 16-entry
+RAM ring is the hot copy and the fallback when the journal is unavailable; its overflow is only a loss
+when no journal is attached. When the journal fills, the oldest 32 records are compacted away and
+`dropped` counts them.
+
+**Pagination.** One reply is bounded by the 4 KB response buffer. If not every matching event fits, the
+reply carries `"more":true`, events stop at the last one that fits, and `nextSeq` is **that event's
+`seq`** (the `afterSeq` cursor is exclusive): call again with `afterSeq=nextSeq` to continue. When
+`more` is absent the reply is complete and `nextSeq` is the next sequence number to be assigned (the
+device's counter, not an echo of `afterSeq`; a client whose cursor is ahead of it should keep the
+larger value). If `afterSeq` is older than the oldest retained event, the response starts at the
+oldest and the gap is visible in the sequence numbers. The REST mirror `GET /api/events` accepts
+`after` and `since` as plain non-negative decimal integers and answers `400` for anything else.
 
 #### `presence`
 
@@ -515,7 +533,7 @@ itself**, not `{"screen": …}`.
 | `POST /api/screen` | screen document (or `{"screen":…}`) | `screen_set` |
 | `POST /api/screen/edit` | edit document | `screen_edit` |
 | `PATCH /api/screen/row/{id}` | `{value?,on?,tone?,label?}` | `row_update` |
-| `GET /api/events?after=<seq>` | query | `events_get` |
+| `GET /api/events?after=<seq>&since=<epoch>` | query (non-negative integers; else `400`) | `events_get` |
 | `POST /api/events/wait` | `{afterSeq, timeoutMs?}` | block until a new event or timeout (async) |
 | `GET /api/alert` | — | list active alerts |
 | `POST /api/alert` | alert arguments | `alert` |
@@ -678,7 +696,8 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Edit document (`screen_edit`) | ≤ 3072 bytes; `set`/`delete` ≤ 8 entries each | parser |
 | Response buffer | 4 KB (`RESP_MAX`, one tool result); replies otherwise stream | transport |
 | Bound HA entities polled | ≤ 8 (status/toggle/climate rows + entity-bound `multi_status` items) | poller |
-| Event ring | 16 entries | events |
+| Event history | 64 journal records on SPIFFS (16-entry RAM ring hot copy/fallback); compaction evicts the oldest 32 | events |
+| Event `at` | UTC epoch seconds; omitted when 0 (clock unsynchronised) | events |
 | Event `data` | ≤ 40 chars | ring entry |
 | Prompt lifetime | 5 minutes; 10 s grace with no waiter | events |
 | Per-call block | ≤ 25 000 ms | handler |
@@ -877,7 +896,9 @@ listing an open question.
 9. **HA error mapping.** Unconfigured → `503`; configured-but-failed `ha_call` → `500`; a failed poll
    marks `device_status.ha` false and renders the row `-`.
 10. **`wait_for_answer` on an unknown/expired prompt.** A tool error, not `404`.
-11. **`dropped`.** Returned by `events_get` and printed in the serial heartbeat.
+11. **`dropped`.** Returned by `events_get` and printed in the serial heartbeat. It counts events
+    evicted from the retained history (journal compaction; or ring overflow when no journal is
+    attached).
 12. **HA configuration ownership.** Serial `CYDHA` and `ha_config_set` write the same NVS keys; the
     last write wins. The token is write-only on every surface.
 13. **`screen_edit` apply order.** `clear` → `delete` → `set` → `title`/`theme`, independent of member
@@ -902,6 +923,6 @@ the target as already true.
 | HA scene list | derived from bound screen rows | all scenes via one fixed, caller-input-free `/api/template` on demand (4 KB capture, ≤48), amending I11 by [D15](decisions/D15-ha-scenes-fixed-template.md) |
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
 | Request body framing | any HTTP client | `Transfer-Encoding: chunked` is refused with `501` by esp_http_server (no chunk decoder in `httpd_parse.c`), so a body must carry `Content-Length`. Clients that chunk above ~975 bytes cannot post a whole screen; `screen_edit` is the small-body path (see [Client notes](#client-notes)) |
-| Event history | durable | RAM-only ring, lost on reboot |
+| Event history | durable | **now durable** (D19): the newest 64 events persist in a SPIFFS journal and replay at boot; a 16-entry RAM ring remains the hot copy and fallback |
 | Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md); `/health` is liveness only (`{ok,uptime}`) |
 | Debug endpoints | always present | `/debug/screen.ppm` and `/debug/click` are compiled only when `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`; a release image has no `/debug/*` route |

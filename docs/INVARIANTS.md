@@ -49,12 +49,18 @@ because a 320×240 panel cannot present two questions at once.
 is refused and a new `ask` marks the old one replaced. The device check drives ask → ask → answer;
 the host tests cover the event ring, not the blocking prompt (it needs FreeRTOS semaphores).
 
-**I5 — Event-ring overflow drops the oldest and counts it.** The ring is 16 entries. On overflow the
-oldest is discarded and a `dropped` counter increments; `seq` stays monotonic and is the cursor for
-`events_get {afterSeq}`. A reader that falls behind sees the counter, never a silently reordered
-stream.
-*Kept by (M4):* `events/events.c` owns the only write index; host tests fill 17 and assert the first
-is gone, the last 16 remain in order, and `dropped == 1`.
+**I5 — Event history never silently loses order or renumbers.** `seq` is monotonic — across a reboot
+too, continuing after the last journal record. The retained history is a 64-record SPIFFS journal
+(`events/event_log.c`, D19) with a 16-entry RAM ring as the hot copy and the no-journal fallback.
+Eviction (journal compaction, or ring overflow when no journal is attached) increments `dropped`;
+a reader that falls behind sees `dropped`/`more`, never a silently reordered or skipped stream.
+`events_get {afterSeq}` is an exclusive cursor; a `since` filter only matches events that carry a
+wall-clock `at`.
+*Kept by (M14):* `events/events.c` owns the only write index and appends each event to the journal
+under the same lock; host tests cover the ring fallback (20 writes, `dropped` 4), journal replay
+across a re-init, `at`/`since`, pagination across a full 64-record history and compaction on the
+65th event. `events/event_log.c` validates the header and record count on open and refuses a record
+without a NUL inside each field.
 
 ## State and storage
 

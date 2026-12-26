@@ -77,8 +77,9 @@ bool cyd_prompt_snapshot(cyd_prompt_t *out) {
     (void)out;
     return false;
 }
-bool cyd_events_to_json(uint32_t after, char *out, size_t cap, uint32_t *next_seq) {
+bool cyd_events_to_json(uint32_t after, uint32_t since, char *out, size_t cap, uint32_t *next_seq) {
     (void)after;
+    (void)since;
     (void)out;
     (void)cap;
     (void)next_seq;

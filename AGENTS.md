@@ -32,8 +32,9 @@ flow. **0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixe
 sheet) and `ha_entities` (the 20th tool, domain discovery through one fixed template), and moves every
 UI-initiated HA call off the LVGL task onto the HA worker's bounded FIFO (H2, [D17](docs/decisions/D17-tap-ha-dispatch-off-lvgl-task.md)/[I16](docs/INVARIANTS.md)). **0.2.7** moved idle static buffers to checked heap and coalesced value-only saves; **0.2.8** added
 the climate row title dot. The current branch adds the tappable message detail sheet and
-device-stamped SNTP timestamps (M13, D18). **Home Assistant is configured** on the accepted reference
-unit, and the **event ring is RAM-only**. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
+device-stamped SNTP timestamps (M13, D18); the M14 follow-up makes the event history a durable,
+wall-clock-stamped SPIFFS journal (D19). **Home Assistant is configured** on the accepted reference
+unit. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
 is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
 
 ## Documentation split
@@ -57,7 +58,7 @@ An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, statel
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
 one bearer gate, except three designed public routes (`/health`, `/`, `/.well-known/mcp.json`).
 Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
-rows, including the generic HA `entity` row), `events.c` (a 16-entry ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
+rows, including the generic HA `entity` row), `events.c` (a durable 64-record event journal with a 16-entry RAM ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
 validated service calls and write-only runtime config against HA's REST API) and `store/` (a
 two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits

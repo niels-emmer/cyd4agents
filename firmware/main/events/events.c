@@ -3,8 +3,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "clock.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "event_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -85,6 +87,56 @@ void cyd_events_init(void) {
     s_presence_agent[0] = '\0';
     s_presence_state[0] = '\0';
     s_presence_detail[0] = '\0';
+    // A fresh init is ring-only until a journal is attached (cyd_events_log_enable).
+    cyd_event_log_close();
+    memset(s_ring, 0, sizeof(s_ring));
+    s_next_seq = 1;
+    s_dropped = 0;
+    s_front = 0;
+}
+
+typedef struct {
+    uint32_t index;
+    uint32_t last_seq;
+} replay_ctx_t;
+
+static bool replay_visit(const cyd_event_t *event, void *ctx) {
+    replay_ctx_t *replay = (replay_ctx_t *)ctx;
+    s_ring[replay->index % CYD_EVENT_RING] = *event;
+    replay->index++;
+    if (event->seq > replay->last_seq) {
+        replay->last_seq = event->seq;
+    }
+    return true;
+}
+
+bool cyd_events_log_enable(const char *path) {
+    lock();
+    memset(s_ring, 0, sizeof(s_ring));
+    s_front = 0;
+    s_dropped = 0;
+    s_next_seq = 1;
+    if (!cyd_event_log_open(path)) {
+        unlock();
+        return false;
+    }
+    replay_ctx_t replay = {0, 0};
+    const uint32_t count = cyd_event_log_visit(replay_visit, &replay);
+    s_front = count;
+    // Continue seq after the highest seq either the records or the header last_seq carry, so a
+    // partially unreadable journal does not renumber events back to 1.
+    uint32_t last_seq = cyd_event_log_last_seq();
+    if (replay.last_seq > last_seq) {
+        last_seq = replay.last_seq;
+    }
+    if (last_seq >= s_next_seq) {
+        s_next_seq = last_seq + 1;
+    }
+    s_dropped = cyd_event_log_dropped();
+    unlock();
+    ESP_LOGI(TAG, "event journal replayed: %lu records, next seq %lu", (unsigned long)count,
+             (unsigned long)s_next_seq);
+    return true;
 }
 
 uint32_t cyd_events_add(const char *row_id, const char *kind, const char *data) {
@@ -92,14 +144,21 @@ uint32_t cyd_events_add(const char *row_id, const char *kind, const char *data) 
     cyd_event_t *event = &s_ring[s_front % CYD_EVENT_RING];
     event->seq = s_next_seq++;
     event->ts_ms = cyd_events_now_ms();
+    event->at = cyd_clock_epoch();
     copy_str(event->row_id, sizeof(event->row_id), row_id != NULL ? row_id : "");
     copy_str(event->kind, sizeof(event->kind), kind != NULL ? kind : "tap");
     copy_str(event->data, sizeof(event->data), data != NULL ? data : "");
     const uint32_t seq = event->seq;
-    if (s_front >= CYD_EVENT_RING) {
+    // With a journal attached the ring is only the hot copy: dropping out of it is not a loss.
+    if (s_front >= CYD_EVENT_RING && !cyd_event_log_ready()) {
         s_dropped++;
     }
     s_front++;
+    if (cyd_event_log_ready() && !cyd_event_log_append(event)) {
+        // The ring still holds the event and events_get merges any ring event newer than the
+        // journal; log so a persistently failing journal is visible on the serial console.
+        ESP_LOGW(TAG, "event journal append failed (seq=%lu)", (unsigned long)seq);
+    }
     unlock();
     ESP_LOGI(TAG, "event seq=%lu row=%s kind=%s", (unsigned long)seq,
              row_id != NULL ? row_id : "", kind != NULL ? kind : "");
@@ -115,7 +174,7 @@ uint32_t cyd_events_next_seq(void) {
 
 uint32_t cyd_events_dropped(void) {
     lock();
-    const uint32_t dropped = s_dropped;
+    const uint32_t dropped = cyd_event_log_ready() ? cyd_event_log_dropped() : s_dropped;
     unlock();
     return dropped;
 }
@@ -161,39 +220,132 @@ static void jw_uint(jw_t *w, uint32_t value) {
     jw_raw(w, text);
 }
 
-bool cyd_events_to_json(uint32_t after, char *out, size_t cap, uint32_t *next_seq) {
+// Room kept for the reply tail (],"nextSeq":N,"dropped":N[,"more":true]}) so an event object that
+// fills the buffer exactly cannot push the closing fields out.
+#define EVENTS_TAIL_RESERVE 80
+
+typedef struct {
+    jw_t *w;
+    uint32_t after;
+    uint32_t since;
+    uint32_t last_emitted;
+    uint32_t last_seq_seen;
+    bool first;
+    bool more;
+} events_emit_t;
+
+static bool event_matches(const cyd_event_t *event, uint32_t after, uint32_t since) {
+    if (event->seq <= after) {
+        return false;
+    }
+    // A wall-clock filter only matches events that carry one; an unsynced stamp is never guessed.
+    if (since != 0 && (event->at == 0 || event->at < since)) {
+        return false;
+    }
+    return true;
+}
+
+// Appends one event object if it fits with the tail reserve; returns false and rolls the writer back
+// when it does not, so the reply is always valid JSON and the caller can paginate.
+static bool emit_event(events_emit_t *emit, const cyd_event_t *event) {
+    jw_t *w = emit->w;
+    if (w->len + EVENTS_TAIL_RESERVE >= w->cap) {
+        return false;
+    }
+    const size_t saved_len = w->len;
+    const bool saved_ok = w->ok;
+    if (!emit->first) jw_raw(w, ",");
+    jw_raw(w, "{\"seq\":");
+    jw_uint(w, event->seq);
+    jw_raw(w, ",\"ts\":");
+    jw_uint(w, event->ts_ms);
+    if (event->at != 0) {
+        jw_raw(w, ",\"at\":");
+        jw_uint(w, event->at);
+    }
+    jw_raw(w, ",\"row\":");
+    jw_string(w, event->row_id);
+    jw_raw(w, ",\"kind\":");
+    jw_string(w, event->kind);
+    jw_raw(w, ",\"data\":");
+    jw_string(w, event->data);
+    jw_raw(w, "}");
+    if (!w->ok) {
+        w->len = saved_len;
+        w->ok = saved_ok;
+        w->buf[w->len] = '\0';
+        return false;
+    }
+    emit->first = false;
+    emit->last_emitted = event->seq;
+    return true;
+}
+
+static bool log_visit(const cyd_event_t *event, void *ctx) {
+    events_emit_t *emit = (events_emit_t *)ctx;
+    if (event->seq > emit->last_seq_seen) {
+        emit->last_seq_seen = event->seq;
+    }
+    if (!event_matches(event, emit->after, emit->since)) {
+        return true;
+    }
+    if (!emit_event(emit, event)) {
+        emit->more = true; // stop at the first event that does not fit; the cursor paginates
+        return false;
+    }
+    return true;
+}
+
+bool cyd_events_to_json(uint32_t after, uint32_t since, char *out, size_t cap, uint32_t *next_seq) {
     jw_t w = {.buf = out, .cap = cap, .len = 0, .ok = true};
     if (cap > 0) out[0] = '\0';
+    events_emit_t emit = {.w = &w, .after = after, .since = since, .first = true};
     lock();
     jw_raw(&w, "{\"events\":[");
-    bool first = true;
-    const uint32_t count = s_front < CYD_EVENT_RING ? s_front : CYD_EVENT_RING;
-    const uint32_t start = s_front - count;
-    for (uint32_t i = start; i < s_front && w.ok; i++) {
-        const cyd_event_t *event = &s_ring[i % CYD_EVENT_RING];
-        if (event->seq <= after) {
-            continue;
+    const bool log_ready = cyd_event_log_ready();
+    if (log_ready) {
+        // The journal is the retained history (newest 64); stream it without caching it in RAM.
+        cyd_event_log_visit(log_visit, &emit);
+    }
+    if (!emit.more) {
+        // The RAM ring holds the newest events and any whose journal append failed (seq above the
+        // journal's last record). Without a journal it is the whole history.
+        const uint32_t count = s_front < CYD_EVENT_RING ? s_front : CYD_EVENT_RING;
+        const uint32_t start = s_front - count;
+        for (uint32_t i = start; i < s_front; i++) {
+            const cyd_event_t *event = &s_ring[i % CYD_EVENT_RING];
+            if (log_ready && event->seq <= emit.last_seq_seen) {
+                continue;
+            }
+            if (!event_matches(event, after, since)) {
+                continue;
+            }
+            if (!emit_event(&emit, event)) {
+                emit.more = true;
+                break;
+            }
         }
-        if (!first) jw_raw(&w, ",");
-        first = false;
-        jw_raw(&w, "{\"seq\":");
-        jw_uint(&w, event->seq);
-        jw_raw(&w, ",\"ts\":");
-        jw_uint(&w, event->ts_ms);
-        jw_raw(&w, ",\"row\":");
-        jw_string(&w, event->row_id);
-        jw_raw(&w, ",\"kind\":");
-        jw_string(&w, event->kind);
-        jw_raw(&w, ",\"data\":");
-        jw_string(&w, event->data);
-        jw_raw(&w, "}");
+    }
+    if (emit.more && emit.last_emitted <= after) {
+        // Not even the first matching event fits: report a buffer error rather than a "more" cursor
+        // that cannot advance past afterSeq.
+        unlock();
+        return false;
+    }
+    uint32_t next = s_next_seq;
+    if (emit.more) {
+        // afterSeq is exclusive, so the next page's cursor is the last seq actually returned.
+        next = emit.last_emitted;
     }
     jw_raw(&w, "],\"nextSeq\":");
-    jw_uint(&w, s_next_seq);
+    jw_uint(&w, next);
     jw_raw(&w, ",\"dropped\":");
-    jw_uint(&w, s_dropped);
+    jw_uint(&w, log_ready ? cyd_event_log_dropped() : s_dropped);
+    if (emit.more) {
+        jw_raw(&w, ",\"more\":true");
+    }
     jw_raw(&w, "}");
-    if (next_seq != NULL) *next_seq = s_next_seq;
+    if (next_seq != NULL) *next_seq = next;
     unlock();
     return w.ok;
 }
