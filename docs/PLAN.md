@@ -278,6 +278,16 @@ The SNTP client from M13 unlocked features that were not possible on a board wit
 item lands as its own verified change with host tests, simulator fixtures where the UI changes, and
 the documentation in the same change.
 
+**Delivered — display policy (D22).** A persisted NVS policy (`display_config`,
+`GET`/`POST /api/display`; 21 tools now) holds a fixed UTC offset (`tzOffsetMin`), a local quiet
+window (`quietFrom`/`quietTo`, `quietBrightness`) and an optional day/night `themeSchedule`
+(`dayTheme`/`nightTheme`). The 2 s heartbeat applies it: quiet hours dim the backlight to the
+configured percent, a day/night schedule overrides only the rendered theme (the screen document's
+`theme` is untouched), a pending prompt always shows at the user brightness, and without a synced
+clock nothing changes. Everything defaults off, so an unconfigured device behaves as before. Pure
+rules in `display_policy_logic.h` are host-tested (`test_display_policy`, 62 checks); the tool's
+validation and echo are covered via `test_api_device`; `tools/list` count is 21 (`test_mcp`).
+
 **Delivered — `ha_event` action (D21).** An action row kind `ha_event` (`event` `[a-z0-9_]+` ≤ 24,
 optional `data` ≤ 40) fires `POST /api/events/<event>` on the configured HA endpoint through the
 HA worker queue (`cyd_ha_event_async`), with `{"data":"<text>"}` or `{}`; a failure raises the
@@ -322,7 +332,7 @@ compaction; there is no UI change (no new fixture).
 | 12 | Boot with no WiFi renders the cached screen | device |
 | 13 | Ring overflow is counted and ordered | host test + device |
 | 14 | `sim:check` passes in CI | host |
-| 15 | `/.well-known/mcp.json` returns 20 tools; `GET /` describes the device | device |
+| 15 | `/.well-known/mcp.json` returns 21 tools; `GET /` describes the device | device |
 | 16 | `help` returns the usage guide; `ha_config_get` never returns a token | device |
 | 17 | Brightness survives a reboot | device + human |
 | 18 | `ha_scenes` lists real HA scenes; device does not reboot | device + HA |

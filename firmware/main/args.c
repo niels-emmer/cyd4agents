@@ -28,6 +28,12 @@ bool args_find(const char *json, size_t len, const char *key, const char **start
     return false;
 }
 
+bool args_has(const char *json, size_t len, const char *key) {
+    const char *start = NULL;
+    size_t span = 0;
+    return args_find(json, len, key, &start, &span);
+}
+
 bool args_string(const char *json, size_t len, const char *key, char *out, size_t cap) {
     const char *start = NULL;
     size_t span = 0;

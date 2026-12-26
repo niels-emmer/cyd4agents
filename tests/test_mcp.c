@@ -84,7 +84,9 @@ static void check_deferred(const char *request, bool expect, const char *expect_
 }
 
 int main(void) {
-    char out[20000];
+    // The listing grew with display_config; the buffer path in tests just needs to hold it (the
+    // firmware streams tools/list from rodata and allocates nothing).
+    char out[26000];
 
 #define MCP_CALL(request) cyd_mcp_handle((request), strlen(request), out, sizeof(out))
 
@@ -94,17 +96,18 @@ int main(void) {
     CHECK(strstr(out, "\"protocolVersion\":\"2025-06-18\"") != NULL);
     CHECK(strstr(out, "\"name\":\"cyd4agents\"") != NULL);
 
-    // The self-describing listing: 20 tools, every name present, and the buffer path can still hold
+    // The self-describing listing: 21 tools, every name present, and the buffer path can still hold
     // it (the firmware streams it instead of allocating 16 KB).
     status = MCP_CALL("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     CHECK_EQ_INT(status, 200);
     CHECK(strlen(out) < sizeof(out));
-    CHECK_EQ_INT(count_occurrences(out, "\"name\":\""), 20);
+    CHECK_EQ_INT(count_occurrences(out, "\"name\":\""), 21);
     const char *required[] = {
         "screen_get",     "screen_set",     "screen_edit",    "row_update",     "alert",
         "dismiss",        "ask",            "wait_for_answer", "cancel_prompt", "events_get",
         "presence",       "ha_states",      "ha_call",        "ha_scenes",      "ha_entities",
-        "ha_config_get",  "ha_config_set",  "device_status",  "set_brightness", "help"};
+        "ha_config_get",  "ha_config_set",  "device_status",  "set_brightness", "display_config",
+        "help"};
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
         char needle[64];
         snprintf(needle, sizeof(needle), "\"name\":\"%s\"", required[i]);
@@ -129,6 +132,12 @@ int main(void) {
     CHECK(strstr(out, "uptimeSec") != NULL);
     CHECK(strstr(out, "haUrl") != NULL);
     CHECK(strstr(out, "hostname") != NULL);
+    // display_config self-describes its fields (quiet window, brightness, themes, UTC offset).
+    CHECK(strstr(out, "\"tzOffsetMin\"") != NULL);
+    CHECK(strstr(out, "\"quietFrom\"") != NULL);
+    CHECK(strstr(out, "\"quietBrightness\"") != NULL);
+    CHECK(strstr(out, "\"nightTheme\"") != NULL);
+    CHECK(strstr(out, "\"timer\"") != NULL);
 
     status = MCP_CALL(
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_get\","

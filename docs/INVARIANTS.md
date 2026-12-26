@@ -143,7 +143,7 @@ into the image. It is not generated per request, not stored in RAM, and not asse
 runtime. The transport streams it in chunks straight from the constant, so listing the tools allocates
 nothing on the heap and cannot fail for want of a 16 KB block.
 *Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (20) is shared with
-`/.well-known/mcp.json`. A device check (`tools/list`) returns 20 tools and the same bytes each call.
+`/.well-known/mcp.json`. A device check (`tools/list`) returns 21 tools and the same bytes each call.
 `tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:
 `initialize`, a 20-name `tools/list`, the screen/options schemas, the `tools/call`
 envelope and `-32601`.

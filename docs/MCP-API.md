@@ -69,7 +69,7 @@ with an empty body.
 | `initialize` | `{protocolVersion, capabilities, serverInfo}` | Echoes `2025-06-18`; the server does not negotiate down in v1 |
 | `notifications/initialized` | — | Notification; `202`, empty body |
 | `ping` | `{}` | Liveness inside an authenticated connection |
-| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 20 tools, from a static flash string (I13) |
+| `tools/list` | `{tools:[{name,description,inputSchema}]}` | The 21 tools, from a static flash string (I13) |
 | `tools/call` | `{content:[{type:"text",text:"<json>"}], isError?}` | `text` is the tool's JSON result |
 | anything else | error `-32601` | `Method not found` |
 
@@ -106,9 +106,9 @@ structured `{"error":"...","detail":"..."}` in `text`. A protocol-level failure 
 
 ---
 
-## The 20 tools
+## The 21 tools
 
-Names, argument shapes and result shapes are exactly these. There are 20; `tools/list` and
+Names, argument shapes and result shapes are exactly these. There are 21; `tools/list` and
 `/.well-known/mcp.json` share one count (`CYD_MCP_TOOL_COUNT`), so a mismatch is a defect (I13).
 
 | Group | Tool | Arguments | Result |
@@ -132,6 +132,7 @@ Names, argument shapes and result shapes are exactly these. There are 20; `tools
 | | `ha_config_set` | `{url?,token?}` | `{url,configured,hasToken}` |
 | System | `device_status` | — | `{fw,ip,hostname,ssid,uptimeSec,heap,freeBlock,wifi,ha,haUrl,rev,pendingPrompt}` |
 | | `set_brightness` | `{percent}` | `{ok}` |
+| | `display_config` | `{tzOffsetMin?,quiet?,quietFrom?,quietTo?,quietBrightness?,themeSchedule?,dayTheme?,nightTheme?}` | the resulting policy (see below) |
 | Meta | `help` | `{section?}` | `{section,guide}` |
 
 ### Screen
@@ -485,6 +486,39 @@ failed; `ha_states`' `503` distinguishes "not configured"). `pendingPrompt` is `
 Returns `{"ok":true}`. Sets the backlight PWM immediately and **persists the percent in NVS**, so a
 reboot restores it (F7). Both the REST route and the MCP tool persist.
 
+#### `display_config`
+
+| Argument | Type | Required | Notes |
+|---|---|---|---|
+| `tzOffsetMin` | integer | no | Fixed UTC offset in minutes, `-720..840` (no DST rules; default `0`) |
+| `quiet` | boolean | no | Enable/disable quiet hours. Enabling alone uses the stored window (the `22:00`–`07:00` default on a fresh device); disabling keeps the stored window |
+| `quietFrom` / `quietTo` | string `HH:MM` | together | Local-time quiet window, `00:00..23:59`, start inclusive / end exclusive, may wrap past midnight; both must differ. Given together they enable quiet hours |
+| `quietBrightness` | integer | no | Backlight percent during quiet hours, `0..100` (default `10`) |
+| `themeSchedule` | boolean | no | Use `dayTheme`/`nightTheme` by time (default `false`) |
+| `dayTheme` / `nightTheme` | string | no | `slate` \| `paper` \| `contrast` used outside / inside the quiet window with `themeSchedule` |
+
+Empty arguments read the policy; any field sets it (the others are unchanged) and the resulting
+policy is returned:
+
+```json
+{"tzOffsetMin":60,"quiet":true,"quietFrom":"22:00","quietTo":"07:00","quietBrightness":5,
+ "themeSchedule":true,"dayTheme":"paper","nightTheme":"contrast"}
+```
+
+The policy is persisted in NVS (best-effort, like the brightness key; NVS allocation means the
+tool is heap-guarded like `ha_config_set`) and applied from the 2 s heartbeat: with a synchronised
+clock the local minute is `(UTC epoch + tzOffsetMin) mod 24 h`; inside the quiet window the
+backlight is set to `quietBrightness`, otherwise to the user's `set_brightness` percent, and with
+`themeSchedule` the renderer uses `nightTheme` in the window and `dayTheme` outside it (the screen
+document's `theme` is untouched; without a synced clock the schedule and quiet hours do nothing).
+**A pending prompt always shows at the user brightness** so an `ask` is never hidden; an explicit
+`set_brightness` during quiet hours wakes the panel to the new brightness for the rest of that
+window (the override clears when the window ends); a banner at quiet time shows at quiet
+brightness. A window boundary can take up to the 2 s tick to apply. Invalid input — out-of-range
+values, malformed `HH:MM`, half a window, equal times, an unknown theme, or a field with the wrong
+JSON type — is `400` and changes nothing. This is device configuration: only change it when the
+human asked.
+
 ### Meta
 
 #### `help`
@@ -497,13 +531,13 @@ Returns `{"section":"all","guide":"…"}` with a compact, accurate usage guide: 
 row types, action kinds, limits, the tool list, client connection recipes and auth. It is a static
 string, so it works before any other call and does not depend on the screen state.
 
-`section=rows` returns the **full 10-row-type reference**: one line per type, shaped
+`section=rows` returns the **full 11-row-type reference**: one line per type, shaped
 `name | fields | what a tap does`, covering `status`, `action`, `toggle`, `stepper`, `divider`,
 `climate` (whole-row tap opens the thermostat sheet), `multi_status` (up to 3 polled cells),
-`scene_bar` (up to 4 scene buttons), `message` (chat-like card whose text `row_update` patches in
-place and whose tap opens the full-text sheet) and `entity` (a generic Home Assistant control whose
-tap opens a domain sheet), plus the
-shared id/label/value limits. `section=all` summarises the types and points at
+`scene_bar` (up to 4 scene buttons), `timer` (countdown with a Start/Pause/Reset sheet),
+`message` (chat-like card whose text `row_update` patches in place and whose tap opens the
+full-text sheet) and `entity` (a generic Home Assistant control whose tap opens a domain sheet),
+plus the shared id/label/value limits. `section=all` summarises the types and points at
 `rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
 ~3.0 KB, which fits the 4096-byte MCP tool-result buffer with ~1 KB to spare; an unknown `section`
 falls back to `all` rather than erroring.
@@ -519,7 +553,7 @@ returns state or a credential.
 |---|---|
 | `GET /health` | `{"ok":true,"uptime":<seconds>}` — liveness only; firmware/IP/heap/WiFi detail is behind the gate (`device_status`) |
 | `GET /` | a minimal HTML landing page describing the device and pointing at `/mcp`, `/health`, `/.well-known/mcp.json` |
-| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":20}` |
+| `GET /.well-known/mcp.json` | `{"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":21}` |
 
 Every other route, including the catch-all, passes the bearer gate. Unknown paths therefore return
 `401` without a token and `404` only when authenticated.
@@ -558,6 +592,8 @@ itself**, not `{"screen": …}`.
 | `GET /api/ha/config` | — | `ha_config_get` |
 | `POST /api/ha/config` | `{url?,token?}` | `ha_config_set` |
 | `POST /api/brightness` | `{percent}` | `set_brightness` (persisted) |
+| `GET /api/display` | — | `display_config` (read the policy) |
+| `POST /api/display` | `{tzOffsetMin?,quiet?,quietFrom?,quietTo?,quietBrightness?,themeSchedule?,dayTheme?,nightTheme?}` | `display_config` (persist and return the policy) |
 | `GET /debug/screen.ppm` | — | **dev build only** (`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`): stream a 320×240 PPM (bearer-gated). Absent from a release image. |
 | `POST /debug/click` | `{"id":"<row>"}` | **dev build only**: replay a tap from the LVGL task (bearer-gated); a pending prompt's option id answers it. Absent from a release image. |
 
@@ -696,6 +732,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `message` `sender` / `text` | ≤ 16 / ≤ 120 chars | parser |
 | `timer` `seconds` | integer 1–86400 (runtime state is RAM-only, not in the document) | parser + model |
 | `alert` `at` | UTC epoch seconds, ≤ 24 h ahead (needs a synced clock) | api |
+| Display policy | `tzOffsetMin` -720..840; `quietFrom`/`quietTo` `HH:MM` < 24 h, distinct; `quietBrightness` 0..100; themes slate/paper/contrast | api + policy |
 | `message` `ts` | non-negative integer, device-owned (UTC epoch seconds; omitted while 0) | parser + model |
 | `multi_status` / `scene_bar` items | 1–3 / 1–4 | parser |
 | `entity` `options` | 1–4 entries, each ≤ 24 chars (select/input_select only; no quotes/backslashes) | parser |
@@ -743,7 +780,7 @@ partial screen is never applied.
 | `503` | `{"error":"home assistant is not configured"}` | `ha_states`/`ha_call`/`ha_scenes` with no `CYDHA` |
 | `503` | `{"error":"home assistant unreachable or returned an invalid response"}` | `ha_states`/`ha_scenes` when configured HA cannot be read |
 | `503` | `{"error":"out of memory reading bound entities"}` | `ha_states` when the bound-entity screen snapshot cannot be allocated (M8) |
-| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `screen_edit`, `row_update`, `ha_*`) or, in a dev build, `/debug/screen.ppm` when free heap/largest block is below the guard floor. The guard is checked on the **decoded** MCP tool name, so an escaped name cannot skip it |
+| `503` | `{"error":"insufficient memory (heap guard)"}` | A heavy tool (`screen_set`, `screen_edit`, `row_update`, `ha_*`, `display_config`) or, in a dev build, `/debug/screen.ppm` when free heap/largest block is below the guard floor. The guard is checked on the **decoded** MCP tool name, so an escaped name cannot skip it |
 | `503` | `{"error":"another blocking wait is in progress"}` | A second concurrent `ask`, `wait_for_answer` or `/api/events/wait`; only one waiter is allowed |
 
 The error body is a single `error` string; the firmware does not emit a separate `detail` field on
@@ -779,7 +816,7 @@ curl -s http://<ip>/health
 # {"ok":true,"uptime":93}
 
 curl -s http://<ip>/.well-known/mcp.json
-# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":20}
+# {"name":"cyd4agents","mcp":"/mcp","protocol":"2025-06-18","auth":"bearer","health":"/health","hostname":"cyd4agents","tools":21}
 ```
 
 ### Set a screen over REST
@@ -926,7 +963,11 @@ listing an open question.
     content is set/changed; preserved across an unchanged round-trip or reboot, re-stamped by
     `row_update` of `value`, and omitted while the clock is unsynchronised. The detail sheet is
     opened by a tap and is read-only.
-15. **Timer and scheduled-alert ownership.** A timer row's `seconds` is document content; its
+15. **Display policy ownership.** Quiet hours and the day/night theme schedule belong to the
+    device (`display_config`), not to a screen document: a `screen_set` cannot wipe them. A pending
+    prompt overrides quiet brightness; the screen document's `theme` is never rewritten by the
+    schedule (only the rendered preset is overridden). See D22.
+16. **Timer and scheduled-alert ownership.** A timer row's `seconds` is document content; its
     running state is RAM-only and a reboot returns it to IDLE (no event is emitted for the reset).
     Completion is device-owned (DONE + "Timer done" alert + `timer_done` event within the 500 ms
     tick). A `screen_set` during a run is a no-op and does not reset the timer; `row_update` on a

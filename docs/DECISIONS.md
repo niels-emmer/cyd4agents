@@ -9,6 +9,7 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 | # | Date | Decision |
 |---|---|---|
+| [D22](decisions/D22-display-policy.md) | 2026-12-26 | Persisted display policy (quiet hours + day/night theme schedule) applied from the heartbeat via `display_config` |
 | [D21](decisions/D21-ha-event-action.md) | 2026-12-26 | `ha_event` action: a tap fires a Home Assistant event (`POST /api/events/<event>`) to wake an automation/agent |
 | [D20](decisions/D20-timer-row-scheduled-alerts.md) | 2026-12-26 | A `timer` row (RAM-only runtime, device-owned completion) and scheduled `alert {at}` (UTC epoch, ≤24 h) |
 | [D19](decisions/D19-event-journal.md) | 2026-12-26 | Events are a durable, wall-clock-stamped SPIFFS journal (64 records, paginated `events_get` with `since`) |
