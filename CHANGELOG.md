@@ -9,6 +9,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Status-strip date-time.** The footer now shows the local date-time
+  (`dd-mmm-yy hh:mm am/pm`, e.g. `26-Dec-26 01:51 pm`) between the connection dot and the screen
+  name, sourced from the same SNTP clock and display-policy `tzOffsetMin` as the `clock` row
+  (blank while the clock is unsynced; refreshed by the 1 Hz tick and only re-written when the
+  minute changes). The right icon cluster is content-sized so the title keeps its room. New
+  `footer-stress` simulator fixture (long title, offline, alert, date-time) plus re-rendered
+  references for the new footer.
 - **`clock` row and wall-clock fields in `device_status` (D23).** A `clock` row
   (`{id, label?, showDate?}`, date line on by default) shows local `HH:MM` from SNTP plus the
   display policy `tzOffsetMin`, with a short date (`Sat 26 Dec`) when enabled, repainted once a

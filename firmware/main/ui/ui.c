@@ -47,6 +47,7 @@ static lv_obj_t *s_strip;
 static lv_obj_t *s_strip_left;
 static lv_obj_t *s_strip_title;
 static lv_obj_t *s_strip_dot;
+static lv_obj_t *s_strip_clock;
 static lv_obj_t *s_strip_offline;
 static lv_obj_t *s_strip_presence;
 static lv_obj_t *s_strip_spinner;
@@ -322,19 +323,41 @@ static uint32_t clock_local_epoch(void) {
     return (uint32_t)((int64_t)epoch + (int64_t)s_status.tz_offset_min * 60);
 }
 
+// Local epoch for the clock row and the footer: 0 while the clock is unsynced, otherwise the SNTP
+// epoch with the display policy offset applied (never 0 for a synced clock, so it is a safe
+// non-placeholder value to hand to the pure formatters).
+static uint32_t clock_local_epoch_live(void) {
+    if (cyd_clock_epoch() == 0) {
+        return 0;
+    }
+    const uint32_t local = clock_local_epoch();
+    return local == 0 ? 1 : local;
+}
+
+// Footer date-time text: "" while the clock is unsynced (never a made-up time), otherwise the
+// local date/time from the same SNTP epoch and policy offset the clock row uses.
+static void footer_datetime_text(char *out, size_t cap) {
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    const uint32_t local = clock_local_epoch_live();
+    if (local == 0) {
+        return;
+    }
+    cyd_ui_format_footer_datetime(local, out, cap);
+}
+
 // Clock row text: HH:MM plus the short date line (empty when showDate is off or the clock is unset).
 static void clock_row_text(const cyd_row_t *row, char *time_out, size_t time_cap, char *date_out,
                            size_t date_cap) {
-    if (cyd_clock_epoch() == 0) {
+    const uint32_t local = clock_local_epoch_live();
+    if (local == 0) {
         // Unsynced: the formatters render the --:-- placeholder and no date (never a guessed time).
         cyd_ui_format_hhmm(0, time_out, time_cap);
         if (date_cap > 0) date_out[0] = '\0';
         return;
     }
-    uint32_t local = clock_local_epoch();
-    // 0 is the placeholder sentinel; with a plausible clock (>= 2024) and a +/-12 h offset the local
-    // epoch can never be 0, but guard the sentinel anyway so a synced clock never shows --:--.
-    if (local == 0) local = 1;
     cyd_ui_format_hhmm(local, time_out, time_cap);
     if (row->clock.show_date) {
         cyd_ui_format_clock_date(local, date_out, date_cap);
@@ -1260,6 +1283,12 @@ static void build_status_strip(void) {
     lv_obj_set_style_bg_opa(s_strip_dot, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_strip_dot, LV_OBJ_FLAG_CLICKABLE);
 
+    // Date-time between the connection dot and the screen name: "dd-mmm-yy hh:mm am/pm". Empty
+    // while the clock is unsynced, so the boot render shows nothing rather than a guessed time.
+    s_strip_clock = make_label(s_strip_left, "", &s_st_muted_small);
+    lv_obj_set_height(s_strip_clock, 18);
+    lv_label_set_long_mode(s_strip_clock, LV_LABEL_LONG_DOT);
+
     s_strip_title = make_label(s_strip_left, "", &s_st_muted);
     lv_obj_set_flex_grow(s_strip_title, 1);
     lv_obj_set_height(s_strip_title, 18);
@@ -1272,7 +1301,9 @@ static void build_status_strip(void) {
     lv_obj_set_style_text_color(s_strip_offline, lv_color_hex(t->err), 0);
 
     lv_obj_t *right = make_group(s_strip);
-    lv_obj_set_width(right, 150);
+    // Content-sized so the left group (dot + date-time + screen name) gets the remaining width;
+    // presence and the alert badge widen the cluster only while they are shown.
+    lv_obj_set_width(right, LV_SIZE_CONTENT);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(right, 4, 0);
@@ -1360,6 +1391,9 @@ static void build_screen(void) {
         }
     }
 
+    // The strip pointers are about to be reassigned by build_status_strip(); clear them first so a
+    // partially built screen never keeps a pointer into the one being deleted.
+    s_strip_clock = NULL;
     build_status_strip();
 
     s_banner = NULL;
@@ -1404,6 +1438,11 @@ static void update_strip(void) {
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
     if (s_strip_title != NULL) {
         set_row_text(s_strip_title, s_view.title[0] != '\0' ? s_view.title : "cyd4agents", false);
+    }
+    if (s_strip_clock != NULL) {
+        char datetime[32];
+        footer_datetime_text(datetime, sizeof(datetime));
+        set_row_text(s_strip_clock, datetime, false);
     }
     if (s_strip_dot != NULL) {
         lv_obj_set_style_bg_color(s_strip_dot,
@@ -2825,6 +2864,11 @@ static void countdown_tick_cb(lv_timer_t *timer) {
     if (s_timer.active) {
         timer_refresh_value();
     }
+    if (s_strip_clock != NULL) {
+        char datetime[32];
+        footer_datetime_text(datetime, sizeof(datetime));
+        set_row_text(s_strip_clock, datetime, false);
+    }
 }
 
 void cyd_ui_set_status(const cyd_ui_status_t *status) {
@@ -2859,6 +2903,7 @@ void cyd_ui_init(void) {
     s_screen = NULL;
     s_rows = NULL;
     s_strip = NULL;
+    s_strip_clock = NULL;
     s_struct_gen = 0;
     s_theme = (cyd_theme_t)-1;
     s_theme_override_active = false;

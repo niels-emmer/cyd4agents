@@ -232,6 +232,39 @@ static inline void cyd_ui_format_clock_date(uint32_t local_epoch, char *out, siz
     snprintf(out, cap, "%s %u %s", weekdays[wd], (unsigned)day, months[month - 1]);
 }
 
+// Footer date-time: "dd-mmm-yy hh:mm am/pm" (for example "26-Dec-26 01:51 pm") from a local Unix
+// epoch; "" when 0 (clock unsynced).
+static inline void cyd_ui_format_footer_datetime(uint32_t local_epoch, char *out, size_t cap) {
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (local_epoch == 0) {
+        return;
+    }
+    const uint32_t days = local_epoch / 86400u;
+    const uint32_t secs = local_epoch % 86400u;
+    // Howard Hinnant's civil_from_days, shifted to the 0000-03-01 era.
+    const int64_t z = (int64_t)days + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const uint32_t doe = (uint32_t)(z - era * 146097);
+    const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t y = (int64_t)yoe + era * 400;
+    const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint32_t mp = (5 * doy + 2) / 153;
+    const uint32_t day = doy - (153 * mp + 2) / 5 + 1;
+    const uint32_t month = mp < 10 ? mp + 3 : mp - 9;
+    const int64_t year = y + (month <= 2 ? 1 : 0);
+    static const char *const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const uint32_t hour24 = secs / 3600u;
+    uint32_t hour12 = hour24 % 12u;
+    if (hour12 == 0) hour12 = 12;
+    const char *ampm = hour24 < 12u ? "am" : "pm";
+    snprintf(out, cap, "%02u-%s-%02u %02u:%02u %s", (unsigned)day, months[month - 1],
+             (unsigned)(year % 100), (unsigned)hour12, (unsigned)((secs % 3600u) / 60u), ampm);
+}
+
 // --- status modal -------------------------------------------------------------
 
 // "3d 2h 5m", "2h 5m", "5m 9s" or "9s": a compact uptime with no day/hour padding.

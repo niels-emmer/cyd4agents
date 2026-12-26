@@ -1,0 +1,16 @@
+{
+  "status": { "wifi": false, "ha": false, "tzOffsetMin": 60 },
+  "epoch": 1798289471,
+  "alert": { "title": "Build failed", "body": "pipeline 42", "tone": "err", "sticky": true },
+  "screen": {
+    "title": "Living room controls and scenes",
+    "rows": [
+      { "id": "clock", "type": "clock", "label": "Local", "showDate": true },
+      { "id": "temp", "type": "status", "label": "Outside", "value": "12.4", "unit": "°C", "tone": "ok" },
+      { "id": "light", "type": "toggle", "label": "Kitchen light", "on": true, "entity": "light.kitchen" },
+      { "id": "setp", "type": "stepper", "label": "Setpoint", "value": 22.5, "min": 16, "max": 28,
+        "step": 0.5, "unit": "°C", "entity": "climate.living", "service": "climate.set_temperature",
+        "field": "temperature" }
+    ]
+  }
+}
