@@ -49,7 +49,7 @@ body:
     id: firmware
     attributes:
       label: Firmware version
-      description: The `fw` field from `GET /health`, plus the git commit if you built it yourself.
+      description: The `fw` field from `device_status` (`GET /api/device`), plus the git commit if you built it yourself.
       placeholder: "0.1.0 @ c66037f"
     validations:
       required: true

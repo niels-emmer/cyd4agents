@@ -45,6 +45,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check local links, anchors and the decision index
         run: npm run check:docs
+      - name: Check the README structure, links and script coverage
+        run: npm run check:readme
 
   # Separate and clearly marked: this needs Docker, network access and a ~2 GB image, so the fast
   # jobs above must never depend on it. Run it on demand (or wire it to a release) rather than on

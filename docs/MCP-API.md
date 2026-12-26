@@ -923,11 +923,43 @@ and the response is a normal POST body, not a stream.
 
 ## Client notes
 
-- **MCP clients that insist on HTTPS.** A plain-HTTP remote is refused by some desktop clients.
-  `npx -y mcp-remote http://<ip>/mcp` is the per-client bridge; it runs **on the agent side** and is
-  not a product dependency. Add `--header "Authorization: Bearer <device-token>"` for auth.
 - **Claude Code.** `claude mcp add --transport http cyd4agents http://<ip>/mcp --header
   "Authorization: Bearer <device-token>"`.
+- **OpenCode** — in `opencode.json` (or `~/.config/opencode/opencode.json`):
+
+  ```json
+  {
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "cyd4agents": {
+        "type": "remote",
+        "url": "http://<cyd-ip>/mcp",
+        "headers": { "Authorization": "Bearer <device-token>" },
+        "enabled": true
+      }
+    }
+  }
+  ```
+
+- **Cursor** — in `.cursor/mcp.json`:
+
+  ```json
+  {
+    "mcpServers": {
+      "cyd4agents": {
+        "url": "http://<cyd-ip>/mcp",
+        "headers": { "Authorization": "Bearer <device-token>" }
+      }
+    }
+  }
+  ```
+
+- **MCP clients that insist on HTTPS, or stdio-only clients.** A plain-HTTP remote is refused by
+  some desktop clients. `npx -y mcp-remote http://<ip>/mcp --header "Authorization: Bearer
+  <device-token>"` is the per-client bridge; it runs **on the agent side** and is not a product
+  dependency.
+- **Client HTTP timeout.** Set it to **≥ 30 s**: `ask` blocks for up to 25 s and the reply is a
+  normal POST body, not a stream.
 - **A client that only does SSE.** `GET /mcp` is `405` on purpose: there is no event stream. Use a
   client that supports Streamable HTTP POST, or `mcp-remote`.
 - **Retries.** An `ask` that returns `{"timeout":true}` is not an error; call `wait_for_answer` or
