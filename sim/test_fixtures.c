@@ -37,6 +37,7 @@ static const char *const FIXTURES[] = {
     "sim/fixtures/timer.json",
     "sim/fixtures/timer-modal.json",
     "sim/fixtures/clock.json",
+    "sim/fixtures/footer-stress.json",
 };
 
 static bool find_screen(const char *document, size_t len, const char **start, size_t *span_len) {

@@ -33,7 +33,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 - **Switch theme and set brightness.** Three look-and-feel presets and a persisted backlight level.
 - **Dim itself at night.** A persisted display policy (`display_config`) can dim the backlight during local quiet hours (e.g. 22:00–07:00) and switch between a day and a night theme preset by time — no agent needed; a pending question always shows at the normal brightness.
 - **Tell the time.** A `clock` row shows local `HH:MM` (with an optional date line) from the device's SNTP clock and the policy's UTC offset, and `device_status` reports `time`/`synced`/`tzOffsetMin` so an agent can read the device clock.
-- **Show presence and health.** A status strip can show "Claude · thinking…", and the agent can read the device's IP, free memory, WiFi/HA state and any pending question. Tap the bottom-right WiFi/HA cluster for an on-device status sheet (SSID, IP, firmware, uptime, heap, HA status/URL, screen rev and pending prompt — never a token).
+- **Show presence and health.** A status strip can show "Claude · thinking…" and the local date-time next to the screen name, and the agent can read the device's IP, free memory, WiFi/HA state and any pending question. Tap the bottom-right WiFi/HA cluster for an on-device status sheet (SSID, IP, firmware, uptime, heap, HA status/URL, screen rev and pending prompt — never a token).
 
 ### Things you can say to your agent
 

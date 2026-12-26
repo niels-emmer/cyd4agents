@@ -121,6 +121,30 @@ static void test_formatters(void) {
     CHECK_STR(out, "1d 1h 1m");
 
     // Clock text: local HH:MM and short date from a local epoch; unsynced (0) shows --:-- and "".
+    // Footer date-time: dd-mmm-yy hh:mm am/pm; empty while unsynced; 12-hour edge cases.
+    cyd_ui_format_footer_datetime(0, out, sizeof(out));
+    CHECK_STR(out, "");
+    cyd_ui_format_footer_datetime(1798289471u, out, sizeof(out));
+    CHECK_STR(out, "26-Dec-26 12:51 pm");
+    cyd_ui_format_footer_datetime(1798329903u, out, sizeof(out));
+    CHECK_STR(out, "27-Dec-26 12:05 am");
+    cyd_ui_format_footer_datetime(1798286703u, out, sizeof(out));
+    CHECK_STR(out, "26-Dec-26 12:05 pm");
+    cyd_ui_format_footer_datetime(1798290303u, out, sizeof(out));
+    CHECK_STR(out, "26-Dec-26 01:05 pm");
+    cyd_ui_format_footer_datetime(1798272303u, out, sizeof(out));
+    CHECK_STR(out, "26-Dec-26 08:05 am");
+    cyd_ui_format_footer_datetime(1798243200u, out, sizeof(out)); // midnight
+    CHECK_STR(out, "26-Dec-26 12:00 am");
+    cyd_ui_format_footer_datetime(1798286400u, out, sizeof(out)); // noon
+    CHECK_STR(out, "26-Dec-26 12:00 pm");
+    cyd_ui_format_footer_datetime(1798329540u, out, sizeof(out));
+    CHECK_STR(out, "26-Dec-26 11:59 pm");
+    cyd_ui_format_footer_datetime(946684740u, out, sizeof(out)); // century rollover, 2-digit year
+    CHECK_STR(out, "31-Dec-99 11:59 pm");
+    cyd_ui_format_footer_datetime(946684800u, out, sizeof(out));
+    CHECK_STR(out, "01-Jan-00 12:00 am");
+
     cyd_ui_format_hhmm(0, out, sizeof(out));
     CHECK_STR(out, "--:--");
     cyd_ui_format_clock_date(0, out, sizeof(out));

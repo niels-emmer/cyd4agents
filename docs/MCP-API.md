@@ -632,7 +632,11 @@ carries values and bindings; it never carries pixels, colours, coordinates or im
 `screen_get` returns the same shape plus `rev`. A document read from `screen_get` can be posted back
 to `screen_set` unchanged; `rev` is ignored on write (device-owned). The title bar is an opt-in
 compile-time option (`CYD_UI_TITLE_BAR`, off by default), so the rows get the height and the bottom
-status strip is the only chrome.
+status strip is the only chrome. The strip shows, left to right: the connection dot, the local
+date-time (`dd-mmm-yy hh:mm am/pm`, for example `26-Dec-26 01:51 pm`, from SNTP plus the display
+policy `tzOffsetMin`; blank while the clock is unsynced; refreshed by the 1 Hz repaint tick and
+only re-written when the minute changes),
+the screen title, and the WiFi/HA/alert/presence cluster on the right.
 
 The dashboard row types are ordinary rows in the same document:
 
