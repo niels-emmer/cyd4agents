@@ -6,6 +6,7 @@
 
 #include "api.h"
 #include "board.h"  // CYD_FW_VERSION, so a version bump does not break this test
+#include "display_policy_logic.h"
 #include "events.h"
 #include "ha.h"
 #include "model.h"
@@ -51,6 +52,24 @@ uint32_t cyd_alerts_add_at(const char *agent, const char *title, const char *bod
     (void)at_epoch;
     return 1;
 }
+static cyd_display_policy_t g_policy;
+static bool g_policy_set;
+cyd_display_policy_t cyd_display_policy_get(void) {
+    if (!g_policy_set) {
+        g_policy = cyd_policy_default();
+        g_policy_set = true;
+    }
+    return g_policy;
+}
+bool cyd_display_policy_set(const cyd_display_policy_t *policy, char *err, size_t err_cap) {
+    if (policy == NULL) return false;
+    g_policy = *policy;
+    g_policy_set = true;
+    (void)err;
+    (void)err_cap;
+    return true;
+}
+void cyd_display_policy_note_brightness(uint8_t percent) { (void)percent; }
 bool cyd_alerts_dismiss(uint32_t id, bool from_lvgl) {
     (void)id;
     (void)from_lvgl;
@@ -235,6 +254,71 @@ int main(void) {
         CHECK_EQ_INT(cyd_api_call("alert", past, strlen(past), aout, sizeof(aout), err, sizeof(err)),
                      CYD_API_OK);
         stub_set_epoch(0);
+    }
+
+    // display_config: empty args read the defaults; valid fields persist and echo back; invalid
+    // ranges, half a quiet window, equal times and unknown themes are 400s that change nothing.
+    {
+        char dout[256];
+        CHECK_EQ_INT(cyd_api_call("display_config", "{}", 2, dout, sizeof(dout), err, sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(dout, "\"tzOffsetMin\":0");
+        CHECK_CONTAINS(dout, "\"quiet\":false");
+        CHECK_CONTAINS(dout, "\"quietFrom\":\"22:00\"");
+        CHECK_CONTAINS(dout, "\"themeSchedule\":false");
+
+        static const char *const set_ok =
+            "{\"tzOffsetMin\":60,\"quietFrom\":\"22:00\",\"quietTo\":\"07:00\","
+            "\"quietBrightness\":5,\"themeSchedule\":true,\"dayTheme\":\"paper\","
+            "\"nightTheme\":\"contrast\"}";
+        CHECK_EQ_INT(cyd_api_call("display_config", set_ok, strlen(set_ok), dout, sizeof(dout), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(dout, "\"tzOffsetMin\":60");
+        CHECK_CONTAINS(dout, "\"quiet\":true");
+        CHECK_CONTAINS(dout, "\"quietBrightness\":5");
+        CHECK_CONTAINS(dout, "\"themeSchedule\":true");
+        CHECK_CONTAINS(dout, "\"dayTheme\":\"paper\"");
+        CHECK_CONTAINS(dout, "\"nightTheme\":\"contrast\"");
+
+        // A negative UTC offset (Americas) is accepted and echoed.
+        static const char *const west = "{\"tzOffsetMin\":-300}";
+        CHECK_EQ_INT(cyd_api_call("display_config", west, strlen(west), dout, sizeof(dout), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(dout, "\"tzOffsetMin\":-300");
+
+        static const char *const bad_args[] = {
+            "{\"tzOffsetMin\":900}",
+            "{\"tzOffsetMin\":-800}",
+            "{\"quietBrightness\":101}",
+            "{\"quietBrightness\":-1}",
+            "{\"quietFrom\":\"22:00\"}",              // quietTo missing
+            "{\"quietTo\":\"07:00\"}",                // quietFrom missing
+            "{\"quietFrom\":\"24:00\",\"quietTo\":\"07:00\"}",
+            "{\"quietFrom\":\"22:00\",\"quietTo\":\"22:00\"}",
+            "{\"dayTheme\":\"neon\"}",
+            "{\"nightTheme\":\"neon\"}",
+            "{\"tzOffsetMin\":\"60\"}",        // wrong type is a 400, never a silent no-op
+            "{\"quiet\":\"yes\"}",
+            "{\"quietBrightness\":true}",
+            "{\"themeSchedule\":1}",
+            "{\"dayTheme\":5}",
+            "{\"quietFrom\":22,\"quietTo\":\"07:00\"}",
+            "{\"quietFrom\":\"22:00\",\"quietTo\":7}",
+        };
+        for (size_t i = 0; i < sizeof(bad_args) / sizeof(bad_args[0]); i++) {
+            CHECK_EQ_INT(cyd_api_call("display_config", bad_args[i], strlen(bad_args[i]), dout,
+                                      sizeof(dout), err, sizeof(err)),
+                         CYD_API_BAD_REQUEST);
+        }
+        // Disabling quiet keeps the stored window but turns the policy off.
+        static const char *const off = "{\"quiet\":false}";
+        CHECK_EQ_INT(cyd_api_call("display_config", off, strlen(off), dout, sizeof(dout), err,
+                                  sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(dout, "\"quiet\":false");
+        CHECK_CONTAINS(dout, "\"quietFrom\":\"22:00\"");
     }
 
     // ha_entities: the domain whitelist is enforced before any request, and a whitelisted domain

@@ -59,6 +59,11 @@ void cyd_ui_set_scene_cb(cyd_ui_scene_cb_t cb);
 void cyd_ui_set_entity_cb(cyd_ui_entity_cb_t cb);
 void cyd_ui_set_timer_cb(cyd_ui_timer_cb_t cb);
 void cyd_ui_set_status(const cyd_ui_status_t *status);
+// Display-policy theme override (quiet/night hours): while active the renderer uses `theme`
+// instead of the screen document's preset, until cleared with active=false. Takes the LVGL lock
+// itself (safe from the heartbeat task); returns false when the lock could not be taken, so the
+// caller can retry on its next tick.
+bool cyd_ui_set_theme_override(bool active, cyd_theme_t theme);
 
 // Redraws from the model. Pass already_locked=true only from inside an LVGL event handler.
 // The call is gated by a change signature: when the model, status strip, prompt/alert/presence or a

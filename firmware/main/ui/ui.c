@@ -34,6 +34,10 @@ static cyd_ui_action_cb_t s_action_cb;
 static cyd_ui_status_t s_status;
 static cyd_screen_t s_view;
 static cyd_theme_t s_theme = (cyd_theme_t)-1;
+// Display-policy theme override (quiet/night hours): when active the renderer uses this preset
+// instead of the screen document's `theme` until the policy clears it.
+static bool s_theme_override_active;
+static cyd_theme_t s_theme_override = CYD_THEME_SLATE;
 static uint32_t s_struct_gen;
 
 static lv_obj_t *s_screen;
@@ -2355,6 +2359,7 @@ static uint32_t compute_sig(void) {
     hash = cyd_ui_sig_mix(hash, cyd_model_struct_gen());
     hash = cyd_ui_sig_mix(hash, cyd_model_rev());
     hash = cyd_ui_sig_mix(hash, (uint32_t)s_theme);
+    hash = cyd_ui_sig_mix(hash, s_theme_override_active ? (1u + (uint32_t)s_theme_override) : 0u);
     // Strip / status dot / badge only (M3). Heap, IP, SSID and HA URL are status-sheet-only and
     // would otherwise force a model snapshot on every heartbeat.
     hash = cyd_ui_main_status_sig(hash, s_status.wifi, s_status.ha);
@@ -2624,8 +2629,9 @@ static void do_sync(void) {
     const uint32_t rev = cyd_model_rev();
     cyd_model_snapshot(&s_view);
     bool theme_changed = false;
-    if (s_view.theme != s_theme) {
-        s_theme = s_view.theme;
+    const cyd_theme_t effective_theme = s_theme_override_active ? s_theme_override : s_view.theme;
+    if (effective_theme != s_theme) {
+        s_theme = effective_theme;
         styles_apply(s_theme);
         theme_changed = true;
     }
@@ -2736,6 +2742,16 @@ void cyd_ui_set_status(const cyd_ui_status_t *status) {
     s_status = *status;
 }
 
+bool cyd_ui_set_theme_override(bool active, cyd_theme_t theme) {
+    if (!lvgl_port_lock(2000)) {
+        return false;
+    }
+    s_theme_override_active = active;
+    s_theme_override = theme;
+    lvgl_port_unlock();
+    return true;
+}
+
 void cyd_ui_init(void) {
     memset(&s_status, 0, sizeof(s_status));
     memset(s_row_label, 0, sizeof(s_row_label));
@@ -2755,6 +2771,8 @@ void cyd_ui_init(void) {
     s_strip = NULL;
     s_struct_gen = 0;
     s_theme = (cyd_theme_t)-1;
+    s_theme_override_active = false;
+    s_theme_override = CYD_THEME_SLATE;
     s_have_sig = false;
     s_last_sig = 0;
     s_last_rev = 0;

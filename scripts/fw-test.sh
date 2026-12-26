@@ -37,6 +37,8 @@ $CC $CFLAGS tests/test_events.c firmware/main/events/events.c firmware/main/even
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/model/entity.c \
   firmware/main/json.c tests/stubs/stubs.c -pthread -o "$OUT/test_events"
 $CC $CFLAGS tests/test_store.c -o "$OUT/test_store"
+# Display policy: HH:MM, local time with a fixed offset, quiet windows, theme override, brightness.
+$CC $CFLAGS tests/test_display_policy.c -o "$OUT/test_display_policy"
 # Timer row: parse/validate/write and the Start/Pause/Reset/completion state machine.
 $CC $CFLAGS tests/test_timer.c firmware/main/json.c firmware/main/model/model_json.c \
   firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
@@ -56,7 +58,7 @@ $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_j
 
 status=0
 for test in test_json test_args test_model test_model_oom test_theme test_action test_events \
-  test_store test_timer test_mcp test_ha test_api_device test_sim_fixtures; do
+  test_store test_timer test_display_policy test_mcp test_ha test_api_device test_sim_fixtures; do
   echo "--- $test ---"
   "$OUT/$test" || status=1
 done

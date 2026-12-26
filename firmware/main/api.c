@@ -10,6 +10,7 @@
 #include "board.h"
 #include "clock.h"
 #include "display/display.h"
+#include "display_policy.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -674,9 +675,11 @@ static const char HELP_ACTIONS[] =
     "the event ring.";
 
 static const char HELP_TOOLS[] =
-    "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
+    "Tools (21): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
     "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
-    "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes "
+    "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, display_config, "
+    "help. display_config reads/sets quiet hours (local HH:MM window, quietBrightness, tzOffsetMin, "
+    "optional themeSchedule) in NVS. ha_scenes "
     "lists all Home "
     "Assistant scenes. ha_entities {domain} lists every entity in one entity-row domain, with its "
     "live state, so you can find ids for entity rows. Use screen_edit for a small screen change (a "
@@ -735,9 +738,11 @@ static const char HELP_ALL[] =
     "has ts "
     "(ms since boot) and at (UTC epoch, omitted while the clock is unsynced); call again with "
     "afterSeq=nextSeq while more is true; dropped counts evicted entries).\\n"
-    "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
+    "Tools (21): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
     "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
-    "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes "
+    "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, display_config, "
+    "help. display_config reads/sets quiet hours (local HH:MM window, quietBrightness, tzOffsetMin, "
+    "optional themeSchedule) in NVS. ha_scenes "
     "lists all Home "
     "Assistant scenes.\\n"
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
@@ -814,7 +819,141 @@ static cyd_api_result_t brightness_call(const char *args, size_t len, char *out,
         return CYD_API_BAD_REQUEST;
     }
     cyd_display_backlight((uint8_t)percent);
+    // Keep the display policy's cached user brightness current so the next quiet-hours tick
+    // restores the new value rather than the old one.
+    cyd_display_policy_note_brightness((uint8_t)percent);
     snprintf(out, cap, "{\"ok\":true}");
+    return CYD_API_OK;
+}
+
+// --- display policy (quiet hours + day/night theme) ----------------------------------------------
+static bool theme_name_valid(const char *text) {
+    return text != NULL && (strcmp(text, "slate") == 0 || strcmp(text, "paper") == 0 ||
+                            strcmp(text, "contrast") == 0);
+}
+
+static void write_display_config(char *out, size_t cap, const cyd_display_policy_t *policy) {
+    char from[8];
+    char to[8];
+    cyd_policy_format_hhmm(policy->quiet_from_min, from, sizeof(from));
+    cyd_policy_format_hhmm(policy->quiet_to_min, to, sizeof(to));
+    snprintf(out, cap,
+             "{\"tzOffsetMin\":%d,\"quiet\":%s,\"quietFrom\":\"%s\",\"quietTo\":\"%s\","
+             "\"quietBrightness\":%u,\"themeSchedule\":%s,\"dayTheme\":\"%s\","
+             "\"nightTheme\":\"%s\"}",
+             (int)policy->tz_offset_min, policy->quiet_enabled ? "true" : "false", from, to,
+             (unsigned)policy->quiet_brightness, policy->theme_schedule ? "true" : "false",
+             cyd_theme_name(policy->day_theme), cyd_theme_name(policy->night_theme));
+}
+
+// display_config {tzOffsetMin?, quiet?, quietFrom?, quietTo?, quietBrightness?, themeSchedule?,
+// dayTheme?, nightTheme?}: empty arguments read the persisted policy; any field sets it and the
+// resulting policy is returned. This is device configuration, so it is meant for human intent.
+static cyd_api_result_t display_config_call(const char *args, size_t len, char *out, size_t cap,
+                                            char *err, size_t err_cap) {
+    cyd_display_policy_t policy = cyd_display_policy_get();
+    bool any = false;
+    // Presence is checked separately from parsing: a field that is present with the wrong type is
+    // a 400, never a silent no-op that reports the unchanged policy as success.
+    if (args_has(args, len, "tzOffsetMin")) {
+        long tz = 0;
+        if (!args_int(args, len, "tzOffsetMin", &tz)) {
+            set_err(err, err_cap, "tzOffsetMin must be an integer");
+            return CYD_API_BAD_REQUEST;
+        }
+        if (tz < CYD_POLICY_TZ_MIN || tz > CYD_POLICY_TZ_MAX) {
+            set_err(err, err_cap, "tzOffsetMin must be -720..840");
+            return CYD_API_BAD_REQUEST;
+        }
+        policy.tz_offset_min = (int16_t)tz;
+        any = true;
+    }
+    if (args_has(args, len, "quiet")) {
+        bool quiet = false;
+        if (!args_bool(args, len, "quiet", &quiet)) {
+            set_err(err, err_cap, "quiet must be true or false");
+            return CYD_API_BAD_REQUEST;
+        }
+        // Enabling without a window keeps the stored window (the 22:00-07:00 default on a fresh
+        // device); the echoed policy shows which window is now active.
+        policy.quiet_enabled = quiet;
+        any = true;
+    }
+    const bool has_from = args_has(args, len, "quietFrom");
+    const bool has_to = args_has(args, len, "quietTo");
+    if (has_from != has_to) {
+        set_err(err, err_cap, "quietFrom and quietTo must be given together");
+        return CYD_API_BAD_REQUEST;
+    }
+    if (has_from) {
+        char from[12] = "";
+        char to[12] = "";
+        if (!args_string(args, len, "quietFrom", from, sizeof(from)) ||
+            !args_string(args, len, "quietTo", to, sizeof(to))) {
+            set_err(err, err_cap, "quietFrom and quietTo must be strings");
+            return CYD_API_BAD_REQUEST;
+        }
+        uint16_t from_min = 0;
+        uint16_t to_min = 0;
+        if (!cyd_policy_parse_hhmm(from, &from_min) || !cyd_policy_parse_hhmm(to, &to_min)) {
+            set_err(err, err_cap, "quietFrom and quietTo must be HH:MM (00:00..23:59)");
+            return CYD_API_BAD_REQUEST;
+        }
+        if (from_min == to_min) {
+            set_err(err, err_cap, "quietFrom and quietTo must differ");
+            return CYD_API_BAD_REQUEST;
+        }
+        policy.quiet_enabled = true;
+        policy.quiet_from_min = from_min;
+        policy.quiet_to_min = to_min;
+        any = true;
+    }
+    if (args_has(args, len, "quietBrightness")) {
+        long quiet_bright = 0;
+        if (!args_int(args, len, "quietBrightness", &quiet_bright)) {
+            set_err(err, err_cap, "quietBrightness must be an integer");
+            return CYD_API_BAD_REQUEST;
+        }
+        if (quiet_bright < 0 || quiet_bright > 100) {
+            set_err(err, err_cap, "quietBrightness must be 0..100");
+            return CYD_API_BAD_REQUEST;
+        }
+        policy.quiet_brightness = (uint8_t)quiet_bright;
+        any = true;
+    }
+    if (args_has(args, len, "dayTheme")) {
+        char theme[16] = "";
+        if (!args_string(args, len, "dayTheme", theme, sizeof(theme)) ||
+            !theme_name_valid(theme)) {
+            set_err(err, err_cap, "dayTheme must be slate, paper or contrast");
+            return CYD_API_BAD_REQUEST;
+        }
+        policy.day_theme = cyd_theme_parse(theme);
+        any = true;
+    }
+    if (args_has(args, len, "nightTheme")) {
+        char theme[16] = "";
+        if (!args_string(args, len, "nightTheme", theme, sizeof(theme)) ||
+            !theme_name_valid(theme)) {
+            set_err(err, err_cap, "nightTheme must be slate, paper or contrast");
+            return CYD_API_BAD_REQUEST;
+        }
+        policy.night_theme = cyd_theme_parse(theme);
+        any = true;
+    }
+    if (args_has(args, len, "themeSchedule")) {
+        bool schedule = false;
+        if (!args_bool(args, len, "themeSchedule", &schedule)) {
+            set_err(err, err_cap, "themeSchedule must be true or false");
+            return CYD_API_BAD_REQUEST;
+        }
+        policy.theme_schedule = schedule;
+        any = true;
+    }
+    if (any && !cyd_display_policy_set(&policy, err, err_cap)) {
+        return CYD_API_BAD_REQUEST;
+    }
+    write_display_config(out, cap, &policy);
     return CYD_API_OK;
 }
 
@@ -825,16 +964,17 @@ bool cyd_tool_is_heavy(const char *tool) {
     return strcmp(tool, "screen_set") == 0 || strcmp(tool, "screen_edit") == 0 ||
            strcmp(tool, "row_update") == 0 || strcmp(tool, "ha_states") == 0 ||
            strcmp(tool, "ha_call") == 0 || strcmp(tool, "ha_scenes") == 0 ||
-           strcmp(tool, "ha_entities") == 0 || strcmp(tool, "ha_config_set") == 0;
+           strcmp(tool, "ha_entities") == 0 || strcmp(tool, "ha_config_set") == 0 ||
+           strcmp(tool, "display_config") == 0;
 }
 
 // The JSON-RPC body is NUL-terminated by the transport. The tool name appears as a quoted string
 // whichever whitespace the client used, so a quoted-name scan finds a heavy tools/call without a
 // second full parse. A false positive only runs the guard, which is harmless.
 bool cyd_body_calls_heavy_tool(const char *body) {
-    static const char *const names[] = {"screen_set", "screen_edit", "row_update", "ha_states",
-                                        "ha_call",    "ha_scenes",   "ha_entities",
-                                        "ha_config_set"};
+    static const char *const names[] = {"screen_set", "screen_edit",   "row_update",
+                                        "ha_states",  "ha_call",      "ha_scenes",
+                                        "ha_entities","ha_config_set","display_config"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         char pattern[24];
         snprintf(pattern, sizeof(pattern), "\"%s\"", names[i]);
@@ -870,6 +1010,8 @@ cyd_api_result_t cyd_api_call(const char *tool, const char *args, size_t len, ch
     if (strcmp(tool, "device_status") == 0) return device_call(out, cap, err, err_cap);
     if (strcmp(tool, "help") == 0) return help_call(args, len, out, cap);
     if (strcmp(tool, "set_brightness") == 0) return brightness_call(args, len, out, cap, err, err_cap);
+    if (strcmp(tool, "display_config") == 0)
+        return display_config_call(args, len, out, cap, err, err_cap);
     set_err(err, err_cap, "unknown tool \"%s\"", tool);
     return CYD_API_BAD_REQUEST;
 }

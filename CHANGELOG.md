@@ -9,6 +9,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Display policy: quiet hours and a day/night theme schedule (D22).** New `display_config` tool
+  (21 tools now; `GET`/`POST /api/display`) stores a fixed UTC offset (`tzOffsetMin`), a local quiet
+  window (`quietFrom`/`quietTo`, `quietBrightness`), and an optional `themeSchedule` with
+  `dayTheme`/`nightTheme` in NVS. Applied from the 2 s heartbeat: quiet hours dim the backlight,
+  the schedule overrides the rendered preset without touching the screen document's `theme`, and a
+  pending prompt always shows at the user brightness. Everything defaults off; without a synced
+  clock nothing changes. Pure rules in `display_policy_logic.h` (host-tested).
 - **`ha_event` action: a tap fires a Home Assistant event (D21).** An action row with
   `{"kind":"ha_event","event":"cyd_trigger","data":"start_build"}` (event `[a-z0-9_]+` ≤ 24, data
   ≤ 40) POSTs `/api/events/<event>` with `{"data":"<text>"}` (or `{}`) through the existing HA

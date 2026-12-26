@@ -739,6 +739,20 @@ static esp_err_t ha_entities_get(httpd_req_t *req) {
     return run_tool(req, "ha_entities", args, strlen(args));
 }
 
+// REST mirror of display_config: GET reads the policy, POST applies the body (any subset).
+static esp_err_t display_get(httpd_req_t *req) {
+    return run_tool(req, "display_config", NULL, 0);
+}
+
+static esp_err_t display_post(httpd_req_t *req) {
+    size_t len = 0;
+    char *body = read_body(req, &len);
+    if (body == NULL) return send_error(req, "400 Bad Request", "body must be 0..4096 bytes");
+    esp_err_t sent = run_tool(req, "display_config", body, len);
+    free(body);
+    return sent;
+}
+
 static esp_err_t ha_config_get(httpd_req_t *req) {
     return run_tool(req, "ha_config_get", NULL, 0);
 }
@@ -931,6 +945,8 @@ GATED(scenes_get)
 GATED(ha_entities_get)
 GATED(ha_config_get)
 GATED(ha_config_post)
+GATED(display_get)
+GATED(display_post)
 GATED(device_get)
 GATED(brightness_post)
 #if CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS
@@ -963,6 +979,8 @@ static const httpd_uri_t routes[] = {
     {.uri = "/api/presence", .method = HTTP_POST, .handler = presence_post_gated},
     {.uri = "/api/ha/states", .method = HTTP_GET, .handler = ha_states_get_gated},
     {.uri = "/api/ha/call", .method = HTTP_POST, .handler = ha_call_post_gated},
+    {.uri = "/api/display", .method = HTTP_GET, .handler = display_get_gated},
+    {.uri = "/api/display", .method = HTTP_POST, .handler = display_post_gated},
     {.uri = "/api/ha/config", .method = HTTP_GET, .handler = ha_config_get_gated},
     {.uri = "/api/ha/config", .method = HTTP_POST, .handler = ha_config_post_gated},
     {.uri = "/api/scenes", .method = HTTP_GET, .handler = scenes_get_gated},
@@ -984,7 +1002,9 @@ esp_err_t cyd_httpd_start(void) {
         return ESP_ERR_INVALID_STATE;
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 32;
+    // 40: release registers ~30 routes and a development build adds /debug/*; a little headroom
+    // means a new route cannot silently fail registration at the limit.
+    config.max_uri_handlers = 40;
     config.stack_size = 6144;
     config.lru_purge_enable = true;
     config.uri_match_fn = httpd_uri_match_wildcard;
@@ -996,7 +1016,11 @@ esp_err_t cyd_httpd_start(void) {
         return result;
     }
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
-        httpd_register_uri_handler(server, &routes[i]);
+        const esp_err_t registered = httpd_register_uri_handler(server, &routes[i]);
+        if (registered != ESP_OK) {
+            ESP_LOGE(TAG, "route %s registration failed: %s", routes[i].uri,
+                     esp_err_to_name(registered));
+        }
     }
     ESP_LOGI(TAG, "HTTP + MCP listening on :80 (%u routes)", (unsigned)(sizeof(routes) / sizeof(routes[0])));
     return ESP_OK;

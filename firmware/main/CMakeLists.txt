@@ -5,6 +5,7 @@ idf_component_register(
     "api.c"
     "args.c"
     "display/display.c"
+    "display/policy.c"
     "touch/touch.c"
     "ui/ui.c"
     "ui/capture.c"

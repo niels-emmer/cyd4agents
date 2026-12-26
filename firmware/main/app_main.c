@@ -7,6 +7,7 @@
 #include "capture.h"
 #include "clock.h"
 #include "display/display.h"
+#include "display_policy.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -66,6 +67,8 @@ static void heartbeat_task(void *arg) {
     uint32_t ticks = 0;
     for (;;) {
         refresh_status();
+        // Quiet hours / day-night theme: computes from the wall clock and applies only on a change.
+        cyd_display_policy_apply();
         if (!cyd_app_showing_welcome()) {
             const char *ip = cyd_wifi_ip_string();
             if (ip != NULL) {
@@ -106,6 +109,9 @@ void app_main(void) {
     cyd_touch_attach(cyd_display_get());
     cyd_capture_init(cyd_display_get());
     cyd_status_init();
+    // Load the display policy (and create its mutex) before any task exists, so the heartbeat and
+    // an HTTP request can never race the first lazy load.
+    (void)cyd_display_policy_get();
 
     cyd_token_init();
     cyd_model_init();
