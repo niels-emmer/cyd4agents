@@ -1,3 +1,6 @@
+// POSIX declarations (fileno/fsync) under the strict -std=c11 the simulator and host tests use.
+#define _POSIX_C_SOURCE 200809L
+
 #include "event_log.h"
 
 #include <stdio.h>
