@@ -286,10 +286,13 @@ bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err
         if (strcmp(row->id, id) != 0) {
             continue;
         }
-        if (row->type == CYD_ROW_TIMER && (patch->has_value || patch->has_tone)) {
-            // A timer row carries label and seconds only; value/tone are rejected by the parser and
-            // never written back, so patching them would silently diverge from the document.
-            snprintf(err, err_cap, "timer row accepts label only");
+        if ((row->type == CYD_ROW_TIMER || row->type == CYD_ROW_CLOCK) &&
+            (patch->has_value || patch->has_tone)) {
+            // A timer carries label and seconds, a clock label and showDate; value/tone are rejected
+            // by the parser and never written back, so patching them would silently diverge from
+            // the document.
+            snprintf(err, err_cap, "%s row accepts label only",
+                     row->type == CYD_ROW_TIMER ? "timer" : "clock");
             break;
         }
         bool changed = false;
@@ -416,6 +419,8 @@ static bool row_payload_equal(const cyd_row_t *a, const cyd_row_t *b) {
             // Only the configured duration is document content; running state is RAM-only, so a
             // screen_set during a running timer stays a no-op.
             return a->timer.seconds == b->timer.seconds;
+        case CYD_ROW_CLOCK:
+            return a->clock.show_date == b->clock.show_date;
         default:
             return true;
     }

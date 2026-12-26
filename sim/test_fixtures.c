@@ -36,6 +36,7 @@ static const char *const FIXTURES[] = {
     "sim/fixtures/entity-number-modal.json",
     "sim/fixtures/timer.json",
     "sim/fixtures/timer-modal.json",
+    "sim/fixtures/clock.json",
 };
 
 static bool find_screen(const char *document, size_t len, const char **start, size_t *span_len) {
@@ -78,6 +79,7 @@ int main(void) {
     bool saw_message = false;
     bool saw_entity = false;
     bool saw_timer = false;
+    bool saw_clock = false;
 
     const int count = (int)(sizeof(FIXTURES) / sizeof(FIXTURES[0]));
     for (int i = 0; i < count; i++) {
@@ -137,6 +139,9 @@ int main(void) {
                 case CYD_ROW_TIMER:
                     saw_timer = true;
                     break;
+                case CYD_ROW_CLOCK:
+                    saw_clock = true;
+                    break;
             }
         }
     }
@@ -157,6 +162,7 @@ int main(void) {
     CHECK(saw_message);
     CHECK(saw_entity);
     CHECK(saw_timer);
+    CHECK(saw_clock);
 
     TEST_SUMMARY();
 }

@@ -9,6 +9,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`clock` row and wall-clock fields in `device_status` (D23).** A `clock` row
+  (`{id, label?, showDate?}`, date line on by default) shows local `HH:MM` from SNTP plus the
+  display policy `tzOffsetMin`, with a short date (`Sat 26 Dec`) when enabled, repainted once a
+  second without bumping `rev`; it shows `--:--` and no date while the clock is unsynced.
+  `device_status` now returns `time` (UTC epoch seconds, 0 unsynced), `synced` and `tzOffsetMin`.
+  New simulator fixture `clock` (26 fixtures); docs and help updated (12 row types).
 - **Display policy: quiet hours and a day/night theme schedule (D22).** New `display_config` tool
   (21 tools now; `GET`/`POST /api/display`) stores a fixed UTC offset (`tzOffsetMin`), a local quiet
   window (`quietFrom`/`quietTo`, `quietBrightness`), and an optional `themeSchedule` with

@@ -138,6 +138,9 @@ int main(void) {
     CHECK(strstr(out, "\"quietBrightness\"") != NULL);
     CHECK(strstr(out, "\"nightTheme\"") != NULL);
     CHECK(strstr(out, "\"timer\"") != NULL);
+    CHECK(strstr(out, "\"clock\"") != NULL);
+    CHECK(strstr(out, "\"showDate\"") != NULL);
+    CHECK(strstr(out, "synced") != NULL);
 
     status = MCP_CALL(
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_get\","

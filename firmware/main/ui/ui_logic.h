@@ -188,6 +188,50 @@ static inline void cyd_ui_format_countdown(uint32_t seconds, char *out, size_t c
     }
 }
 
+// --- clock --------------------------------------------------------------------
+
+// Local HH:MM from a local Unix epoch; 0 (clock unsynced) writes "--:--" rather than a made-up time.
+static inline void cyd_ui_format_hhmm(uint32_t local_epoch, char *out, size_t cap) {
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (local_epoch == 0) {
+        snprintf(out, cap, "--:--");
+        return;
+    }
+    const uint32_t secs = local_epoch % 86400u;
+    snprintf(out, cap, "%02u:%02u", (unsigned)(secs / 3600u), (unsigned)((secs % 3600u) / 60u));
+}
+
+// Short local date "Sat 26 Dec" from a local Unix epoch; "" when 0 (clock unsynced).
+static inline void cyd_ui_format_clock_date(uint32_t local_epoch, char *out, size_t cap) {
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (local_epoch == 0) {
+        return;
+    }
+    const uint32_t days = local_epoch / 86400u;
+    // Howard Hinnant's civil_from_days, shifted to the 0000-03-01 era.
+    const int64_t z = (int64_t)days + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const uint32_t doe = (uint32_t)(z - era * 146097);
+    const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t y = (int64_t)yoe + era * 400;
+    const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint32_t mp = (5 * doy + 2) / 153;
+    const uint32_t day = doy - (153 * mp + 2) / 5 + 1;
+    const uint32_t month = mp < 10 ? mp + 3 : mp - 9;
+    (void)y;
+    // 1970-01-01 was a Thursday (index 4 with Sunday = 0).
+    const uint32_t wd = (days + 4u) % 7u;
+    static const char *const weekdays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    snprintf(out, cap, "%s %u %s", weekdays[wd], (unsigned)day, months[month - 1]);
+}
+
 // --- status modal -------------------------------------------------------------
 
 // "3d 2h 5m", "2h 5m", "5m 9s" or "9s": a compact uptime with no day/hour padding.

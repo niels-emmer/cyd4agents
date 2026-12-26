@@ -179,6 +179,9 @@ int main(void) {
     CHECK_CONTAINS(out, "\"haUrl\":\"http://192.168.1.10:8123\"");
     CHECK_CONTAINS(out, "\"rev\":0");
     CHECK_CONTAINS(out, "\"pendingPrompt\":null");
+    CHECK_CONTAINS(out, "\"time\":0"); // clock not synced yet
+    CHECK_CONTAINS(out, "\"synced\":false");
+    CHECK_CONTAINS(out, "\"tzOffsetMin\":0");
     CHECK_NOT_CONTAINS(out, "tok");
 
     // ha tracks the last HA HTTP call, not a bound row.
@@ -216,7 +219,7 @@ int main(void) {
     CHECK_CONTAINS(guide, "\"section\":\"rows\"");
     static const char *const types[] = {"status",  "action",  "toggle", "stepper", "divider",
                                         "climate", "multi_status", "scene_bar", "message",
-                                        "entity",  "timer"};
+                                        "entity",  "timer", "clock"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
         CHECK_CONTAINS(guide, types[i]);
     }
@@ -253,6 +256,10 @@ int main(void) {
         static const char *const past = "{\"title\":\"T\",\"at\":1708000000}";
         CHECK_EQ_INT(cyd_api_call("alert", past, strlen(past), aout, sizeof(aout), err, sizeof(err)),
                      CYD_API_OK);
+        // device_status reports the synced wall clock while it is set.
+        CHECK_EQ_INT(status(out, sizeof(out), err, sizeof(err)), CYD_API_OK);
+        CHECK_CONTAINS(out, "\"time\":1709000000");
+        CHECK_CONTAINS(out, "\"synced\":true");
         stub_set_epoch(0);
     }
 

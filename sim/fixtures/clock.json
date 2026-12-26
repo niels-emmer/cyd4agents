@@ -1,0 +1,11 @@
+{
+  "status": { "wifi": true, "ha": true, "tzOffsetMin": 60 },
+  "epoch": 1798272303,
+  "screen": {
+    "title": "Desk",
+    "rows": [
+      { "id": "local", "type": "clock", "label": "Local", "showDate": true },
+      { "id": "utc", "type": "clock", "label": "Time", "showDate": false }
+    ]
+  }
+}

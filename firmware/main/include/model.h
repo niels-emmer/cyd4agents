@@ -45,6 +45,8 @@ typedef enum {
     CYD_ROW_ENTITY,
     // Countdown timer row: label + M:SS remaining; a tap opens a Start/Pause/Reset sheet.
     CYD_ROW_TIMER,
+    // Clock row: local HH:MM (SNTP wall clock + display policy UTC offset), optional date line.
+    CYD_ROW_CLOCK,
 } cyd_row_type_t;
 
 typedef enum {
@@ -142,6 +144,12 @@ typedef struct {
     uint32_t deadline_ms;
 } cyd_timer_t;
 
+// Clock row: the time comes from SNTP + the display policy's UTC offset; only the date line is
+// document content (shown by default).
+typedef struct {
+    bool show_date;
+} cyd_clock_t;
+
 typedef struct {
     char id[CYD_ID_LEN];
     char label[CYD_LABEL_LEN];
@@ -169,6 +177,7 @@ typedef struct {
         cyd_climate_t climate;
         cyd_entity_option_t entity_options[CYD_ENTITY_OPTIONS_MAX];
         cyd_timer_t timer;
+        cyd_clock_t clock;
     };
     uint8_t item_count;
 } cyd_row_t;

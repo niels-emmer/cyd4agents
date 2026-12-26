@@ -52,6 +52,7 @@ static void refresh_status(void) {
     }
     const cyd_ha_config_t ha_config = cyd_ha_config_get();
     snprintf(status.ha_url, sizeof(status.ha_url), "%s", ha_config.url);
+    status.tz_offset_min = cyd_display_policy_get().tz_offset_min;
     cyd_ui_set_status(&status);
     // Start SNTP only once the station has an IP: initialising before DHCP makes the first request
     // fail and wait for the retry interval. Idempotent; called from the heartbeat task.

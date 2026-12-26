@@ -58,7 +58,7 @@ An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, statel
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
 one bearer gate, except three designed public routes (`/health`, `/`, `/.well-known/mcp.json`).
 Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
-rows, including the generic HA `entity` row and the timer), `events.c` (a durable 64-record event journal with a 16-entry RAM ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
+rows, including the generic HA `entity` row, the timer and the clock), `events.c` (a durable 64-record event journal with a 16-entry RAM ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
 validated service calls and write-only runtime config against HA's REST API) and `store/` (a
 two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits

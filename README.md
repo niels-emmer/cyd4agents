@@ -32,6 +32,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 - **Control Home Assistant.** Read any entity's state, call services, list and trigger scenes, and discover real entity ids by domain with `ha_entities`. Bound rows follow live state, so the panel stays current with no agent attached.
 - **Switch theme and set brightness.** Three look-and-feel presets and a persisted backlight level.
 - **Dim itself at night.** A persisted display policy (`display_config`) can dim the backlight during local quiet hours (e.g. 22:00–07:00) and switch between a day and a night theme preset by time — no agent needed; a pending question always shows at the normal brightness.
+- **Tell the time.** A `clock` row shows local `HH:MM` (with an optional date line) from the device's SNTP clock and the policy's UTC offset, and `device_status` reports `time`/`synced`/`tzOffsetMin` so an agent can read the device clock.
 - **Show presence and health.** A status strip can show "Claude · thinking…", and the agent can read the device's IP, free memory, WiFi/HA state and any pending question. Tap the bottom-right WiFi/HA cluster for an on-device status sheet (SSID, IP, firmware, uptime, heap, HA status/URL, screen rev and pending prompt — never a token).
 
 ### Things you can say to your agent
@@ -153,7 +154,7 @@ http://<cyd-ip>/mcp        Authorization: Bearer <device-token>
 
 Two small public endpoints need no token: `http://<cyd-ip>/health` (liveness) and `http://<cyd-ip>/.well-known/mcp.json` (discovery — it names the MCP endpoint, protocol, auth, DHCP hostname and tool count before a client has a token).
 
-Once connected, the **21 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 11-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
+Once connected, the **21 tools are listed automatically**, each with a real input schema, so a model can form valid calls without reading any docs. If it ever gets stuck — or an agent asks *what can I draw?* — the built-in **`help`** tool answers straight from the device: `help section=rows` returns the full 12-row-type table with each type's fields, limits and what a tap does. `screen_edit` changes one row without re-sending the whole screen.
 
 **Claude Code**
 

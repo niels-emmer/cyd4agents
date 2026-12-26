@@ -31,6 +31,8 @@ typedef struct {
     int free_block_kb;
     char fw[16];
     char ha_url[97];
+    // Fixed local UTC offset from the display policy, for the clock row (0 = UTC).
+    int16_t tz_offset_min;
 } cyd_ui_status_t;
 
 // row is a copy; part distinguishes a stepper's minus/plus from a whole-row tap.

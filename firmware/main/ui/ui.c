@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "clock.h"
 #include "entity.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
@@ -135,6 +136,8 @@ static lv_timer_t *s_countdown_timer;
 static uint32_t s_last_sig;
 static bool s_have_sig;
 static uint32_t s_last_rev;
+static int16_t s_last_tz;
+static bool s_have_tz;
 
 static lv_obj_t *s_row_label[CYD_MAX_ROWS];
 static lv_obj_t *s_row_value[CYD_MAX_ROWS];
@@ -148,6 +151,7 @@ static lv_obj_t *s_multi_label[CYD_MAX_ROWS][CYD_MULTI_ITEMS_MAX];
 static lv_obj_t *s_multi_value[CYD_MAX_ROWS][CYD_MULTI_ITEMS_MAX];
 static lv_obj_t *s_msg_sender[CYD_MAX_ROWS];
 static lv_obj_t *s_msg_text[CYD_MAX_ROWS];
+static lv_obj_t *s_clock_date[CYD_MAX_ROWS];
 
 // --- styles -------------------------------------------------------------------------------------
 //
@@ -307,6 +311,36 @@ static void format_milli(int32_t milli, char *out, size_t cap) {
 static void timer_value_text(const cyd_row_t *row, char *out, size_t cap) {
     const uint32_t ms = cyd_model_timer_remaining_ms(row, cyd_events_now_ms());
     cyd_ui_format_countdown((ms + 999u) / 1000u, out, cap);
+}
+
+// Local epoch for the clock row: SNTP UTC + the display policy offset, 0 while unsynced.
+static uint32_t clock_local_epoch(void) {
+    const uint32_t epoch = cyd_clock_epoch();
+    if (epoch == 0) {
+        return 0;
+    }
+    return (uint32_t)((int64_t)epoch + (int64_t)s_status.tz_offset_min * 60);
+}
+
+// Clock row text: HH:MM plus the short date line (empty when showDate is off or the clock is unset).
+static void clock_row_text(const cyd_row_t *row, char *time_out, size_t time_cap, char *date_out,
+                           size_t date_cap) {
+    if (cyd_clock_epoch() == 0) {
+        // Unsynced: the formatters render the --:-- placeholder and no date (never a guessed time).
+        cyd_ui_format_hhmm(0, time_out, time_cap);
+        if (date_cap > 0) date_out[0] = '\0';
+        return;
+    }
+    uint32_t local = clock_local_epoch();
+    // 0 is the placeholder sentinel; with a plausible clock (>= 2024) and a +/-12 h offset the local
+    // epoch can never be 0, but guard the sentinel anyway so a synced clock never shows --:--.
+    if (local == 0) local = 1;
+    cyd_ui_format_hhmm(local, time_out, time_cap);
+    if (row->clock.show_date) {
+        cyd_ui_format_clock_date(local, date_out, date_cap);
+    } else if (date_cap > 0) {
+        date_out[0] = '\0';
+    }
 }
 
 static const char *timer_state_name(cyd_timer_state_t state) {
@@ -928,6 +962,35 @@ static void build_timer_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
     lv_obj_set_style_margin_left(arrow, 6, 0);
 }
 
+// Clock row: optional label + date line on the left, the big local HH:MM on the right. Repainted
+// once a second by countdown_tick_cb from the wall clock (no model change, no rev bump).
+static void build_clock_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    lv_obj_t *group = make_obj(panel);
+    lv_obj_set_flex_grow(group, 1);
+    lv_obj_set_height(group, LV_PCT(100));
+    lv_obj_set_flex_flow(group, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(group, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(group, 0, 0);
+    lv_obj_set_style_pad_row(group, 0, 0);
+    lv_obj_set_style_bg_opa(group, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(group, LV_OBJ_FLAG_CLICKABLE);
+    if (row->label[0] != '\0') {
+        lv_obj_t *label = make_label(group, row->label, &s_st_label);
+        lv_obj_set_style_max_width(label, 160, 0);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+        s_row_label[index] = label;
+    }
+    s_clock_date[index] = make_label(group, "", &s_st_muted_small);
+
+    lv_obj_t *value = make_label(panel, "", &s_st_value);
+    lv_obj_set_width(value, 140);
+    lv_obj_set_height(value, t->value_font_px >= 28 ? 34 : 26);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+    s_row_value[index] = value;
+}
+
 static void build_row(lv_obj_t *parent, int index) {
     const cyd_row_t *row = &s_view.rows[index];
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
@@ -941,6 +1004,7 @@ static void build_row(lv_obj_t *parent, int index) {
     s_climate_target[index] = NULL;
     s_msg_sender[index] = NULL;
     s_msg_text[index] = NULL;
+    s_clock_date[index] = NULL;
     for (int i = 0; i < CYD_MULTI_ITEMS_MAX; i++) {
         s_multi_label[index][i] = NULL;
         s_multi_value[index][i] = NULL;
@@ -1001,6 +1065,9 @@ static void build_row(lv_obj_t *parent, int index) {
             break;
         case CYD_ROW_TIMER:
             build_timer_row(panel, index, row);
+            break;
+        case CYD_ROW_CLOCK:
+            build_clock_row(panel, index, row);
             break;
         case CYD_ROW_DIVIDER:
         default:
@@ -1152,6 +1219,14 @@ static void update_row_values(bool animate) {
                     }
                     lv_obj_set_style_text_color(s_row_value[i], lv_color_hex(color), 0);
                 }
+                break;
+            }
+            case CYD_ROW_CLOCK: {
+                char time_text[16];
+                char date_text[24];
+                clock_row_text(row, time_text, sizeof(time_text), date_text, sizeof(date_text));
+                set_row_text(s_row_value[i], time_text, false);
+                set_row_text(s_clock_date[i], date_text, false);
                 break;
             }
             case CYD_ROW_SCENE_BAR:
@@ -2363,6 +2438,9 @@ static uint32_t compute_sig(void) {
     // Strip / status dot / badge only (M3). Heap, IP, SSID and HA URL are status-sheet-only and
     // would otherwise force a model snapshot on every heartbeat.
     hash = cyd_ui_main_status_sig(hash, s_status.wifi, s_status.ha);
+    // The clock row renders the display policy's UTC offset, so a tz change must repaint the rows
+    // (a heartbeat status refresh otherwise leaves a stale clock until the 1 Hz tick).
+    hash = cyd_ui_sig_mix(hash, (uint32_t)(uint16_t)s_status.tz_offset_min);
 
     cyd_prompt_t prompt;
     const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
@@ -2635,13 +2713,19 @@ static void do_sync(void) {
         styles_apply(s_theme);
         theme_changed = true;
     }
+    // The clock row follows the display policy's UTC offset; a tz change must repaint the rows.
+    const int16_t tz = s_status.tz_offset_min;
+    const bool tz_changed = !s_have_tz || tz != s_last_tz;
+    s_last_tz = tz;
+    s_have_tz = true;
     if (gen != s_struct_gen || s_screen == NULL || theme_changed) {
         s_struct_gen = gen;
         build_screen();
         s_last_rev = rev;
-    } else if (rev != s_last_rev) {
-        // Only a model value change touches the rows; a heap/WiFi status change does not.
-        update_row_values(true);
+    } else if (rev != s_last_rev || tz_changed) {
+        // Only a model value change (or the tz offset the clock renders) touches the rows; a
+        // heap/WiFi status change does not.
+        update_row_values(rev != s_last_rev);
         s_last_rev = rev;
     }
     // An open message sheet follows its row: a row_update while it is open refreshes the snapshot
@@ -2726,12 +2810,17 @@ static void countdown_tick_cb(lv_timer_t *timer) {
     (void)timer;
     for (int i = 0; i < s_view.row_count; i++) {
         const cyd_row_t *row = &s_view.rows[i];
-        if (row->type != CYD_ROW_TIMER) {
-            continue;
+        if (row->type == CYD_ROW_TIMER) {
+            char text[24];
+            timer_value_text(row, text, sizeof(text));
+            set_row_text(s_row_value[i], text, false);
+        } else if (row->type == CYD_ROW_CLOCK) {
+            char time_text[16];
+            char date_text[24];
+            clock_row_text(row, time_text, sizeof(time_text), date_text, sizeof(date_text));
+            set_row_text(s_row_value[i], time_text, false);
+            set_row_text(s_clock_date[i], date_text, false);
         }
-        char text[24];
-        timer_value_text(row, text, sizeof(text));
-        set_row_text(s_row_value[i], text, false);
     }
     if (s_timer.active) {
         timer_refresh_value();
@@ -2766,6 +2855,7 @@ void cyd_ui_init(void) {
     memset(s_multi_value, 0, sizeof(s_multi_value));
     memset(s_msg_sender, 0, sizeof(s_msg_sender));
     memset(s_msg_text, 0, sizeof(s_msg_text));
+    memset(s_clock_date, 0, sizeof(s_clock_date));
     s_screen = NULL;
     s_rows = NULL;
     s_strip = NULL;
@@ -2776,6 +2866,8 @@ void cyd_ui_init(void) {
     s_have_sig = false;
     s_last_sig = 0;
     s_last_rev = 0;
+    s_last_tz = 0;
+    s_have_tz = false;
     s_status_modal = NULL;
     s_status_modal_open = false;
     s_status_modal_sig = 0;

@@ -61,6 +61,7 @@ typedef struct {
     int free_block_kb;
     char fw[16];
     char ha_url[97];
+    int16_t tz_offset_min;
     bool status_modal;
     char climate_modal[CYD_ID_LEN];
     char entity_modal[CYD_ID_LEN];
@@ -70,6 +71,7 @@ typedef struct {
     char timer_id[CYD_ID_LEN];
     char timer_state[12];
     long timer_elapsed;
+    long epoch; // wall-clock fixture value for clock/message rows (0 = unsynced)
 
     // screen sub-document span, pointing into the fixture buffer
     const char *screen;
@@ -143,6 +145,9 @@ static bool parse_status(cyd_json_t *json, fixture_t *fx) {
             cyd_json_string(json, fx->fw, sizeof(fx->fw));
         } else if (strcmp(name, "haUrl") == 0) {
             cyd_json_string(json, fx->ha_url, sizeof(fx->ha_url));
+        } else if (strcmp(name, "tzOffsetMin") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->tz_offset_min = (int16_t)value;
         } else if (!cyd_json_skip(json)) {
             return false;
         }
@@ -274,6 +279,9 @@ static bool parse_fixture(cyd_json_t *json, fixture_t *fx) {
             cyd_json_string(json, fx->timer_modal, sizeof(fx->timer_modal));
         } else if (strcmp(name, "timer") == 0) {
             if (!parse_timer(json, fx)) return false;
+        } else if (strcmp(name, "epoch") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->epoch = value;
         } else if (!cyd_json_skip(json)) {
             return false;
         }
@@ -305,6 +313,10 @@ int main(int argc, char **argv) {
     // Build the state the UI reads, through the same modules the device uses.
     cyd_model_init();
     cyd_events_init();
+    if (fx.epoch > 0) {
+        extern void stub_set_epoch(uint32_t epoch);
+        stub_set_epoch((uint32_t)fx.epoch);
+    }
 
     char err[96] = {0};
     const esp_err_t set = cyd_model_set_json(fx.screen, fx.screen_len, err, sizeof(err));
@@ -362,6 +374,7 @@ int main(int argc, char **argv) {
     snprintf(status.ssid, sizeof(status.ssid), "%s", fx.ssid);
     snprintf(status.fw, sizeof(status.fw), "%s", fx.fw);
     snprintf(status.ha_url, sizeof(status.ha_url), "%s", fx.ha_url);
+    status.tz_offset_min = fx.tz_offset_min;
     cyd_ui_set_status(&status);
     if (fx.status_modal) {
         cyd_ui_open_status_modal();

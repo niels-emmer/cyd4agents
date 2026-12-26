@@ -622,7 +622,7 @@ static const char HELP_SCREEN[] =
     "posted back.";
 
 static const char HELP_ROWS[] =
-    "Rows: 11 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
+    "Rows: 12 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
     "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider (a divider has no id); label<=24, "
     "value<=24, unit<=9, entity<=63; tone ok|warn|err|muted. One line per type: "
     "name | fields | what a tap does.\\n"
@@ -658,6 +658,9 @@ static const char HELP_ROWS[] =
     "opens a sheet with Start, Pause and Reset; it ticks once a second, and completion shows a "
     "Timer done alert and appends a timer_done event; running state is RAM-only (a reboot returns it "
     "to idle at its full duration).\\n"
+    "clock | id,label?,showDate? | local HH:MM from SNTP plus the display policy UTC offset, with a "
+    "short date line (for example Sat 26 Dec) when showDate is true (the default); shows --:-- "
+    "while the clock is unsynced; no tap.\\n"
     "message | id,sender,text (value is a text alias) | a chat-like two-line card, sender<=16 in "
     "the accent colour, text<=120; a whole-row tap opens a detail sheet with sender, device-set "
     "UTC timestamp (ts; SNTP, omitted while unsynced) and the full scrollable text plus a close "
@@ -722,7 +725,8 @@ static const char HELP_ALL[] =
     "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
     "unit?,min?,max?,step?}; multi_status {id,label,items[1-3]}; scene_bar {id,label,"
     "items[1-4] of scene.*}; message {id,sender,text} (tap opens the full text); timer "
-    "{id,label,seconds} (tap opens Start/Pause/Reset, completes with a timer_done event); entity "
+    "{id,label,seconds} (tap opens Start/Pause/Reset, completes with a timer_done event); clock "
+    "{id,label?,showDate?} (local HH:MM from SNTP + tzOffsetMin); entity "
     "{id,label,entity,domain?,options?,"
     "min?,max?,step?} (a generic HA control whose tap opens a domain sheet: light/switch/fan, "
     "cover, lock, media_player, vacuum, scene, select/input_select, number/input_number). Tones: "
@@ -794,16 +798,21 @@ static cyd_api_result_t device_call(char *out, size_t cap, char *err, size_t err
     const bool pending = cyd_prompt_snapshot(&prompt) && prompt.active;
     char pending_text[24] = "null";
     if (pending) snprintf(pending_text, sizeof(pending_text), "{\"id\":%lu}", (unsigned long)prompt.id);
+    // Wall clock: `time` is UTC epoch seconds, 0 while SNTP has not synced (`synced:false`); the
+    // clock row and quiet-hours policy use the same time with `tzOffsetMin` applied.
+    const uint32_t now = cyd_clock_epoch();
+    const int tz_offset = (int)cyd_display_policy_get().tz_offset_min;
     const int written = snprintf(
         out, cap,
         "{\"fw\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\",\"ssid\":\"%s\",\"uptimeSec\":%lu,"
         "\"heap\":%u,\"freeBlock\":%u,\"wifi\":%s,\"ha\":%s,\"haUrl\":\"%s\","
-        "\"rev\":%lu,\"pendingPrompt\":%s}",
+        "\"rev\":%lu,\"pendingPrompt\":%s,\"time\":%lu,\"synced\":%s,\"tzOffsetMin\":%d}",
         CYD_FW_VERSION, ip != NULL ? ip : "", cyd_wifi_hostname(), ssid, (unsigned long)uptime_sec,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
         ip != NULL ? "true" : "false", cyd_ha_connected() ? "true" : "false", ha_config.url,
-        (unsigned long)cyd_model_rev(), pending_text);
+        (unsigned long)cyd_model_rev(), pending_text, (unsigned long)now,
+        now != 0 ? "true" : "false", tz_offset);
     if (written <= 0 || (size_t)written >= cap) {
         set_err(err, err_cap, "response buffer too small");
         return CYD_API_INTERNAL;
