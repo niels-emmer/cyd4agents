@@ -302,6 +302,26 @@ static void build_service_body(char *body, size_t cap, const char *entity_id,
     }
 }
 
+// Forward declaration: json_escape() is defined below with the JSON formatters.
+static void json_escape(char *dst, size_t cap, const char *src);
+
+// Builds the HA event request once, for the fire-and-forget tap path.
+static void build_event_path(char *path, size_t cap, const char *event) {
+    snprintf(path, cap, "/api/events/%s", event);
+}
+
+static void build_event_body(char *body, size_t cap, const char *data) {
+    if (data != NULL && data[0] != '\0') {
+        // Worst case is 6 bytes per input byte (\u00XX for a control char); a 40-char payload
+        // therefore never truncates mid-escape and the body is always valid JSON.
+        char escaped[CYD_DATA_LEN * 6];
+        json_escape(escaped, sizeof(escaped), data);
+        snprintf(body, cap, "{\"data\":\"%s\"}", escaped);
+    } else {
+        snprintf(body, cap, "{}");
+    }
+}
+
 static bool valid_call_args(const char *domain, const char *service, const char *entity_id) {
     if (!cyd_ha_valid_name(domain) || !cyd_ha_valid_name(service)) {
         return false;
@@ -355,6 +375,27 @@ esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char 
     ha_host_job_t *job = &s_host_queue[(s_host_head + s_host_count) % HA_HOST_QUEUE_LEN];
     build_service_path(job->path, sizeof(job->path), domain, service);
     build_service_body(job->body, sizeof(job->body), entity_id, data_json);
+    job->fail_toast = fail_toast;
+    s_host_count++;
+    return ESP_OK;
+}
+
+esp_err_t cyd_ha_event_async(const char *event, const char *data, const char *fail_toast) {
+    if (!s_configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (event == NULL || !cyd_ha_valid_name(event)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (data != NULL && strlen(data) >= CYD_DATA_LEN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_host_count >= HA_HOST_QUEUE_LEN) {
+        return ESP_ERR_TIMEOUT;
+    }
+    ha_host_job_t *job = &s_host_queue[(s_host_head + s_host_count) % HA_HOST_QUEUE_LEN];
+    build_event_path(job->path, sizeof(job->path), event);
+    build_event_body(job->body, sizeof(job->body), data);
     job->fail_toast = fail_toast;
     s_host_count++;
     return ESP_OK;
@@ -527,6 +568,32 @@ esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char 
     // action under overload is better than stalling the LVGL task.
     if (xQueueSend(s_jobs, &job, 0) != pdTRUE) {
         ESP_LOGW(TAG, "action queue full; dropped %s.%s", domain, service);
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
+}
+
+esp_err_t cyd_ha_event_async(const char *event, const char *data, const char *fail_toast) {
+    if (!s_configured) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (event == NULL || !cyd_ha_valid_name(event)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (data != NULL && strlen(data) >= CYD_DATA_LEN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!ensure_worker()) {
+        return ESP_ERR_NO_MEM;
+    }
+    ha_job_t job;
+    memset(&job, 0, sizeof(job));
+    job.post = true;
+    build_event_path(job.path, sizeof(job.path), event);
+    build_event_body(job.body, sizeof(job.body), data);
+    job.fail_toast = fail_toast;
+    if (xQueueSend(s_jobs, &job, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "action queue full; dropped event %s", event);
         return ESP_ERR_TIMEOUT;
     }
     return ESP_OK;

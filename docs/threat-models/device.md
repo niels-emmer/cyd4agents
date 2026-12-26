@@ -90,6 +90,10 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
   token can read them (same gate as the screen); a tap is anonymous and flash contents are not
   signed. The stored data is row ids, kinds, short data and timestamps — never a credential or token
   (I9 unaffected). Accepted for a single-user panel (D05).
+- **Outbound HA event fires on a tap (D21).** An `ha_event` action row fires a fixed-name HA event
+  (`POST /api/events/<event>`, `[a-z0-9_]+`, <=40-char data) on the configured HA endpoint with the
+  stored HA token - the same host and credential as every other HA call. Who may react and what an
+  event triggers is HA's authorization layer (D04); the device offers no URL or credential choice.
 - **Unauthenticated SNTP.** The wall clock comes from plain UDP SNTP; a spoofed reply can only
   change the displayed message timestamp (display metadata, not used for any security decision).
   The single fixed time source keeps the outbound surface to one hostname.

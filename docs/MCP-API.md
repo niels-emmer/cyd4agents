@@ -671,10 +671,15 @@ attribute; with `entity` only it follows the entity state. `status.attr` is acce
 |---|---|---|
 | HA service | `{"kind":"ha","domain":"light","service":"toggle","entity":"light.kitchen"}` | `POST /api/services/light/toggle` |
 | HA scene | `{"kind":"ha_scene","entity":"scene.good_night"}` | `POST /api/services/scene/turn_on` |
+| HA event | `{"kind":"ha_event","event":"cyd_trigger","data":"start_build"}` | `POST /api/events/cyd_trigger` with `{"data":"start_build"}` (or `{}` when `data` is empty) — an HA automation can react or wake an agent |
 | Event only | `{"kind":"event","event":"reply","data":"yes"}` | Emits into the ring; no external call |
 | Nothing | `{"kind":"none"}` | Visual affordance only (an `action` row still needs a real action) |
 
 Action `data` is capped at 40 bytes; the event-ring `data` field is also capped at 40 bytes.
+`ha_event` requires `event` ≤ 24 chars matching `[a-z0-9_]+` (it becomes the URL path) and rejects
+`domain`/`service`/`entity`; its tap is queued on the HA worker like every other tap-initiated HA
+call, raises the existing "Event failed" toast when HA is unconfigured or the queue is full, and
+appends a `tap` event (data: the event name) to the journal.
 
 ### Limits
 
@@ -699,7 +704,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `unit` | ≤ 9 chars | parser |
 | `entity` | ≤ 63 chars, `[a-z0-9_.]+` | parser |
 | `service` | ≤ 32 chars | parser |
-| `field` / `attr` / event name | ≤ 24 chars; `attr` `[a-z0-9_]+` | parser |
+| `field` / `attr` / event name | ≤ 24 chars; `attr` and an `ha_event` event name `[a-z0-9_]+` | parser |
 | Action `data` | ≤ 40 chars | parser |
 | Row `id` | `[a-z0-9][a-z0-9-]{0,31}`, unique | parser |
 | Internal `domain` (action) | ≤ 19 chars | parser |

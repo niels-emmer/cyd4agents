@@ -29,6 +29,10 @@ $CC $CFLAGS -DCYD_MODEL_TEST_ALLOC_FAIL tests/test_model_oom.c firmware/main/jso
 $CC $CFLAGS tests/test_theme.c firmware/main/json.c firmware/main/model/model_json.c \
   firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
   -o "$OUT/test_theme"
+# Action rows: the ha_event kind (parse/validate/write, charset and field rules).
+$CC $CFLAGS tests/test_action.c firmware/main/json.c firmware/main/model/model_json.c \
+  firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
+  -o "$OUT/test_action"
 $CC $CFLAGS tests/test_events.c firmware/main/events/events.c firmware/main/events/event_log.c \
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/model/entity.c \
   firmware/main/json.c tests/stubs/stubs.c -pthread -o "$OUT/test_events"
@@ -51,8 +55,8 @@ $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_j
   -o "$OUT/test_sim_fixtures"
 
 status=0
-for test in test_json test_args test_model test_model_oom test_theme test_events test_store test_timer \
-  test_mcp test_ha test_api_device test_sim_fixtures; do
+for test in test_json test_args test_model test_model_oom test_theme test_action test_events \
+  test_store test_timer test_mcp test_ha test_api_device test_sim_fixtures; do
   echo "--- $test ---"
   "$OUT/$test" || status=1
 done

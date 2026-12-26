@@ -82,6 +82,14 @@ esp_err_t cyd_ha_call(const char *domain, const char *service, const char *entit
 esp_err_t cyd_ha_call_async(const char *domain, const char *service, const char *entity_id,
                             const char *data_json, const char *fail_toast);
 
+// Fires a Home Assistant event (POST /api/events/<event_type>) with `data` as its string payload
+// ({"data":"<text>"}, or {} when empty). Queued on the HA worker for UI taps, so an action row can
+// wake an HA automation (and through it an agent) without anyone holding a call open. `event` must
+// match [a-z0-9_]+ and `data` is capped at 40 chars (CYD_DATA_LEN - 1). Returns the same codes as
+// cyd_ha_call_async (ESP_ERR_INVALID_STATE when HA is unconfigured, ESP_ERR_INVALID_ARG on a bad
+// name/value, ESP_ERR_TIMEOUT when the queue is full).
+esp_err_t cyd_ha_event_async(const char *event, const char *data, const char *fail_toast);
+
 // Reads one entity's state into `state` (fixed 48-byte field). `attributes`, when non-NULL, receives
 // the fixed attribute subset above.
 esp_err_t cyd_ha_get_state(const char *entity_id, char *state, size_t state_cap);
