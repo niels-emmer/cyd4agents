@@ -9,6 +9,7 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 | # | Date | Decision |
 |---|---|---|
+| [D20](decisions/D20-timer-row-scheduled-alerts.md) | 2026-12-26 | A `timer` row (RAM-only runtime, device-owned completion) and scheduled `alert {at}` (UTC epoch, ≤24 h) |
 | [D19](decisions/D19-event-journal.md) | 2026-12-26 | Events are a durable, wall-clock-stamped SPIFFS journal (64 records, paginated `events_get` with `since`) |
 | [D18](decisions/D18-message-detail-sheet-sntp.md) | 2026-12-26 | Message rows open a full-text detail sheet; timestamps are device-stamped via SNTP (UTC) |
 | [D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md) | 2026-12-07 | Tap-path HA calls are queued to the HA worker, off the LVGL task (fixes H2) |

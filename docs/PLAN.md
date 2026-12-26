@@ -278,6 +278,15 @@ The SNTP client from M13 unlocked features that were not possible on a board wit
 item lands as its own verified change with host tests, simulator fixtures where the UI changes, and
 the documentation in the same change.
 
+**Delivered — timer row and scheduled alerts (D20).** A `timer` row (`label`, `seconds` 1–86400)
+renders `M:SS`/`H:MM:SS`, repainting once a second from RAM state; a tap opens a Start / Pause /
+Reset sheet that emits `timer` events, and completion raises a non-sticky "Timer done" alert and a
+`timer_done` event from the housekeeping tick. Runtime state is RAM-only (reboot returns IDLE); a
+`screen_set` during a run stays a no-op. `alert` gains `at` (UTC epoch, ≤ 24 h ahead, needs a synced
+clock): the slot is reserved invisibly and activates when the wall clock reaches it; `dismiss`
+cancels it. Host tests cover the state machine and scheduled-alert visibility; simulator fixtures
+`timer` and `timer-modal` (25 fixtures) cover the row and sheet.
+
 **Delivered — durable event journal (D19).** Events carry a device-stamped `at` (UTC epoch seconds,
 omitted while unsynchronised); the newest 64 events persist in a SPIFFS journal
 (`/spiffs/events.log`, fixed 102-byte records, header with `dropped`) and replay at boot, continuing

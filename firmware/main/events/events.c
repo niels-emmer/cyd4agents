@@ -352,9 +352,8 @@ bool cyd_events_to_json(uint32_t after, uint32_t since, char *out, size_t cap, u
 
 // --- Alerts ------------------------------------------------------------------------------------
 
-uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, cyd_tone_t tone,
-                        bool sticky, uint32_t timeout_ms) {
-    (void)agent;
+static uint32_t alerts_add_internal(const char *title, const char *body, cyd_tone_t tone,
+                                    bool sticky, uint32_t timeout_ms, uint32_t at_epoch) {
     lock();
     int slot = -1;
     for (int i = 0; i < CYD_ALERTS_MAX; i++) {
@@ -364,23 +363,89 @@ uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, 
         }
     }
     if (slot < 0) {
-        // Replace the oldest alert rather than refusing: an alert that never shows is worse.
-        slot = 0;
-        for (int i = 1; i < CYD_ALERTS_MAX; i++) {
-            if (s_alerts[i].expires_ms < s_alerts[slot].expires_ms) slot = i;
+        // Replace the oldest visible, expiring alert rather than refusing: an alert that never shows
+        // is worse. A blocked scheduled slot is replaced only when nothing else can be.
+        slot = -1;
+        for (int i = 0; i < CYD_ALERTS_MAX; i++) {
+            if (!s_alerts[i].visible || s_alerts[i].sticky || s_alerts[i].expires_ms == 0) continue;
+            if (slot < 0 || s_alerts[i].expires_ms < s_alerts[slot].expires_ms) slot = i;
         }
+        if (slot < 0) {
+            for (int i = 0; i < CYD_ALERTS_MAX; i++) {
+                if (s_alerts[i].visible) continue;
+                if (slot < 0 || s_alerts[i].at_epoch < s_alerts[slot].at_epoch) slot = i;
+            }
+        }
+        if (slot < 0) slot = 0;
     }
     cyd_alert_t *alert = &s_alerts[slot];
+    memset(alert, 0, sizeof(*alert));
     alert->id = s_alert_next_id++;
     copy_str(alert->title, sizeof(alert->title), title);
     copy_str(alert->body, sizeof(alert->body), body != NULL ? body : "");
     alert->tone = tone;
     alert->sticky = sticky;
-    alert->expires_ms = sticky ? 0 : cyd_events_now_ms() + (timeout_ms == 0 ? 6000 : timeout_ms);
+    alert->timeout_ms = timeout_ms == 0 ? 6000 : timeout_ms;
+    const uint32_t epoch = cyd_clock_epoch();
+    if (at_epoch != 0 && epoch != 0 && at_epoch > epoch) {
+        alert->visible = false;
+        alert->at_epoch = at_epoch;
+        alert->expires_ms = 0;
+    } else {
+        // Due now (or no clock to wait on): show immediately rather than hold an alert that can
+        // never fire.
+        alert->visible = true;
+        alert->at_epoch = 0;
+        alert->expires_ms = sticky ? 0 : cyd_events_now_ms() + alert->timeout_ms;
+    }
     const uint32_t id = alert->id;
+    const bool visible = alert->visible;
     unlock();
-    notify(false);
+    if (visible) notify(false);
     return id;
+}
+
+uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, cyd_tone_t tone,
+                        bool sticky, uint32_t timeout_ms) {
+    (void)agent;
+    return alerts_add_internal(title, body, tone, sticky, timeout_ms, 0);
+}
+
+uint32_t cyd_alerts_add_at(const char *agent, const char *title, const char *body, cyd_tone_t tone,
+                           bool sticky, uint32_t timeout_ms, uint32_t at_epoch) {
+    (void)agent;
+    return alerts_add_internal(title, body, tone, sticky, timeout_ms, at_epoch);
+}
+
+void cyd_alerts_tick(void) {
+    const uint32_t now = cyd_events_now_ms();
+    const uint32_t epoch = cyd_clock_epoch();
+    bool changed = false;
+    lock();
+    for (int i = 0; i < CYD_ALERTS_MAX; i++) {
+        cyd_alert_t *alert = &s_alerts[i];
+        if (alert->id == 0) {
+            continue;
+        }
+        if (!alert->visible) {
+            if (epoch != 0 && alert->at_epoch != 0 && epoch >= alert->at_epoch) {
+                alert->visible = true;
+                alert->at_epoch = 0;
+                alert->expires_ms = alert->sticky ? 0 : now + alert->timeout_ms;
+                changed = true;
+            }
+            continue;
+        }
+        if (!alert->sticky && alert->expires_ms != 0 &&
+            (int32_t)(now - alert->expires_ms) >= 0) {
+            memset(alert, 0, sizeof(*alert));
+            changed = true;
+        }
+    }
+    unlock();
+    if (changed) {
+        notify(false);
+    }
 }
 
 bool cyd_alerts_dismiss(uint32_t id, bool from_lvgl) {
@@ -388,7 +453,7 @@ bool cyd_alerts_dismiss(uint32_t id, bool from_lvgl) {
     lock();
     for (int i = 0; i < CYD_ALERTS_MAX; i++) {
         if (s_alerts[i].id == id) {
-            s_alerts[i].id = 0;
+            memset(&s_alerts[i], 0, sizeof(s_alerts[i]));
             found = true;
             break;
         }
@@ -402,7 +467,7 @@ int cyd_alerts_active(cyd_alert_t *out, int max) {
     int count = 0;
     lock();
     for (int i = 0; i < CYD_ALERTS_MAX && count < max; i++) {
-        if (s_alerts[i].id != 0) {
+        if (s_alerts[i].id != 0 && s_alerts[i].visible) {
             if (out != NULL) out[count] = s_alerts[i];
             count++;
         }
@@ -418,7 +483,7 @@ bool cyd_alerts_to_json(char *out, size_t cap) {
     jw_raw(&w, "{\"alerts\":[");
     bool first = true;
     for (int i = 0; i < CYD_ALERTS_MAX; i++) {
-        if (s_alerts[i].id == 0) continue;
+        if (s_alerts[i].id == 0 || !s_alerts[i].visible) continue;
         if (!first) jw_raw(&w, ",");
         first = false;
         jw_raw(&w, "{\"id\":");
@@ -638,19 +703,29 @@ static void tick_task(void *arg) {
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
+        // Alerts first: scheduled ones wake at their wall-clock time, visible ones expire.
+        cyd_alerts_tick();
+        // A running timer that reached zero completes here (<= 500 ms late): alert + timer_done
+        // event, so an agent learns about it on its next events_get without holding a call.
+        char done_id[CYD_ID_LEN];
+        for (;;) {
+            if (!cyd_model_timer_tick(cyd_events_now_ms(), done_id, sizeof(done_id))) {
+                break;
+            }
+            char label[CYD_LABEL_LEN] = "Timer";
+            cyd_row_t row;
+            if (cyd_model_find_row(done_id, &row) && row.label[0] != '\0') {
+                copy_str(label, sizeof(label), row.label);
+            }
+            cyd_alerts_add("timer", "Timer done", label, CYD_TONE_OK, false, 6000);
+            cyd_events_add(done_id, "timer_done", label);
+        }
         const uint32_t now = cyd_events_now_ms();
         bool changed = false;
         bool expired = false;
         char expired_question[CYD_PROMPT_QUESTION_LEN] = {0};
 
         lock();
-        for (int i = 0; i < CYD_ALERTS_MAX; i++) {
-            if (s_alerts[i].id != 0 && !s_alerts[i].sticky && s_alerts[i].expires_ms != 0 &&
-                (int32_t)(now - s_alerts[i].expires_ms) >= 0) {
-                s_alerts[i].id = 0;
-                changed = true;
-            }
-        }
         if (s_prompt.active && now - s_prompt.created_ms >= PROMPT_MAX_LIFETIME_MS) {
             s_prompt.active = false;
             s_prompt.replaced = true;

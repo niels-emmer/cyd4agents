@@ -33,6 +33,10 @@ $CC $CFLAGS tests/test_events.c firmware/main/events/events.c firmware/main/even
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/model/entity.c \
   firmware/main/json.c tests/stubs/stubs.c -pthread -o "$OUT/test_events"
 $CC $CFLAGS tests/test_store.c -o "$OUT/test_store"
+# Timer row: parse/validate/write and the Start/Pause/Reset/completion state machine.
+$CC $CFLAGS tests/test_timer.c firmware/main/json.c firmware/main/model/model_json.c \
+  firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
+  -o "$OUT/test_timer"
 $CC $CFLAGS tests/test_mcp.c firmware/main/net/mcp.c firmware/main/args.c firmware/main/json.c \
   -o "$OUT/test_mcp"
 $CC $CFLAGS -DCYD_HA_HOST_TEST tests/test_ha.c firmware/main/net/ha.c \
@@ -47,8 +51,8 @@ $CC $CFLAGS sim/test_fixtures.c firmware/main/json.c firmware/main/model/model_j
   -o "$OUT/test_sim_fixtures"
 
 status=0
-for test in test_json test_args test_model test_model_oom test_theme test_events test_store test_mcp test_ha \
-  test_api_device test_sim_fixtures; do
+for test in test_json test_args test_model test_model_oom test_theme test_events test_store test_timer \
+  test_mcp test_ha test_api_device test_sim_fixtures; do
   echo "--- $test ---"
   "$OUT/$test" || status=1
 done

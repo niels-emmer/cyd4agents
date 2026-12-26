@@ -48,12 +48,16 @@ typedef void (*cyd_ui_scene_cb_t)(const char *entity, bool from_lvgl);
 // layer maps it to one fixed HA service, writes the optimistic state and queues cyd_ha_call_async.
 // It must not block the LVGL task (I16).
 typedef void (*cyd_ui_entity_cb_t)(const cyd_row_t *row, int action, bool from_lvgl);
+// A timer sheet button. `op` is a cyd_timer_op_t (START/PAUSE/RESET); the action layer updates the
+// model timer (RAM-only state) and emits an event. It must not block the LVGL task.
+typedef void (*cyd_ui_timer_cb_t)(const cyd_row_t *row, int op, bool from_lvgl);
 
 void cyd_ui_init(void);
 void cyd_ui_set_action_cb(cyd_ui_action_cb_t cb);
 void cyd_ui_set_climate_cb(cyd_ui_climate_cb_t cb);
 void cyd_ui_set_scene_cb(cyd_ui_scene_cb_t cb);
 void cyd_ui_set_entity_cb(cyd_ui_entity_cb_t cb);
+void cyd_ui_set_timer_cb(cyd_ui_timer_cb_t cb);
 void cyd_ui_set_status(const cyd_ui_status_t *status);
 
 // Redraws from the model. Pass already_locked=true only from inside an LVGL event handler.
@@ -70,6 +74,8 @@ void cyd_ui_close_status_modal(void);
 void cyd_ui_open_entity_modal(const cyd_row_t *row);
 // Opens the full-content sheet for a `message` row (sender/timestamp header, scrollable text).
 void cyd_ui_open_message_modal(const cyd_row_t *row);
+// Opens the Start/Pause/Reset sheet for a `timer` row (the LVGL lock must be held).
+void cyd_ui_open_timer_modal(const cyd_row_t *row);
 // Show a short bottom toast (auto-clears on a later sync). The LVGL lock must already be held; used
 // by tap handlers and /debug/click.
 void cyd_ui_toast(const char *text, cyd_tone_t tone);

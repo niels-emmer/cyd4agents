@@ -254,11 +254,34 @@ static void entity_set_cb(const cyd_row_t *row, int action, bool from_lvgl) {
     cyd_ui_sync(from_lvgl);
 }
 
+// Timer sheet button: Start/Pause/Reset mutate the RAM-only timer state (via the model, so the
+// row repaints from the same snapshot) and record a `timer` event; a completion raises a
+// Timer done alert and a timer_done event from the housekeeping tick (events.c).
+static void timer_set_cb(const cyd_row_t *row, int op, bool from_lvgl) {
+    if (row == NULL || row->type != CYD_ROW_TIMER) {
+        cyd_ui_sync(from_lvgl);
+        return;
+    }
+    bool changed = false;
+    const bool found =
+        cyd_model_timer_control(row->id, (cyd_timer_op_t)op, cyd_events_now_ms(), &changed);
+    if (found && changed) {
+        // Only a real control is an event: a tap on an already-running timer (or a stale sheet for
+        // a row the screen no longer holds) must not record a phantom start/pause/reset.
+        const char *name = op == CYD_TIMER_OP_START ? "start"
+                           : op == CYD_TIMER_OP_PAUSE ? "pause"
+                                                      : "reset";
+        cyd_events_add(row->id, "timer", name);
+    }
+    cyd_ui_sync(from_lvgl);
+}
+
 void cyd_app_register_ui(void) {
     cyd_ui_set_action_cb(cyd_app_action);
     cyd_ui_set_climate_cb(climate_set_cb);
     cyd_ui_set_scene_cb(scene_cb);
     cyd_ui_set_entity_cb(entity_set_cb);
+    cyd_ui_set_timer_cb(timer_set_cb);
 }
 
 void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
@@ -279,6 +302,11 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
         case CYD_ROW_MESSAGE:
             // The message detail sheet is UI-owned; tap opens the full text, close dismisses it.
             cyd_ui_open_message_modal(row);
+            return;
+
+        case CYD_ROW_TIMER:
+            // The timer sheet is UI-owned; Start/Pause/Reset come back through timer_set_cb().
+            cyd_ui_open_timer_modal(row);
             return;
 
         case CYD_ROW_ACTION:

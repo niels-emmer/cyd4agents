@@ -171,6 +171,23 @@ static inline void cyd_ui_format_timestamp(uint32_t epoch, char *out, size_t cap
              (unsigned)day, (unsigned)(secs / 3600u), (unsigned)((secs % 3600u) / 60u));
 }
 
+// --- timer / clock text -------------------------------------------------------
+
+// Countdown as "M:SS" (minutes can exceed 59), or "H:MM:SS" from an hour; 0 writes "0:00". The
+// caller rounds the remainder up so a running countdown reads 0:01 until it truly reaches zero.
+static inline void cyd_ui_format_countdown(uint32_t seconds, char *out, size_t cap) {
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (seconds >= 3600u) {
+        snprintf(out, cap, "%lu:%02lu:%02lu", (unsigned long)(seconds / 3600u),
+                 (unsigned long)((seconds % 3600u) / 60u), (unsigned long)(seconds % 60u));
+    } else {
+        snprintf(out, cap, "%lu:%02lu", (unsigned long)(seconds / 60u),
+                 (unsigned long)(seconds % 60u));
+    }
+}
+
 // --- status modal -------------------------------------------------------------
 
 // "3d 2h 5m", "2h 5m", "5m 9s" or "9s": a compact uptime with no day/hour padding.

@@ -8,6 +8,7 @@
 #include "app.h"
 #include "args.h"
 #include "board.h"
+#include "clock.h"
 #include "display/display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -193,8 +194,31 @@ static cyd_api_result_t alert_call(const char *args, size_t len, char *out, size
     long timeout = 6000;
     args_int(args, len, "timeoutMs", &timeout);
     if (timeout < 1000 || timeout > 60000) timeout = 6000;
-    const uint32_t id = cyd_alerts_add(agent, title, body, cyd_tone_parse(tone), sticky,
-                                       (uint32_t)timeout);
+    // Optional `at` (UTC epoch seconds): schedule the banner for later instead of holding a call.
+    // The wall clock must be synced to mean anything; a time already due shows immediately; a time
+    // more than 24 h ahead is refused (the device is not a long-range scheduler).
+    uint32_t at_epoch = 0;
+    long at = 0;
+    if (args_int(args, len, "at", &at)) {
+        if (at < 0) {
+            set_err(err, err_cap, "at must be a UTC epoch in seconds");
+            return CYD_API_BAD_REQUEST;
+        }
+        const uint32_t now = cyd_clock_epoch();
+        if (now == 0) {
+            set_err(err, err_cap, "at requires a synchronised clock");
+            return CYD_API_BAD_REQUEST;
+        }
+        if (at > now) {
+            if ((long long)at - (long long)now > 24 * 3600) {
+                set_err(err, err_cap, "at is too far ahead (max 24 h)");
+                return CYD_API_BAD_REQUEST;
+            }
+            at_epoch = (uint32_t)at;
+        }
+    }
+    const uint32_t id = cyd_alerts_add_at(agent, title, body, cyd_tone_parse(tone), sticky,
+                                          (uint32_t)timeout, at_epoch);
     snprintf(out, cap, "{\"id\":%lu}", (unsigned long)id);
     return CYD_API_OK;
 }
@@ -597,7 +621,7 @@ static const char HELP_SCREEN[] =
     "posted back.";
 
 static const char HELP_ROWS[] =
-    "Rows: 10 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
+    "Rows: 11 types, at most 8 per screen, ordered top to bottom. Common: id is a lowercase slug "
     "[a-z0-9][a-z0-9-]{0,31}, unique, omitted only for divider (a divider has no id); label<=24, "
     "value<=24, unit<=9, entity<=63; tone ok|warn|err|muted. One line per type: "
     "name | fields | what a tap does.\\n"
@@ -629,6 +653,10 @@ static const char HELP_ROWS[] =
     "action is optimistic and queued, so the UI never waits on HA. Domains: light, switch, fan, "
     "cover, lock, media_player, vacuum, scene, select, input_select, number, input_number (climate "
     "keeps its own row); domain is inferred from the prefix.\\n"
+    "timer | id,label,seconds (1..86400) | a countdown shown as M:SS (H:MM:SS from an hour); a tap "
+    "opens a sheet with Start, Pause and Reset; it ticks once a second, and completion shows a "
+    "Timer done alert and appends a timer_done event; running state is RAM-only (a reboot returns it "
+    "to idle at its full duration).\\n"
     "message | id,sender,text (value is a text alias) | a chat-like two-line card, sender<=16 in "
     "the accent colour, text<=120; a whole-row tap opens a detail sheet with sender, device-set "
     "UTC timestamp (ts; SNTP, omitted while unsynced) and the full scrollable text plus a close "
@@ -654,7 +682,8 @@ static const char HELP_TOOLS[] =
     "<=25 s and returns the tap in the same call); use events_get with afterSeq as a cursor "
     "(0=oldest, newest 64 events persist across reboots; pass since as UTC epoch seconds to catch up "
     "on human activity while you were away, and follow more:true with afterSeq=nextSeq); use "
-    "presence to show what you are doing.";
+    "presence to show what you are doing. alert accepts at (UTC epoch seconds, <=24 h ahead, needs a "
+    "synced clock) to schedule a banner; a timer row completes with a timer_done event.";
 
 static const char HELP_CLIENT[] =
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
@@ -686,7 +715,8 @@ static const char HELP_ALL[] =
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
     "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
     "unit?,min?,max?,step?}; multi_status {id,label,items[1-3]}; scene_bar {id,label,"
-    "items[1-4] of scene.*}; message {id,sender,text} (tap opens the full text); entity "
+    "items[1-4] of scene.*}; message {id,sender,text} (tap opens the full text); timer "
+    "{id,label,seconds} (tap opens Start/Pause/Reset, completes with a timer_done event); entity "
     "{id,label,entity,domain?,options?,"
     "min?,max?,step?} (a generic HA control whose tap opens a domain sheet: light/switch/fan, "
     "cover, lock, media_player, vacuum, scene, select/input_select, number/input_number). Tones: "
@@ -695,7 +725,10 @@ static const char HELP_ALL[] =
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
     "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
     "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
-    "calls<=25000 ms, event history 64 entries persisted (durable across reboot; each event has ts "
+    "calls<=25000 ms, alert at is <=24 h ahead (a past at shows now) and needs a synced clock, timer "
+    "seconds 1..86400 "
+    "(runtime state RAM-only), event history 64 entries persisted (durable across reboot; each event "
+    "has ts "
     "(ms since boot) and at (UTC epoch, omitted while the clock is unsynced); call again with "
     "afterSeq=nextSeq while more is true; dropped counts evicted entries).\\n"
     "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "

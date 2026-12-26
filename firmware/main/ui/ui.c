@@ -111,6 +111,21 @@ struct message_state {
 static struct message_state s_message;
 static lv_obj_t *s_message_modal;
 
+// Timer sheet. Holds the row snapshot; Start/Pause/Reset call back into the action layer, which
+// updates the RAM-only timer state. A 1 Hz LVGL timer repaints running countdowns.
+struct timer_state {
+    bool active;
+    char row_id[CYD_ID_LEN];
+    cyd_row_t row;
+};
+static struct timer_state s_timer;
+static lv_obj_t *s_timer_modal;
+static lv_obj_t *s_timer_title_label;
+static lv_obj_t *s_timer_value_label;
+static lv_obj_t *s_timer_state_label;
+static cyd_ui_timer_cb_t s_timer_cb;
+static lv_timer_t *s_countdown_timer;
+
 // Change gate for the 2 s heartbeat. Computed from the model revision, the status strip and the
 // interaction state; equal to the last built signature means "nothing to redraw".
 static uint32_t s_last_sig;
@@ -281,6 +296,23 @@ static uint32_t tone_color(cyd_tone_t tone) {
 
 static void format_milli(int32_t milli, char *out, size_t cap) {
     cyd_ui_format_milli(milli, out, cap);
+}
+
+// Remaining countdown text for a timer row: M:SS (H:MM:SS from an hour), rounded up so a running
+// timer shows 0:01 until it truly reaches zero.
+static void timer_value_text(const cyd_row_t *row, char *out, size_t cap) {
+    const uint32_t ms = cyd_model_timer_remaining_ms(row, cyd_events_now_ms());
+    cyd_ui_format_countdown((ms + 999u) / 1000u, out, cap);
+}
+
+static const char *timer_state_name(cyd_timer_state_t state) {
+    switch (state) {
+        case CYD_TIMER_RUNNING: return "Running";
+        case CYD_TIMER_PAUSED: return "Paused";
+        case CYD_TIMER_DONE: return "Done";
+        case CYD_TIMER_IDLE:
+        default: return "Idle";
+    }
 }
 
 // --- animations ---------------------------------------------------------------------------------
@@ -542,6 +574,29 @@ static void entity_close_cb(lv_event_t *event) {
 static void message_close_cb(lv_event_t *event) {
     (void)event;
     s_message.active = false;
+    cyd_ui_sync(true);
+}
+
+// Timer sheet callbacks: dispatch is local and the action layer owns the model write + event.
+static void timer_dispatch(int op) {
+    if (!s_timer.active) {
+        return;
+    }
+    if (s_timer_cb != NULL) {
+        s_timer_cb(&s_timer.row, op, true);
+    } else {
+        cyd_ui_sync(true);
+    }
+}
+
+static void timer_action_cb(lv_event_t *event) {
+    const intptr_t op = (intptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+    timer_dispatch((int)op);
+}
+
+static void timer_close_cb(lv_event_t *event) {
+    (void)event;
+    s_timer.active = false;
     cyd_ui_sync(true);
 }
 
@@ -848,6 +903,27 @@ static void build_entity_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
     lv_obj_set_style_margin_left(arrow, 6, 0);
 }
 
+// Countdown timer row: label, the remaining time (updated once a second) and an arrow to the sheet.
+static void build_timer_row(lv_obj_t *panel, int index, const cyd_row_t *row) {
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    lv_obj_t *label = make_label(panel, row->label, &s_st_label);
+    lv_obj_set_flex_grow(label, 1);
+    lv_obj_set_height(label, 18);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    s_row_label[index] = label;
+
+    lv_obj_t *value = make_label(panel, "", &s_st_value);
+    lv_obj_set_width(value, 120);
+    lv_obj_set_height(value, t->value_font_px >= 28 ? 34 : 26);
+    lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+    s_row_value[index] = value;
+
+    lv_obj_t *arrow = make_label(panel, LV_SYMBOL_RIGHT, &s_st_accent);
+    lv_obj_set_style_text_font(arrow, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_margin_left(arrow, 6, 0);
+}
+
 static void build_row(lv_obj_t *parent, int index) {
     const cyd_row_t *row = &s_view.rows[index];
     const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
@@ -883,7 +959,8 @@ static void build_row(lv_obj_t *parent, int index) {
 
     const bool row_clickable = row->type == CYD_ROW_STATUS || row->type == CYD_ROW_ACTION ||
                                row->type == CYD_ROW_TOGGLE || row->type == CYD_ROW_CLIMATE ||
-                               row->type == CYD_ROW_ENTITY || row->type == CYD_ROW_MESSAGE;
+                               row->type == CYD_ROW_ENTITY || row->type == CYD_ROW_MESSAGE ||
+                               row->type == CYD_ROW_TIMER;
     if (row_clickable) {
         lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(panel, (void *)(intptr_t)(index << 2));
@@ -917,6 +994,9 @@ static void build_row(lv_obj_t *parent, int index) {
             break;
         case CYD_ROW_ENTITY:
             build_entity_row(panel, index, row);
+            break;
+        case CYD_ROW_TIMER:
+            build_timer_row(panel, index, row);
             break;
         case CYD_ROW_DIVIDER:
         default:
@@ -1049,6 +1129,24 @@ static void update_row_values(bool animate) {
                         s_row_value[i],
                         lv_color_hex(row->tone == CYD_TONE_DEFAULT ? t->text : tone_color(row->tone)),
                         0);
+                }
+                break;
+            }
+            case CYD_ROW_TIMER: {
+                const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+                char text[24];
+                timer_value_text(row, text, sizeof(text));
+                set_row_text(s_row_value[i], text, false);
+                if (s_row_value[i] != NULL) {
+                    uint32_t color = t->text;
+                    if (row->timer.state == CYD_TIMER_RUNNING) {
+                        color = t->accent;
+                    } else if (row->timer.state == CYD_TIMER_DONE) {
+                        color = t->ok;
+                    } else if (row->timer.state == CYD_TIMER_PAUSED) {
+                        color = t->text_muted;
+                    }
+                    lv_obj_set_style_text_color(s_row_value[i], lv_color_hex(color), 0);
                 }
                 break;
             }
@@ -1205,6 +1303,11 @@ static void build_screen(void) {
     s_entity_plus = NULL;
     s_message_modal = NULL;
     s_message.active = false;
+    s_timer_modal = NULL;
+    s_timer_title_label = NULL;
+    s_timer_value_label = NULL;
+    s_timer_state_label = NULL;
+    s_timer.active = false;
     s_toast = NULL;
     s_toast_text[0] = '\0';
 
@@ -1810,6 +1913,128 @@ static void build_entity_modal(void) {
     animate_y(card, 60, rect.y, MOTION(MS_MODAL));
 }
 
+// --- timer sheet --------------------------------------------------------------------------------
+static void timer_refresh_value(void) {
+    if (!s_timer.active) {
+        return;
+    }
+    char text[24];
+    timer_value_text(&s_timer.row, text, sizeof(text));
+    set_row_text(s_timer_value_label, text, false);
+    set_row_text(s_timer_state_label, timer_state_name(s_timer.row.timer.state), false);
+    set_row_text(s_timer_title_label, s_timer.row.label, false);
+}
+
+static void build_timer_modal(void) {
+    if (!s_timer.active) {
+        if (s_timer_modal != NULL) {
+            lv_obj_delete_async(s_timer_modal);
+            s_timer_modal = NULL;
+            s_timer_title_label = NULL;
+            s_timer_value_label = NULL;
+            s_timer_state_label = NULL;
+        }
+        return;
+    }
+    if (s_timer_modal != NULL) {
+        timer_refresh_value();
+        return;
+    }
+
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    s_timer_modal = make_obj(s_screen);
+    lv_obj_set_pos(s_timer_modal, 0, 0);
+    lv_obj_set_size(s_timer_modal, BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_timer_modal, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_timer_modal, LV_OPA_40, 0);
+    lv_obj_add_flag(s_timer_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_timer_modal, timer_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_clear_flag(s_timer_modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    const cyd_ui_rect_t rect = cyd_ui_modal_card(BOARD_LCD_H_RES, BOARD_LCD_V_RES, 10, 18);
+    lv_obj_t *card = make_obj(s_timer_modal);
+    lv_obj_set_pos(card, rect.x, rect.y);
+    lv_obj_set_size(card, rect.w, rect.h);
+    lv_obj_add_style(card, &s_st_card, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(t->accent), 0);
+    lv_obj_set_style_shadow_width(card, 16, 0);
+    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // swallow backdrop taps
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_pad_row(card, 4, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = make_label(card, s_timer.row.label, &s_st_value);
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    s_timer_title_label = title;
+
+    lv_obj_t *state = make_label(card, timer_state_name(s_timer.row.timer.state), &s_st_muted_small);
+    lv_obj_set_width(state, LV_PCT(100));
+    s_timer_state_label = state;
+
+    lv_obj_t *value = make_label(card, "", &s_st_value);
+    lv_obj_set_width(value, LV_PCT(100));
+    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(value, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(value, lv_color_hex(t->accent), 0);
+    s_timer_value_label = value;
+
+    lv_obj_t *actions = make_obj(card);
+    lv_obj_set_width(actions, LV_PCT(100));
+    lv_obj_set_flex_grow(actions, 1);
+    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(actions, 0, 0);
+    lv_obj_set_style_pad_column(actions, 6, 0);
+    lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
+    static const char *const op_labels[] = {"Start", "Pause", "Reset"};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *button = make_obj(actions);
+        lv_obj_set_flex_grow(button, 1);
+        lv_obj_set_height(button, 40);
+        lv_obj_add_style(button, &s_st_button, 0);
+        lv_obj_add_style(button, &s_st_button_pressed, LV_STATE_PRESSED);
+        lv_obj_set_style_min_height(button, t->min_target, 0);
+        if (i == 0) {
+            lv_obj_set_style_bg_color(button, lv_color_hex(t->accent), 0);
+            lv_obj_set_style_border_color(button, lv_color_hex(t->accent), 0);
+        }
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(button, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(button, timer_action_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *label = make_label(button, op_labels[i], &s_st_value);
+        lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+        if (i == 0) {
+            lv_obj_set_style_text_color(label, lv_color_hex(t->on_accent), 0);
+        }
+        lv_obj_center(label);
+    }
+
+    lv_obj_t *buttons = make_obj(card);
+    lv_obj_set_width(buttons, LV_PCT(100));
+    lv_obj_set_height(buttons, 30);
+    lv_obj_set_flex_flow(buttons, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(buttons, 0, 0);
+    lv_obj_set_style_bg_opa(buttons, LV_OPA_TRANSP, 0);
+    lv_obj_t *close = make_obj(buttons);
+    lv_obj_set_size(close, 84, 30);
+    lv_obj_add_style(close, &s_st_button, 0);
+    lv_obj_add_style(close, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(close, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(close, timer_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *close_label = make_label(close, "Close", &s_st_muted);
+    lv_obj_center(close_label);
+
+    timer_refresh_value();
+    animate_y(card, 60, rect.y, MOTION(MS_MODAL));
+}
+
 // --- message sheet ------------------------------------------------------------------------------
 // A message row is a one-glance preview (sender + two lines with an ellipsis). Tapping it opens this
 // sheet: sender and device-stamped UTC timestamp in the header, the full untruncated text in a
@@ -2177,6 +2402,10 @@ static uint32_t compute_sig(void) {
     if (s_message.active) {
         hash = cyd_ui_sig_str(hash, s_message.row_id);
     }
+    hash = cyd_ui_sig_mix(hash, s_timer.active ? 1u : 0u);
+    if (s_timer.active) {
+        hash = cyd_ui_sig_str(hash, s_timer.row_id);
+    }
     hash = cyd_ui_sig_mix(hash, toast_active() ? 1u : 0u);
     if (toast_active()) {
         hash = cyd_ui_sig_str(hash, s_toast_text);
@@ -2237,6 +2466,23 @@ void cyd_ui_open_message_modal(const cyd_row_t *row) {
     s_message.active = true;
     s_message.row = *row;
     snprintf(s_message.row_id, sizeof(s_message.row_id), "%s", row->id);
+    cyd_ui_sync(true);
+}
+
+void cyd_ui_open_timer_modal(const cyd_row_t *row) {
+    if (row == NULL || row->type != CYD_ROW_TIMER) {
+        return;
+    }
+    if (s_timer_modal != NULL) {
+        lv_obj_delete_async(s_timer_modal);
+        s_timer_modal = NULL;
+        s_timer_title_label = NULL;
+        s_timer_value_label = NULL;
+        s_timer_state_label = NULL;
+    }
+    s_timer.active = true;
+    s_timer.row = *row;
+    snprintf(s_timer.row_id, sizeof(s_timer.row_id), "%s", row->id);
     cyd_ui_sync(true);
 }
 
@@ -2341,6 +2587,24 @@ bool cyd_ui_debug_control(const char *action) {
         }
         return true;
     }
+    // Timer sheet pseudo ids: timer-start / timer-pause / timer-reset press a button, timer-close
+    // closes the sheet. /debug/click drives these on a development build.
+    if (strcmp(action, "timer-close") == 0) {
+        if (s_timer.active) {
+            timer_close_cb(NULL);
+        }
+        return true;
+    }
+    if (strcmp(action, "timer-start") == 0 || strcmp(action, "timer-pause") == 0 ||
+        strcmp(action, "timer-reset") == 0) {
+        if (s_timer.active) {
+            const int op = action[6] == 's' ? CYD_TIMER_OP_START
+                          : action[6] == 'p' ? CYD_TIMER_OP_PAUSE
+                                             : CYD_TIMER_OP_RESET;
+            timer_dispatch(op);
+        }
+        return true;
+    }
     return false;
 }
 
@@ -2394,11 +2658,22 @@ static void do_sync(void) {
             break;
         }
     }
+    // An open timer sheet follows its row's state and label (model rev changed above).
+    if (s_timer.active) {
+        for (int i = 0; i < s_view.row_count; i++) {
+            const cyd_row_t *row = &s_view.rows[i];
+            if (row->type == CYD_ROW_TIMER && strcmp(row->id, s_timer.row_id) == 0) {
+                s_timer.row = *row;
+                break;
+            }
+        }
+    }
     update_strip();
     build_banner();
     build_modal();
     build_thermo_modal();
     build_entity_modal();
+    build_timer_modal();
     build_message_modal();
     build_status_modal();
     build_toast();
@@ -2433,6 +2708,28 @@ void cyd_ui_set_scene_cb(cyd_ui_scene_cb_t cb) {
 
 void cyd_ui_set_entity_cb(cyd_ui_entity_cb_t cb) {
     s_entity_cb = cb;
+}
+
+void cyd_ui_set_timer_cb(cyd_ui_timer_cb_t cb) {
+    s_timer_cb = cb;
+}
+
+// 1 Hz repaint of derived time text (timer countdowns): reads the live model snapshot and the
+// monotonic/wall clocks, never the model lock's write path, so no rev or flash write is involved.
+static void countdown_tick_cb(lv_timer_t *timer) {
+    (void)timer;
+    for (int i = 0; i < s_view.row_count; i++) {
+        const cyd_row_t *row = &s_view.rows[i];
+        if (row->type != CYD_ROW_TIMER) {
+            continue;
+        }
+        char text[24];
+        timer_value_text(row, text, sizeof(text));
+        set_row_text(s_row_value[i], text, false);
+    }
+    if (s_timer.active) {
+        timer_refresh_value();
+    }
 }
 
 void cyd_ui_set_status(const cyd_ui_status_t *status) {
@@ -2478,6 +2775,14 @@ void cyd_ui_init(void) {
     memset(&s_entity, 0, sizeof(s_entity));
     s_message_modal = NULL;
     memset(&s_message, 0, sizeof(s_message));
+    s_timer_modal = NULL;
+    s_timer_title_label = NULL;
+    s_timer_value_label = NULL;
+    s_timer_state_label = NULL;
+    memset(&s_timer, 0, sizeof(s_timer));
+    if (s_countdown_timer == NULL) {
+        s_countdown_timer = lv_timer_create(countdown_tick_cb, 1000, NULL);
+    }
     cyd_ui_sync(false);
     ESP_LOGI(TAG, "renderer ready (%dx%d, theme=%s)", BOARD_LCD_H_RES, BOARD_LCD_V_RES,
              cyd_theme_name(s_theme));

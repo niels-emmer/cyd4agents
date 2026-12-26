@@ -43,6 +43,8 @@ typedef enum {
     CYD_ROW_MESSAGE,
     // Generic HA entity row: label + live state + a domain-appropriate action sheet.
     CYD_ROW_ENTITY,
+    // Countdown timer row: label + M:SS remaining; a tap opens a Start/Pause/Reset sheet.
+    CYD_ROW_TIMER,
 } cyd_row_type_t;
 
 typedef enum {
@@ -114,6 +116,29 @@ typedef struct {
     char current_unit[CYD_UNIT_LEN];
 } cyd_climate_t;
 
+// Timer row: `seconds` is the document's configured duration (1..86400); the rest is RAM-only
+// runtime state (a reboot returns every timer to IDLE with the configured duration).
+#define CYD_TIMER_MAX_SECONDS 86400u
+typedef enum {
+    CYD_TIMER_IDLE = 0, // not started; remaining_ms == seconds * 1000
+    CYD_TIMER_RUNNING,  // deadline_ms is the monotonic ms deadline (cyd_events_now_ms())
+    CYD_TIMER_PAUSED,   // remaining_ms holds the frozen remainder
+    CYD_TIMER_DONE,     // reached zero; remaining_ms == 0
+} cyd_timer_state_t;
+
+typedef enum {
+    CYD_TIMER_OP_START = 0,
+    CYD_TIMER_OP_PAUSE,
+    CYD_TIMER_OP_RESET,
+} cyd_timer_op_t;
+
+typedef struct {
+    uint32_t seconds;
+    cyd_timer_state_t state;
+    uint32_t remaining_ms;
+    uint32_t deadline_ms;
+} cyd_timer_t;
+
 typedef struct {
     char id[CYD_ID_LEN];
     char label[CYD_LABEL_LEN];
@@ -140,6 +165,7 @@ typedef struct {
         cyd_message_t message;
         cyd_climate_t climate;
         cyd_entity_option_t entity_options[CYD_ENTITY_OPTIONS_MAX];
+        cyd_timer_t timer;
     };
     uint8_t item_count;
 } cyd_row_t;
@@ -216,6 +242,18 @@ bool cyd_model_set_row_item_value(const char *id, int item_index, const char *va
 // and the on flag in one pass, bumping rev only when something differs. Returns true on a change.
 bool cyd_model_set_row_entity(const char *id, const char *value, int32_t value_m, cyd_tone_t tone,
                               bool on);
+
+// Timer row control (the timer sheet). `now_ms` is the monotonic clock (cyd_events_now_ms()).
+// START runs from the full duration when idle or done, resumes when paused; PAUSE freezes the
+// remainder; RESET returns to idle with the full duration. Bumps rev only on a real change.
+// Returns false when no timer row carries `id`; `changed` (optional) reports whether the state
+// actually moved, so the caller only emits an event for a real control.
+bool cyd_model_timer_control(const char *id, cyd_timer_op_t op, uint32_t now_ms, bool *changed);
+// Pure: remaining milliseconds at `now_ms` (0 when done; the full duration when idle).
+uint32_t cyd_model_timer_remaining_ms(const cyd_row_t *row, uint32_t now_ms);
+// Completes one running timer whose deadline has passed: state DONE, remaining 0, one rev bump.
+// Returns true when a timer was completed (writing the row id into `done_id`); call in a loop.
+bool cyd_model_timer_tick(uint32_t now_ms, char *done_id, size_t cap);
 
 // Pure semantic equality of two screens, ignoring `rev` (screen_set no-op detection).
 bool cyd_model_screen_equal(const cyd_screen_t *a, const cyd_screen_t *b);

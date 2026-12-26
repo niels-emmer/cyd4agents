@@ -58,6 +58,11 @@ typedef struct {
     cyd_tone_t tone;
     bool sticky;
     uint32_t expires_ms;
+    // Scheduled alerts (alert {at}): a slot is reserved immediately but stays invisible until the
+    // wall clock reaches at_epoch (UTC seconds). timeout_ms is the lifetime once it becomes visible.
+    bool visible;
+    uint32_t at_epoch;
+    uint32_t timeout_ms;
 } cyd_alert_t;
 
 typedef void (*cyd_events_notify_t)(bool from_lvgl);
@@ -83,6 +88,14 @@ uint32_t cyd_events_dropped(void);
 
 uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, cyd_tone_t tone,
                         bool sticky, uint32_t timeout_ms);
+// Schedules an alert at `at_epoch` (UTC epoch seconds; 0 or a past/unsynced time shows it now).
+// The id is returned immediately and works with dismiss (which also cancels a scheduled alert).
+// It becomes visible, LED/banner included, once the housekeeping tick sees the wall clock reach it.
+uint32_t cyd_alerts_add_at(const char *agent, const char *title, const char *body, cyd_tone_t tone,
+                           bool sticky, uint32_t timeout_ms, uint32_t at_epoch);
+// One housekeeping step: activate scheduled alerts whose wall-clock time arrived and expire
+// non-sticky visible ones. Runs every 500 ms from the tick task; exposed for host tests.
+void cyd_alerts_tick(void);
 bool cyd_alerts_dismiss(uint32_t id, bool from_lvgl);
 int cyd_alerts_active(cyd_alert_t *out, int max);
 bool cyd_alerts_to_json(char *out, size_t cap);

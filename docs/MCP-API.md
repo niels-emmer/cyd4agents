@@ -117,7 +117,7 @@ Names, argument shapes and result shapes are exactly these. There are 20; `tools
 | | `screen_set` | `{screen}` | `{rev}` |
 | | `screen_edit` | `{title?,theme?,clear?,set?:[row],delete?:[id]}` | `{rev,changed,rows}` |
 | | `row_update` | `{id,value?,on?,tone?,label?}` | `{rev}` |
-| Attention | `alert` | `{agent?,title,body?,tone,sticky?,timeoutMs?}` | `{id}` |
+| Attention | `alert` | `{agent?,title,body?,tone,sticky?,timeoutMs?,at?}` | `{id}` |
 | | `dismiss` | `{id}` | `{ok}` |
 | Ask | `ask` | `{agent?,question,options[{id,label,tone?}],timeoutMs?,urgent?}` | `{promptId,option}` \| `{promptId,timeout:true}` \| `{promptId,replaced:true}` |
 | | `wait_for_answer` | `{promptId,timeoutMs?}` | same union; tool error if no longer pending |
@@ -223,10 +223,18 @@ action — those need `screen_set` (whole document) or `screen_edit` (one row by
 | `tone` | string | no | `ok` \| `warn` \| `err` \| `muted`; default `warn` |
 | `sticky` | boolean | no | Stays until `dismiss`; default `false` |
 | `timeoutMs` | integer | no | Non-sticky lifetime, `1000..60000`; else `6000` |
+| `at` | integer | no | UTC epoch seconds to show the banner later; ≤ 24 h ahead and requires a synchronised clock (`400` otherwise). A time already due shows now |
 
 Returns `{"id":3}` (an integer). Draws a banner over the current screen. `err`/`warn` drive the status
 colour; an urgent `ask` drives the LED escalation. Non-sticky alerts auto-dismiss; the status strip
 counts active alerts.
+
+**Scheduled alerts (`at`).** The slot is reserved and `{"id":N}` returned immediately, but the alert
+stays invisible — absent from `GET /api/alert`, `cyd_alerts_active`, the strip badge and the banner —
+until the device wall clock reaches `at`; it then lives `timeoutMs` from that moment. `dismiss` with
+its id cancels it before or after it appears. A scheduled alert is RAM-only: a reboot forgets it.
+The 4-slot alert table counts scheduled entries; a new alert evicts the oldest visible expiring one
+first, then the earliest scheduled one.
 
 #### `dismiss`
 
@@ -319,8 +327,9 @@ Returns:
 ```
 
 The event key is **`row`** (not `rowId`), and the response always includes `dropped`. Emitted kinds:
-`tap`, `step`, `toggle`, `answer`, `cancelled`, `replaced`, `user_call` (plus the timer kinds added by
-the timer row). `ts` is milliseconds since boot (monotonic, not wall time). `at` is the event's
+`tap`, `step`, `toggle`, `timer` (data `start` / `pause` / `reset`), `timer_done` (data: the timer's
+label), `answer`, `cancelled`, `replaced`, `user_call`. `ts` is milliseconds since boot (monotonic,
+not wall time). `at` is the event's
 device-stamped UTC epoch seconds, present only once SNTP has synchronised the clock — the same
 honesty rule as `message.ts` (an unsynced event carries no `at`, never a guessed one).
 
@@ -620,10 +629,11 @@ The dashboard row types are ordinary rows in the same document:
 | `climate` | `id`, `label`, `entity` (`climate.*`), `current_value?`, `current_unit?`, `target_value?`, `unit?`, `min?`, `max?`, `step?` | Whole-row tap opens the on-device thermostat sheet. Apply clamps the chosen target to `min`/`max`/`step`, calls `climate.set_temperature`, and updates the target optimistically; the poller reconciles it. The poller fills `current_value`/`current_unit` from `current_temperature` + `unit_of_measurement`, `target_value`/`unit` from `temperature`, and `min`/`max`/`step` from `min_temp`/`max_temp`/`target_temp_step`. Defaults until the first poll: 5–30, step 0.5. |
 | `multi_status` | `id`, `label`, `items[1–3]` of `{label, value?, entity?, attr?, unit?, tone?}` | None. An item with `entity` is polled (the named `attr`, else the state); an item without one shows its static `value`. Rendered as up to three cells with a small label above the value and thin dividers. |
 | `scene_bar` | `id`, `label`, `items[1–4]` of `{label, entity}` (`scene.*`) | Each item runs `scene.turn_on` for its entity with pressed feedback; an HA failure raises a brief toast. Item labels are ≤ 10 chars; no runtime state. |
+| `timer` | `id`, `label`, `seconds` (1–86400) | Whole-row tap opens the timer sheet: Start / Pause / Reset. The countdown renders as `M:SS` (`H:MM:SS` from an hour) and repaints once a second from RAM state; completion sets DONE, raises a non-sticky `ok` "Timer done" alert (6 s) and appends a `timer_done` event (data: the label). Each control emits a `timer` event with data `start` / `pause` / `reset`. Runtime state is RAM-only: a reboot returns the timer to IDLE at its full duration. |
 | `entity` | `id`, `label`, `entity`, `domain?`, `options?`, `min?`, `max?`, `step?` | Whole-row tap opens a domain-appropriate sheet. `domain` is inferred from the entity prefix (and must match if supplied). The poller keeps the live state current and maps the tone (`on`/`open`/`unlocked`/`playing`/`cleaning` → ok, `off`/`closed`/`locked`/`docked` → muted, `unavailable`/`unknown` → err). Sheet controls per domain: `light`/`switch`/`fan` On/Off (`homeassistant.turn_on`/`turn_off`); `cover` Open/Stop/Close (`cover.*`); `lock` Lock/Unlock; `media_player` Play-Pause/Next/Previous; `vacuum` Start/Pause/Dock; `scene` Activate (`scene.turn_on`); `select`/`input_select` one button per `options` entry (1–4, `select_option`); `number`/`input_number` a `min`/`max`/`step` stepper (`set_value`). Every action updates the row optimistically and is queued off the LVGL task (I16); a failure toasts and the poller reconciles. |
 | `message` | `id`, `sender`, `text` (`value` is a text alias), `ts` (device-owned, optional in input) | Whole-row tap opens a message detail sheet: header with sender and the device-stamped UTC timestamp, the full text in a scrollable body, and a close icon (a backdrop tap also closes). The row itself is a 12 px two-line preview (sender in the accent colour, text in the text colour, ellipsis beyond two lines) with a tap arrow. `sender` ≤ 16 and `text` ≤ 120 chars. A `row_update` with `value` (≤ 24 chars, the `value` limit) replaces the displayed text in place and re-stamps it, with no rebuild and no height change; use `screen_edit` `set` for a longer note. |
 
-`climate`, `multi_status`, `scene_bar`, `message` and `entity` are the dashboard row types.
+`climate`, `multi_status`, `scene_bar`, `message`, `entity` and `timer` are the dashboard row types.
 `climate` keeps its own row for the thermostat sheet; `entity` is the generic control for every other
 whitelisted domain (it deliberately rejects `climate.*`). Existing rows are
 unchanged; a screen still holds at most 8 rows with unique ids. Numeric runtime values are JSON
@@ -679,6 +689,8 @@ These are the firmware's actual field buffers (`cap - 1`).
 | `multi_status` item label | ≤ 16 chars | parser |
 | `scene_bar` item label | ≤ 10 chars | parser |
 | `message` `sender` / `text` | ≤ 16 / ≤ 120 chars | parser |
+| `timer` `seconds` | integer 1–86400 (runtime state is RAM-only, not in the document) | parser + model |
+| `alert` `at` | UTC epoch seconds, ≤ 24 h ahead (needs a synced clock) | api |
 | `message` `ts` | non-negative integer, device-owned (UTC epoch seconds; omitted while 0) | parser + model |
 | `multi_status` / `scene_bar` items | 1–3 / 1–4 | parser |
 | `entity` `options` | 1–4 entries, each ≤ 24 chars (select/input_select only; no quotes/backslashes) | parser |
@@ -909,6 +921,14 @@ listing an open question.
     content is set/changed; preserved across an unchanged round-trip or reboot, re-stamped by
     `row_update` of `value`, and omitted while the clock is unsynchronised. The detail sheet is
     opened by a tap and is read-only.
+15. **Timer and scheduled-alert ownership.** A timer row's `seconds` is document content; its
+    running state is RAM-only and a reboot returns it to IDLE (no event is emitted for the reset).
+    Completion is device-owned (DONE + "Timer done" alert + `timer_done` event within the 500 ms
+    tick). A `screen_set` during a run is a no-op and does not reset the timer; `row_update` on a
+    timer row accepts `label` only (value and tone are refused). A `timer` event is emitted only for
+    a control that actually changed state. `alert {at}` needs a synchronised clock, refuses more
+    than 24 h ahead, shows immediately when already due, is RAM-only (a reboot forgets a pending
+    schedule), and is cancelled by `dismiss`. Both decisions are in D20.
 
 ## Known implementation deviations
 
@@ -924,5 +944,6 @@ the target as already true.
 | Offline/HA placeholder | em dash `—` | ASCII `-`, because the baked Montserrat fonts do not carry the em dash; a missing sensor value reads `-` |
 | Request body framing | any HTTP client | `Transfer-Encoding: chunked` is refused with `501` by esp_http_server (no chunk decoder in `httpd_parse.c`), so a body must carry `Content-Length`. Clients that chunk above ~975 bytes cannot post a whole screen; `screen_edit` is the small-body path (see [Client notes](#client-notes)) |
 | Event history | durable | **now durable** (D19): the newest 64 events persist in a SPIFFS journal and replay at boot; a 16-entry RAM ring remains the hot copy and fallback |
+| Timer/scheduled-alert state | persisted | RAM-only by design (D20): a timer returns to IDLE on reboot and a scheduled alert is forgotten; neither is a document field |
 | Public surface | `/health` only | three designed public routes (`/health`, `/`, `/.well-known/mcp.json`), by [D14](decisions/D14-intentional-public-routes.md); `/health` is liveness only (`{ok,uptime}`) |
 | Debug endpoints | always present | `/debug/screen.ppm` and `/debug/click` are compiled only when `CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS=y`; a release image has no `/debug/*` route |

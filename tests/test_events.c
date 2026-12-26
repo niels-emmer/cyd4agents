@@ -221,6 +221,50 @@ int main(void) {
     }
     CHECK_EQ_INT(cyd_alerts_active(NULL, 8), CYD_ALERTS_MAX);
 
+    // Scheduled alerts (alert {at}): invisible until the wall clock reaches at, then visible with
+    // their timeout; dismiss cancels one before it is due; a due time or no clock shows it at once.
+    cyd_events_init();
+    stub_reset_clock();
+    stub_set_epoch(1709000000u);
+    const uint32_t at = 1709000100u;
+    const uint32_t sched = cyd_alerts_add_at("agent", "Later", "body", CYD_TONE_WARN, false, 8000, at);
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 0);
+    CHECK(cyd_alerts_to_json(json, sizeof(json)));
+    CHECK_NOT_CONTAINS(json, "Later");
+    cyd_alerts_tick(); // clock still before `at`
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 0);
+    stub_set_epoch(at); // the clock reaches it
+    cyd_alerts_tick();
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 1);
+    CHECK(cyd_alerts_to_json(json, sizeof(json)));
+    CHECK_CONTAINS(json, "Later");
+    CHECK(cyd_alerts_dismiss(sched, false));
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 0);
+    // Cancelled while still scheduled: it never appears.
+    const uint32_t gone = cyd_alerts_add_at("agent", "Gone", "", CYD_TONE_WARN, true, 0, at + 60);
+    CHECK(cyd_alerts_dismiss(gone, false));
+    stub_set_epoch(at + 120);
+    cyd_alerts_tick();
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 0);
+    // Visible now (at 0): expires after timeout_ms of monotonic time.
+    stub_reset_clock();
+    cyd_alerts_add_at("agent", "Now", "", CYD_TONE_OK, false, 5000, 0);
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 1);
+    stub_advance_us(4000LL * 1000);
+    cyd_alerts_tick();
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 1);
+    stub_advance_us(1001LL * 1000);
+    cyd_alerts_tick();
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 0);
+    // A scheduled time already in the past shows immediately.
+    stub_set_epoch(at + 500);
+    cyd_alerts_add_at("agent", "Past", "", CYD_TONE_WARN, false, 0, at);
+    cyd_alert_t past[1];
+    CHECK_EQ_INT(cyd_alerts_active(past, 1), 1);
+    CHECK_STR(past[0].title, "Past");
+    CHECK(cyd_alerts_dismiss(past[0].id, false));
+    CHECK_EQ_INT(cyd_alerts_active(NULL, 8), 0);
+
     // Prompts: exactly one pending; a second ask replaces the first; an answer resolves it.
     cyd_prompt_option_t options[2];
     memset(options, 0, sizeof(options));

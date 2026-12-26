@@ -120,6 +120,22 @@ static void test_formatters(void) {
     cyd_ui_format_uptime(90061, out, sizeof(out));
     CHECK_STR(out, "1d 1h 1m");
 
+    // Timer countdown: M:SS (minutes may exceed 59), H:MM:SS from an hour, 0:00 at zero.
+    cyd_ui_format_countdown(0, out, sizeof(out));
+    CHECK_STR(out, "0:00");
+    cyd_ui_format_countdown(9, out, sizeof(out));
+    CHECK_STR(out, "0:09");
+    cyd_ui_format_countdown(240, out, sizeof(out));
+    CHECK_STR(out, "4:00");
+    cyd_ui_format_countdown(3599, out, sizeof(out));
+    CHECK_STR(out, "59:59");
+    cyd_ui_format_countdown(3600, out, sizeof(out));
+    CHECK_STR(out, "1:00:00");
+    cyd_ui_format_countdown(3661, out, sizeof(out));
+    CHECK_STR(out, "1:01:01");
+    cyd_ui_format_countdown(86400, out, sizeof(out));
+    CHECK_STR(out, "24:00:00");
+
     // Message timestamps: UTC civil date, empty when the clock is unset (0).
     cyd_ui_format_timestamp(0, out, sizeof(out));
     CHECK_STR(out, "");

@@ -65,6 +65,11 @@ typedef struct {
     char climate_modal[CYD_ID_LEN];
     char entity_modal[CYD_ID_LEN];
     char message_modal[CYD_ID_LEN];
+    char timer_modal[CYD_ID_LEN];
+    // Optional timer state fixture: { "id": "tea", "state": "running|paused|done", "elapsed": 45 }
+    char timer_id[CYD_ID_LEN];
+    char timer_state[12];
+    long timer_elapsed;
 
     // screen sub-document span, pointing into the fixture buffer
     const char *screen;
@@ -224,6 +229,26 @@ static bool parse_prompt(cyd_json_t *json, fixture_t *fx) {
     return cyd_json_eat(json, '}');
 }
 
+static bool parse_timer(cyd_json_t *json, fixture_t *fx) {
+    if (!cyd_json_eat(json, '{')) return false;
+    while (cyd_json_peek(json) != '}') {
+        char name[24];
+        if (!cyd_json_member(json, name, sizeof(name))) return false;
+        if (strcmp(name, "id") == 0) {
+            cyd_json_string(json, fx->timer_id, sizeof(fx->timer_id));
+        } else if (strcmp(name, "state") == 0) {
+            cyd_json_string(json, fx->timer_state, sizeof(fx->timer_state));
+        } else if (strcmp(name, "elapsed") == 0) {
+            long value = 0;
+            if (cyd_json_int(json, &value)) fx->timer_elapsed = value;
+        } else if (!cyd_json_skip(json)) {
+            return false;
+        }
+        if (!cyd_json_eat(json, ',')) break;
+    }
+    return cyd_json_eat(json, '}');
+}
+
 static bool parse_fixture(cyd_json_t *json, fixture_t *fx) {
     if (!cyd_json_eat(json, '{')) return false;
     while (cyd_json_peek(json) != '}') {
@@ -245,6 +270,10 @@ static bool parse_fixture(cyd_json_t *json, fixture_t *fx) {
             cyd_json_string(json, fx->entity_modal, sizeof(fx->entity_modal));
         } else if (strcmp(name, "messageModal") == 0) {
             cyd_json_string(json, fx->message_modal, sizeof(fx->message_modal));
+        } else if (strcmp(name, "timerModal") == 0) {
+            cyd_json_string(json, fx->timer_modal, sizeof(fx->timer_modal));
+        } else if (strcmp(name, "timer") == 0) {
+            if (!parse_timer(json, fx)) return false;
         } else if (!cyd_json_skip(json)) {
             return false;
         }
@@ -282,6 +311,23 @@ int main(int argc, char **argv) {
     if (set != ESP_OK) {
         fprintf(stderr, "screen rejected by the device decoder: %s\n", err);
         return 1;
+    }
+    // Timer fixture state: drive the real control path with a synthetic monotonic/epoch clock so a
+    // running/paused/done countdown renders exactly as the device would show it.
+    if (fx.timer_id[0] != '\0' && fx.timer_state[0] != '\0' &&
+        strcmp(fx.timer_state, "idle") != 0) {
+        extern void stub_advance_us(int64_t delta_us);
+        cyd_model_timer_control(fx.timer_id, CYD_TIMER_OP_START, cyd_events_now_ms(), NULL);
+        if (strcmp(fx.timer_state, "running") == 0) {
+            stub_advance_us((int64_t)fx.timer_elapsed * 1000000LL);
+        } else if (strcmp(fx.timer_state, "paused") == 0) {
+            stub_advance_us((int64_t)fx.timer_elapsed * 1000000LL);
+            cyd_model_timer_control(fx.timer_id, CYD_TIMER_OP_PAUSE, cyd_events_now_ms(), NULL);
+        } else if (strcmp(fx.timer_state, "done") == 0) {
+            stub_advance_us(25LL * 3600LL * 1000000LL);
+            char done[CYD_ID_LEN];
+            cyd_model_timer_tick(cyd_events_now_ms(), done, sizeof(done));
+        }
     }
     if (fx.have_alert) {
         cyd_alerts_add(NULL, fx.alert_title, fx.alert_body, fx.alert_tone, fx.alert_sticky,
@@ -348,6 +394,16 @@ int main(int argc, char **argv) {
         for (int i = 0; i < view.row_count; i++) {
             if (strcmp(view.rows[i].id, fx.message_modal) == 0) {
                 cyd_ui_open_message_modal(&view.rows[i]);
+                break;
+            }
+        }
+    }
+    if (fx.timer_modal[0] != '\0') {
+        static cyd_screen_t view;
+        cyd_model_snapshot(&view);
+        for (int i = 0; i < view.row_count; i++) {
+            if (strcmp(view.rows[i].id, fx.timer_modal) == 0) {
+                cyd_ui_open_timer_modal(&view.rows[i]);
                 break;
             }
         }
