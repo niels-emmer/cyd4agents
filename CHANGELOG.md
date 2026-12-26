@@ -7,6 +7,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.3.0] - 2026-12-26
+
+**The NTP follow-ups (M14): durable, timestamped event history; timers; tap-fired HA events; quiet hours and a theme schedule; a clock row and footer date-time.** 12 row types, 21 tools, 27 simulator fixtures, 20 host test binaries.
+
 ### Added
 
 - **Status-strip date-time.** The footer now shows the local date-time
