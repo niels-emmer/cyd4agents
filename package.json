@@ -15,6 +15,7 @@
     "sim": "sh scripts/sim-render.sh",
     "sim:check": "sh scripts/sim-check.sh",
     "check:secrets": "sh scripts/check-secrets.sh",
-    "check:docs": "python3 scripts/check-docs.py"
+    "check:docs": "python3 scripts/check-docs.py",
+    "check:readme": "bash scripts/check-readme.sh"
   }
 }

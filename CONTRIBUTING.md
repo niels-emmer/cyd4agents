@@ -45,14 +45,16 @@ gate, docs integrity) are always in scope.
 The gate is:
 
 ```sh
-npm run fw:test      # pure-module host tests (clang, no board)
+npm run fw:test        # pure-module host tests (clang, no board)
+npm run sim:check      # host render + pixel diff (the CI visual gate)
 npm run check:secrets
-npm run check:docs   # local Markdown links, heading anchors and the decision index
-npm run fw:build     # the image must build in the pinned container (Docker/network)
+npm run check:docs     # local Markdown links, heading anchors and the decision index
+npm run check:readme   # README structure, links and script coverage
+npm run fw:build       # the image must build in the pinned container (Docker/network)
 ```
 
-A UI change additionally must pass `npm run sim:check` (the host render is the CI visual gate; the
-README screenshots are simulator-rendered) and be confirmed on the panel by a human. Any reference
+A UI change additionally must be confirmed on the panel by a human (the README screenshots are
+simulator-rendered). Any reference
 change in `sim/reference/*.png` must be deliberate — attach the updated references or a
 `/debug/screen.ppm` render and describe the panel result, rather than letting a diff pass unnoticed.
 A server change needs a real request against a board or a scripted JSON-RPC fixture. "It compiles"
