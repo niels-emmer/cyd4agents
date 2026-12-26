@@ -788,8 +788,10 @@ Security gate: PASSED (no critical/high findings)
   hardware, and `ts`/`at` survived.
 - `{"tzOffsetMin":60}` via `POST /api/display` persisted across that reboot (`device_status`
   `tzOffsetMin:60`), and device local time matched the host to the second.
-- **Not yet on the glass / HA:** the clock row, footer date-time, timer sheet, quiet-hours
-  dimming/night theme and a real `ha_event` automation are proven by host tests and simulator
-  references (and the API surface where applicable) but need one human glance / HA automation test
-  (PLAN acceptance rows 26–30); the firmware version string still reads `0.2.8` (feature PRs do not
-  bump it).
+- **Human confirmation (2026-12-26):** after the review-fix image was flashed, the human confirmed
+  the display on the panel is okay — the footer date-time and clock-row rendering are accepted on
+  the glass (D10; PLAN acceptance row 30 visual part). **Still pending:** the timer sheet
+  interactions, a scheduled `alert {at}` firing, a real `ha_event` automation, and quiet-hours
+  dimming / night-theme appearance on the glass (PLAN rows 26–29) — proven by host tests, simulator
+  references and the API surface where applicable, but needing one interactive/HA check. The
+  firmware version string still reads `0.2.8` (feature PRs do not bump it).

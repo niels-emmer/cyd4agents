@@ -402,10 +402,12 @@ review-fix build, 1,533,632 B) and checked over WiFi: `tools/list` returns 21 to
 reboot, the cached "Office" screen (5 rows) restored, heap ~94–97 KB free / ~86–90 KB largest block.
 **25 passed:** a device-generated event (an `ask` whose prompt left a tap → `answer`, `seq:1`,
 `at:1798290813`) was returned by `events_get` after a hard reset, with `nextSeq:2` — the journal
-replay is verified on hardware. **26–30, 31 (visual part) pending:** the clock row, footer
-date-time, timer sheet, quiet-hours dimming/night theme and a real `ha_event` automation are covered
-by host tests and simulator references only (and checked over the API where applicable); they need a
-human glance at the glass / an HA automation test.
+replay is verified on hardware. **30 (visual part) passed:** the human confirmed the display on the
+panel after the review-fix image (2026-12-26) — the footer date-time and clock-row rendering are
+accepted on the glass (D10). **26–29 pending:** the timer sheet interactions, a scheduled `alert
+{at}` firing, a real `ha_event` automation, and quiet-hours dimming / night-theme appearance are
+covered by host tests, simulator references and the API surface where applicable, but need one
+interactive/HA check.
 
 ## Known gaps and their resolution
 
