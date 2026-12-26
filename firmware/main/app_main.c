@@ -5,6 +5,7 @@
 #include "app.h"
 #include "board.h"
 #include "capture.h"
+#include "clock.h"
 #include "display/display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -51,6 +52,11 @@ static void refresh_status(void) {
     const cyd_ha_config_t ha_config = cyd_ha_config_get();
     snprintf(status.ha_url, sizeof(status.ha_url), "%s", ha_config.url);
     cyd_ui_set_status(&status);
+    // Start SNTP only once the station has an IP: initialising before DHCP makes the first request
+    // fail and wait for the retry interval. Idempotent; called from the heartbeat task.
+    if (status.wifi) {
+        cyd_clock_start();
+    }
 }
 
 // One periodic fact: the panel is alive, on the network, and how much DRAM is left. The boot log
@@ -146,7 +152,8 @@ void app_main(void) {
     // is no interface, and it is listening the moment WiFi joins.
     const esp_err_t wifi = cyd_wifi_start();
     cyd_httpd_start();
-    // The HA poller opens HTTP connections of its own, so it needs credentials as well as a config.
+    // The HA poller needs a station; without stored credentials the panel stays a local display and
+    // message timestamps stay unset (SNTP starts from refresh_status once WiFi has an IP).
     if (wifi == ESP_OK) {
         cyd_ha_poll_start();
     }

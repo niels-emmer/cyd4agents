@@ -20,6 +20,7 @@ idf_component_register(
     "net/provision_json.c"
     "store/screen_store.c"
     "status/status.c"
+    "time/clock.c"
     "json.c"
   INCLUDE_DIRS
     "."

@@ -7,6 +7,28 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Message rows open a full-content sheet (M13, D18).** A `message` row gains an accent tap arrow and
+  is clickable: a whole-row tap opens a read-only modal with the sender and `YYYY-MM-DD HH:MM UTC`
+  timestamp in the header, the complete untruncated text in a vertically scrollable wrapped body, and
+  a close icon (a backdrop tap also closes). `/debug/click` opens it by row id and `message-close`
+  dismisses it in development builds.
+- **Device-stamped message timestamps.** `time/clock.c` starts SNTP (`pool.ntp.org`) when the WiFi
+  station is up; `cyd_clock_epoch()` reports 0 until the clock is plausible. `message` rows carry a
+  device-owned `ts` (UTC epoch seconds): stamped when sender/text change, preserved for unchanged
+  content (idempotent `screen_set`/`screen_edit` and `screen_get` round-trips), preserved across an
+  offline reboot restore, and re-stamped by `row_update {value}`. `screen_get` writes `ts`, the parser
+  accepts it, and other row types reject it. `npm run sim:check` gains the `message-modal` fixture
+  (23 fixtures) and the message/dashboard/degree references pick up the tap arrow.
+
+### Fixed
+
+- **`row_update {value}` on a message row patches the canonical `text`.** It previously stored the
+  patched string only in the row's runtime `value` alias, so `screen_get` and the cached screen kept
+  the old text while the display showed the new one. Now `text` is updated in place, `ts` is
+  re-stamped, and a reboot keeps both together.
+
 ## [0.2.8] - 2026-12-09
 
 A visual release. The climate row's title now leads with an accent-coloured dot, matching the status

@@ -68,6 +68,8 @@ void cyd_ui_open_status_modal(void);
 void cyd_ui_close_status_modal(void);
 // Opens the domain-appropriate entity sheet for an `entity` row (the LVGL lock must be held).
 void cyd_ui_open_entity_modal(const cyd_row_t *row);
+// Opens the full-content sheet for a `message` row (sender/timestamp header, scrollable text).
+void cyd_ui_open_message_modal(const cyd_row_t *row);
 // Show a short bottom toast (auto-clears on a later sync). The LVGL lock must already be held; used
 // by tap handlers and /debug/click.
 void cyd_ui_toast(const char *text, cyd_tone_t tone);

@@ -119,6 +119,18 @@ static void test_formatters(void) {
     CHECK_STR(out, "1h 2m");
     cyd_ui_format_uptime(90061, out, sizeof(out));
     CHECK_STR(out, "1d 1h 1m");
+
+    // Message timestamps: UTC civil date, empty when the clock is unset (0).
+    cyd_ui_format_timestamp(0, out, sizeof(out));
+    CHECK_STR(out, "");
+    cyd_ui_format_timestamp(1704067200u, out, sizeof(out));
+    CHECK_STR(out, "2024-01-01 00:00 UTC");
+    cyd_ui_format_timestamp(1735689599u, out, sizeof(out));
+    CHECK_STR(out, "2024-12-31 23:59 UTC");
+    cyd_ui_format_timestamp(951782400u, out, sizeof(out));
+    CHECK_STR(out, "2000-02-29 00:00 UTC");
+    cyd_ui_format_timestamp(1798295400u, out, sizeof(out));
+    CHECK_STR(out, "2026-12-26 14:30 UTC");
 }
 
 static void test_main_status_sig_inputs(void) {

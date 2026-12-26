@@ -20,7 +20,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 ## What your agent can do with it
 
-- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar, generic Home Assistant entity rows and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical.
+- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar, generic Home Assistant entity rows and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical. Tap a message row for a detail sheet with the full text, sender and a UTC timestamp — the row itself is a two-line preview.
 - **Turn any entity into a control.** An `entity` row takes a real entity id — light, switch, fan, cover, lock, media player, vacuum, scene, select or number — and a tap opens the right sheet: On/Off, Open/Stop/Close, Lock/Unlock, Play-Pause/Next/Previous, Start/Pause/Dock, Activate, one button per option, or a −/+ stepper. The poller keeps the live state and colour current. Every tap is queued off the render task, so the panel stays responsive even when Home Assistant is slow.
 - **Set the temperature from the panel.** Tap a climate row for an on-device thermostat sheet: current and target temperature, −/+ steps clamped to the entity's range, then Apply calls `climate.set_temperature`.
 - **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
@@ -59,7 +59,12 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 | Dashboard | Thermostat |
 |---|---|
 | ![A dashboard with a status row, a climate row, a three-cell car status row, four scene buttons and a message card](sim/reference/dashboard.png) | ![Thermostat sheet with Now 21.5 °C, a 22 °C target, −/+ and Cancel/Apply](sim/reference/climate-modal.png) |
-| Every dashboard row type on one screen; the message wraps to two lines and ellipsizes. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
+| Every dashboard row type on one screen; the message wraps to two lines, ellipsizes and opens on tap. | Tap a climate row to set the target; Apply calls `climate.set_temperature`. |
+
+| Messages | Message detail |
+|---|---|
+| ![Two message rows in the contrast theme: marvin's truncated build note and Claude's short note, each with a tap arrow](sim/reference/message.png) | ![Message detail sheet: marvin, a UTC timestamp, the full text and an X close button](sim/reference/message-modal.png) |
+| A message row is a one-glance preview from the agent; the text ellipsizes after two lines. | Tap the row for the full text and the device-stamped UTC timestamp; close with the X or a tap outside. |
 
 | Entity rows | Entity sheet |
 |---|---|
@@ -216,6 +221,18 @@ After that:
 
 Details and the full tool shapes are in [`docs/MCP-API.md`](docs/MCP-API.md#the-20-tools).
 
+## Messages and timestamps
+
+A `message` row is an agent's note on the panel: a sender plus a two-line text preview. Tap it to
+open a detail sheet with the sender, a UTC timestamp and the full text (scrollable if it ever needs
+to be), closed with the X icon or a tap on the backdrop.
+
+The board has no battery-backed clock. Once WiFi joins, the firmware syncs UTC with SNTP
+(`pool.ntp.org`, outbound UDP 123), and a note is stamped when its text is set or changed, or
+re-stamped when an agent patches it. The timestamp travels with the stored screen, so a reboot keeps
+it. Before the first sync — or on a board with no network — the sheet shows the sender and text
+without a timestamp. Agent-supplied timestamps are not required; the device owns `ts`.
+
 ## Themes
 
 Three runtime presets, chosen per screen with the `theme` field and remembered across reboots:
@@ -234,7 +251,8 @@ An agent cannot supply colours or coordinates; a theme is a preset name, never a
 - **Text and a small set of built-in symbols.** There are no custom icons, images or free-text input yet.
 - **No chunked request bodies.** The embedded HTTP server answers `Transfer-Encoding: chunked` with `501`, so a client that chunks large POSTs cannot send a whole screen; keep the body measurable (`Content-Length`) or use `screen_edit` one row at a time.
 - **One screen, one question at a time.** A new screen replaces the last (last writer wins), and a new `ask` replaces a pending one.
-- **Event history is in RAM.** The tap ring is lost on reboot (the screen and brightness are not).
+- **Message timestamps need the network clock.** The board has no RTC: SNTP is how UTC time arrives. A note set before the clock syncs, or on an offline board, shows no timestamp; everything else about the message still works.
+- **Event history is in RAM.** The tap ring is lost on reboot (the screen, brightness and message timestamps are not).
 
 When something misbehaves, [`docs/DEBUGGING.md`](docs/DEBUGGING.md) maps symptoms to causes and fixes.
 

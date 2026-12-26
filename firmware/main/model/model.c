@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "clock.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -49,6 +50,50 @@ static void copy_str(char *dst, size_t cap, const char *src) {
     }
     strncpy(dst, src, cap - 1);
     dst[cap - 1] = '\0';
+}
+
+static bool text_equal(const char *a, const char *b) {
+    return strcmp(a, b) == 0;
+}
+
+static const cyd_row_t *find_row_const(const cyd_screen_t *screen, const char *id) {
+    if (screen == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < screen->row_count; i++) {
+        if (strcmp(screen->rows[i].id, id) == 0) {
+            return &screen->rows[i];
+        }
+    }
+    return NULL;
+}
+
+static bool message_content_equal(const cyd_row_t *a, const cyd_row_t *b) {
+    return a->type == CYD_ROW_MESSAGE && b->type == CYD_ROW_MESSAGE &&
+           text_equal(a->message.sender, b->message.sender) &&
+           text_equal(a->message.text, b->message.text) && text_equal(a->value, b->value);
+}
+
+// Device-owned timestamp rule: keep an existing message's timestamp while its content is unchanged
+// (so a screen_get round-trip or an idempotent re-post stays a no-op), and stamp `now` when the
+// content is new/changed and the wall clock is synced. With no clock (offline boot restore), the
+// parsed value is preserved so a cached timestamp survives the reboot.
+static void stamp_message_timestamps(cyd_screen_t *next, const cyd_screen_t *prev) {
+    const uint32_t now = cyd_clock_epoch();
+    for (int i = 0; i < next->row_count; i++) {
+        cyd_row_t *row = &next->rows[i];
+        if (row->type != CYD_ROW_MESSAGE) {
+            continue;
+        }
+        const cyd_row_t *old = find_row_const(prev, row->id);
+        if (old != NULL && message_content_equal(old, row)) {
+            if (old->message.ts != 0) {
+                row->message.ts = old->message.ts;
+            }
+        } else if (now != 0) {
+            row->message.ts = now;
+        }
+    }
 }
 
 void cyd_model_init(void) {
@@ -149,6 +194,7 @@ void cyd_model_set(const cyd_screen_t *screen) {
     // rev is monotonic across screen_set and compiled screens: the incoming struct's rev is 0 and
     // must not reset the cursor clients already hold.
     const uint32_t rev = s_screen.rev + 1;
+    // Compiled screens carry no device timestamps: a message row here keeps its struct value (0).
     s_screen = *screen;
     s_screen.rev = rev;
     s_struct_gen++;
@@ -167,6 +213,7 @@ esp_err_t cyd_model_set_json(const char *json, size_t len, char *err, size_t err
     }
     const esp_err_t result = cyd_model_parse_json(json, len, scratch, err, err_cap);
     if (result == ESP_OK) {
+        stamp_message_timestamps(scratch, &s_screen);
         // screen_set is idempotent: re-posting the document already held (rev ignored) is not a
         // state change, so it must not bump rev or force the UI to rebuild.
         if (cyd_model_screen_equal(scratch, &s_screen)) {
@@ -198,6 +245,7 @@ esp_err_t cyd_model_edit_json(const char *json, size_t len, char *err, size_t er
     *scratch = s_screen;
     const esp_err_t result = cyd_model_apply_edit(scratch, json, len, err, err_cap);
     if (result == ESP_OK) {
+        stamp_message_timestamps(scratch, &s_screen);
         // An edit that changes nothing (an identical title, a re-set row) is a no-op: no rev bump, no
         // struct generation bump, so the UI does not rebuild and nothing is re-persisted.
         if (cyd_model_screen_equal(scratch, &s_screen)) {
@@ -255,6 +303,14 @@ bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err
                     row->value_m = milli;
                     changed = true;
                 }
+            } else if (row->type == CYD_ROW_MESSAGE) {
+                // `value` is the message text alias: patch the canonical `text` field so screen_get
+                // and the cached screen carry it, and re-stamp the new message (0 when unsynced).
+                if (strcmp(row->message.text, patch->value) != 0) {
+                    copy_str(row->message.text, sizeof(row->message.text), patch->value);
+                    changed = true;
+                    row->message.ts = cyd_clock_epoch();
+                }
             } else if (strcmp(row->value, patch->value) != 0) {
                 copy_str(row->value, sizeof(row->value), patch->value);
                 changed = true;
@@ -297,10 +353,6 @@ bool cyd_model_set_row_on(const char *id, bool on) {
     cyd_row_patch_t patch = {.has_on = true, .on = on};
     char err[64] = {0};
     return cyd_model_patch_row(id, &patch, err, sizeof(err));
-}
-
-static bool text_equal(const char *a, const char *b) {
-    return strcmp(a, b) == 0;
 }
 
 static bool action_equal(const cyd_action_t *a, const cyd_action_t *b) {

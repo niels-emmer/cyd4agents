@@ -96,6 +96,8 @@ typedef struct {
 typedef struct {
     char sender[CYD_SENDER_LEN];
     char text[CYD_TEXT_LEN];
+    // Device-owned Unix epoch seconds when the content was set/updated; 0 = clock unsynchronised.
+    uint32_t ts;
 } cyd_message_t;
 
 // One choice on an entity row's select/input_select sheet. A select carries its own option list

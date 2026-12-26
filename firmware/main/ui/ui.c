@@ -101,6 +101,16 @@ static lv_obj_t *s_entity_minus;
 static lv_obj_t *s_entity_plus;
 static cyd_ui_entity_cb_t s_entity_cb;
 
+// Message detail sheet. Holds the row snapshot it was built from; do_sync refreshes it when the
+// underlying row changes while the sheet is open.
+struct message_state {
+    bool active;
+    char row_id[CYD_ID_LEN];
+    cyd_row_t row;
+};
+static struct message_state s_message;
+static lv_obj_t *s_message_modal;
+
 // Change gate for the 2 s heartbeat. Computed from the model revision, the status strip and the
 // interaction state; equal to the last built signature means "nothing to redraw".
 static uint32_t s_last_sig;
@@ -529,6 +539,12 @@ static void entity_close_cb(lv_event_t *event) {
     cyd_ui_sync(true);
 }
 
+static void message_close_cb(lv_event_t *event) {
+    (void)event;
+    s_message.active = false;
+    cyd_ui_sync(true);
+}
+
 static void entity_refresh_value(void);
 
 static void entity_step(int direction) {
@@ -805,6 +821,10 @@ static void build_message_row(lv_obj_t *panel, int index, const cyd_row_t *row) 
     lv_obj_set_style_text_color(text, lv_color_hex(cyd_ui_tokens(s_theme)->text), 0);
     lv_label_set_long_mode(text, LV_LABEL_LONG_DOT);
     s_msg_text[index] = text;
+
+    // Tappable affordance: the whole row opens the full-content detail sheet.
+    lv_obj_t *arrow = make_label(panel, LV_SYMBOL_RIGHT, &s_st_accent);
+    lv_obj_set_style_text_font(arrow, &lv_font_montserrat_20, 0);
 }
 
 // Generic HA entity row: label, the live state (poller-fed) and an arrow that opens the sheet.
@@ -863,7 +883,7 @@ static void build_row(lv_obj_t *parent, int index) {
 
     const bool row_clickable = row->type == CYD_ROW_STATUS || row->type == CYD_ROW_ACTION ||
                                row->type == CYD_ROW_TOGGLE || row->type == CYD_ROW_CLIMATE ||
-                               row->type == CYD_ROW_ENTITY;
+                               row->type == CYD_ROW_ENTITY || row->type == CYD_ROW_MESSAGE;
     if (row_clickable) {
         lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(panel, (void *)(intptr_t)(index << 2));
@@ -1183,6 +1203,8 @@ static void build_screen(void) {
     s_entity_value_label = NULL;
     s_entity_minus = NULL;
     s_entity_plus = NULL;
+    s_message_modal = NULL;
+    s_message.active = false;
     s_toast = NULL;
     s_toast_text[0] = '\0';
 
@@ -1788,6 +1810,111 @@ static void build_entity_modal(void) {
     animate_y(card, 60, rect.y, MOTION(MS_MODAL));
 }
 
+// --- message sheet ------------------------------------------------------------------------------
+// A message row is a one-glance preview (sender + two lines with an ellipsis). Tapping it opens this
+// sheet: sender and device-stamped UTC timestamp in the header, the full untruncated text in a
+// scrollable body, and a close icon (a backdrop tap also closes). do_sync refreshes the snapshot and
+// rebuilds the sheet if a row_update changes the row while it is open.
+static void build_message_modal(void) {
+    if (!s_message.active) {
+        if (s_message_modal != NULL) {
+            lv_obj_delete_async(s_message_modal);
+            s_message_modal = NULL;
+        }
+        return;
+    }
+    if (s_message_modal != NULL) {
+        return;
+    }
+
+    const cyd_ui_tokens_t *t = cyd_ui_tokens(s_theme);
+    s_message_modal = make_obj(s_screen);
+    lv_obj_set_pos(s_message_modal, 0, 0);
+    lv_obj_set_size(s_message_modal, BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_message_modal, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_message_modal, LV_OPA_40, 0);
+    lv_obj_add_flag(s_message_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_message_modal, message_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_clear_flag(s_message_modal, LV_OBJ_FLAG_SCROLLABLE);
+
+    const cyd_ui_rect_t rect = cyd_ui_modal_card(BOARD_LCD_H_RES, BOARD_LCD_V_RES, 8, 8);
+    lv_obj_t *card = make_obj(s_message_modal);
+    lv_obj_set_pos(card, rect.x, rect.y);
+    lv_obj_set_size(card, rect.w, rect.h);
+    lv_obj_add_style(card, &s_st_card, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(t->accent), 0);
+    lv_obj_set_style_shadow_width(card, 16, 0);
+    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // swallow backdrop taps
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_pad_row(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *header = make_obj(card);
+    lv_obj_set_width(header, LV_PCT(100));
+    lv_obj_set_height(header, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(header, 0, 0);
+    lv_obj_set_style_pad_column(header, 8, 0);
+    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, 0);
+
+    lv_obj_t *heading = make_obj(header);
+    lv_obj_set_flex_grow(heading, 1);
+    lv_obj_set_height(heading, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(heading, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(heading, 0, 0);
+    lv_obj_set_style_pad_row(heading, 2, 0);
+    lv_obj_set_style_bg_opa(heading, LV_OPA_TRANSP, 0);
+
+    lv_obj_t *sender = make_label(heading, s_message.row.message.sender, &s_st_accent);
+    lv_obj_set_width(sender, LV_PCT(100));
+    lv_label_set_long_mode(sender, LV_LABEL_LONG_DOT);
+
+    char stamp[32];
+    cyd_ui_format_timestamp(s_message.row.message.ts, stamp, sizeof(stamp));
+    if (stamp[0] != '\0') {
+        lv_obj_t *when = make_label(heading, stamp, &s_st_muted_small);
+        lv_obj_set_width(when, LV_PCT(100));
+    }
+
+    lv_obj_t *close = make_obj(header);
+    lv_obj_set_size(close, t->min_target, t->min_target);
+    lv_obj_add_style(close, &s_st_button, 0);
+    lv_obj_add_style(close, &s_st_button_pressed, LV_STATE_PRESSED);
+    lv_obj_add_flag(close, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(close, message_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *close_icon = make_label(close, LV_SYMBOL_CLOSE, &s_st_label);
+    lv_obj_center(close_icon);
+
+    const char *text =
+        s_message.row.value[0] != '\0' ? s_message.row.value : s_message.row.message.text;
+    lv_obj_t *body = make_obj(card);
+    lv_obj_set_width(body, LV_PCT(100));
+    lv_obj_set_flex_grow(body, 1);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(body, 0, 0);
+    lv_obj_set_style_pad_right(body, 3, 0);
+    lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_style(body, &s_st_scrollbar, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
+
+    lv_obj_t *content = make_label(body, text, &s_st_label);
+    lv_obj_set_width(content, LV_PCT(100));
+    lv_obj_set_height(content, LV_SIZE_CONTENT);
+    lv_label_set_long_mode(content, LV_LABEL_LONG_WRAP);
+
+    animate_y(card, 60, rect.y, MOTION(MS_MODAL));
+}
+
 // --- status sheet -------------------------------------------------------------------------------
 // Returns the value label so a sheet can refresh a frequently-changing row in place.
 static lv_obj_t *add_info_row(lv_obj_t *parent, const char *label, const char *value,
@@ -2045,6 +2172,11 @@ static uint32_t compute_sig(void) {
         hash = cyd_ui_sig_str(hash, s_entity.row.value);
         hash = cyd_ui_sig_mix(hash, (uint32_t)s_entity.value_m);
     }
+    // Only open/close identity: row changes refresh the snapshot in do_sync() before rebuilding.
+    hash = cyd_ui_sig_mix(hash, s_message.active ? 1u : 0u);
+    if (s_message.active) {
+        hash = cyd_ui_sig_str(hash, s_message.row_id);
+    }
     hash = cyd_ui_sig_mix(hash, toast_active() ? 1u : 0u);
     if (toast_active()) {
         hash = cyd_ui_sig_str(hash, s_toast_text);
@@ -2091,6 +2223,20 @@ void cyd_ui_open_entity_modal(const cyd_row_t *row) {
     // the caller's copy, because the sheet outlives this call.
     s_entity.action_count =
         cyd_entity_actions(&s_entity.row, s_entity.actions, CYD_ENTITY_OPTIONS_MAX);
+    cyd_ui_sync(true);
+}
+
+void cyd_ui_open_message_modal(const cyd_row_t *row) {
+    if (row == NULL || row->type != CYD_ROW_MESSAGE) {
+        return;
+    }
+    if (s_message_modal != NULL) {
+        lv_obj_delete_async(s_message_modal);
+        s_message_modal = NULL;
+    }
+    s_message.active = true;
+    s_message.row = *row;
+    snprintf(s_message.row_id, sizeof(s_message.row_id), "%s", row->id);
     cyd_ui_sync(true);
 }
 
@@ -2189,6 +2335,12 @@ bool cyd_ui_debug_control(const char *action) {
         }
         return true;
     }
+    if (strcmp(action, "message-close") == 0) {
+        if (s_message.active) {
+            message_close_cb(NULL);
+        }
+        return true;
+    }
     return false;
 }
 
@@ -2222,11 +2374,32 @@ static void do_sync(void) {
         update_row_values(true);
         s_last_rev = rev;
     }
+    // An open message sheet follows its row: a row_update while it is open refreshes the snapshot
+    // and rebuilds the sheet instead of leaving stale text on screen.
+    if (s_message.active && s_message_modal != NULL) {
+        for (int i = 0; i < s_view.row_count; i++) {
+            const cyd_row_t *row = &s_view.rows[i];
+            if (strcmp(row->id, s_message.row_id) != 0 || row->type != CYD_ROW_MESSAGE) {
+                continue;
+            }
+            const bool same = strcmp(row->message.sender, s_message.row.message.sender) == 0 &&
+                              strcmp(row->message.text, s_message.row.message.text) == 0 &&
+                              strcmp(row->value, s_message.row.value) == 0 &&
+                              row->message.ts == s_message.row.message.ts;
+            if (!same) {
+                s_message.row = *row;
+                lv_obj_delete_async(s_message_modal);
+                s_message_modal = NULL;
+            }
+            break;
+        }
+    }
     update_strip();
     build_banner();
     build_modal();
     build_thermo_modal();
     build_entity_modal();
+    build_message_modal();
     build_status_modal();
     build_toast();
     s_last_sig = sig;
@@ -2303,6 +2476,8 @@ void cyd_ui_init(void) {
     s_entity_minus = NULL;
     s_entity_plus = NULL;
     memset(&s_entity, 0, sizeof(s_entity));
+    s_message_modal = NULL;
+    memset(&s_message, 0, sizeof(s_message));
     cyd_ui_sync(false);
     ESP_LOGI(TAG, "renderer ready (%dx%d, theme=%s)", BOARD_LCD_H_RES, BOARD_LCD_V_RES,
              cyd_theme_name(s_theme));

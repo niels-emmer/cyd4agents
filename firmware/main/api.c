@@ -626,8 +626,10 @@ static const char HELP_ROWS[] =
     "cover, lock, media_player, vacuum, scene, select, input_select, number, input_number (climate "
     "keeps its own row); domain is inferred from the prefix.\\n"
     "message | id,sender,text (value is a text alias) | a chat-like two-line card, sender<=16 in "
-    "the accent colour, text<=120; row_update {id,value} replaces the text in place, no rebuild, "
-    "no height change.\\n"
+    "the accent colour, text<=120; a whole-row tap opens a detail sheet with sender, device-set "
+    "UTC timestamp (ts; SNTP, omitted while unsynced) and the full scrollable text plus a close "
+    "icon; row_update {id,value} (value<=24) replaces the text in place and re-stamps, no rebuild, "
+    "no height change (use screen_edit set for a longer note).\\n"
     "Title<=32; screen document<=3072 bytes, request body<=4096; theme slate|paper|contrast; "
     "screen_set has the exact schema.";
 
@@ -678,7 +680,8 @@ static const char HELP_ALL[] =
     "{id,label,on,entity,service?}; stepper {id,label,value,min,max,step,unit?,entity,service,field}; "
     "divider {}; climate {id,label,entity (climate.*), current_value?,current_unit?,target_value?,"
     "unit?,min?,max?,step?}; multi_status {id,label,items[1-3]}; scene_bar {id,label,"
-    "items[1-4] of scene.*}; message {id,sender,text}; entity {id,label,entity,domain?,options?,"
+    "items[1-4] of scene.*}; message {id,sender,text} (tap opens the full text); entity "
+    "{id,label,entity,domain?,options?,"
     "min?,max?,step?} (a generic HA control whose tap opens a domain sheet: light/switch/fan, "
     "cover, lock, media_player, vacuum, scene, select/input_select, number/input_number). Tones: "
     "ok|warn|err|muted. Every row type in "

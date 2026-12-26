@@ -1,0 +1,12 @@
+{
+  "status": { "wifi": true, "ip": "192.168.1.50", "ha": false, "heap": 80, "ssid": "home" },
+  "messageModal": "note",
+  "screen": {
+    "title": "Messages",
+    "theme": "slate",
+    "rows": [
+      { "id": "note", "type": "message", "sender": "marvin", "text": "Build finished with no errors. Deploy is live and tests are green. Full log: build/214-passed.log; all checks passed.", "ts": 1798295400 },
+      { "id": "short", "type": "message", "sender": "Claude", "text": "Coffee is ready." }
+    ]
+  }
+}

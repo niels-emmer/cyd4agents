@@ -6,15 +6,17 @@ implemented v1** (Home Assistant is configured on the accepted reference unit; t
 by that, it only exercises the HA path).
 
 The product has no host daemon and no cloud component. The only runtime system is the ESP32, the
-agent that talks to it, and Home Assistant.
+agent that talks to it, and Home Assistant. The device makes one outbound internet request of its
+own: SNTP to `pool.ntp.org` (UDP 123) to set the wall clock used for message timestamps.
 
 ## Data flow
 
 ```
 agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token──► Home Assistant
         (LAN)                              │  ▲
-                                           │  └── SPIFFS: screen, two slots
-                                           │      NVS: WiFi, HA URL, HA token, device token
+                                           │  ├── UDP 123 SNTP ──► pool.ntp.org (internet)
+                                           │  ├── SPIFFS: screen, two slots
+                                           │  └── NVS: WiFi, HA URL, HA token, device token
                                            │
                                  USB serial│ (provisioning, flashing — physical)
                                            ▼
@@ -41,6 +43,7 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | B3 | **agent → device** | The agent is semi-trusted: it can rewrite the screen, raise prompts and call HA through the device |
 | B4 | **physical → device (USB serial)** | Serial can provision credentials and reflash; physical access is effectively root |
 | B5 | **flash → runtime** | NVS and the app image are not encrypted; reading flash reveals tokens and firmware |
+| B6 | **device → NTP (internet)** | Unauthenticated UDP 123 to `pool.ntp.org`; a spoofed reply can shift the displayed message timestamp (display metadata only; timeouts and prompt expiry use the monotonic boot clock) |
 
 ## STRIDE
 
@@ -65,6 +68,7 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
 | 17 | Tampering | A torn SPIFFS write leaves a half-screen | Two slots + read-back + NVS pointer commit; boot falls back to the other slot (I6) | mitigated |
 | 18 | EoP | A token holder uses `/debug/click` to impersonate a human tap and answer its own `ask` | Release images compile `/debug/*` out (`CONFIG_CYD_ENABLE_DEBUG_ENDPOINTS`, default `n`); only a development build has the route | mitigated (F-2) |
 | 19 | DoS | An escaped MCP tool name (`screen\u005fset`) skips the heap guard | Guard re-checked on the decoded name in `mcp.c`; the transport also returns `503` after parsing | mitigated (F-1) |
+| 20 | Spoofing | A LAN host (or path) spoofs the SNTP reply and shifts message `ts` | The clock is display metadata only: no auth, expiry, timeout or routing decision reads it; prompt/alert lifetimes use the monotonic boot clock. The server is a fixed compile-time `pool.ntp.org`, not caller-configurable. Worst case is a wrong timestamp shown on a note | accepted (residual) |
 
 ## Accepted risks
 
@@ -83,6 +87,9 @@ agent / MCP client ──HTTP :80 + bearer──► device ──HTTP + HA token
   device lives in the owner's home.
 - **No device-side audit log.** Events are RAM-only and unattributed; there is no tamper-evident
   history. Accepted for a single-user panel (D05).
+- **Unauthenticated SNTP.** The wall clock comes from plain UDP SNTP; a spoofed reply can only
+  change the displayed message timestamp (display metadata, not used for any security decision).
+  The single fixed time source keeps the outbound surface to one hostname.
 - **A hostile agent with the token can control whatever HA permits.** The device is a proxy; it does
   not add an authorization layer beyond naming the target. Scope the HA token to the entities the
   panel needs.
