@@ -714,3 +714,82 @@ the climate row, and the row still fits `17.9` + `18 °C` + arrow with no clippi
 Cancel/Apply), `thermo-cancel` dismissed it, and no Apply was sent, so no HA target changed. The
 **release** image was re-flashed afterwards; the dashboard restored and `/debug/*` is 404 again. No
 token was printed.
+
+## M14 review — docs, code, security (2026-12-26)
+
+A three-part review of the M14 range (`32569ee..7c18899`: durable event journal, timer row +
+scheduled alerts, `ha_event` action, display policy, clock row + `device_status` time, footer
+date-time), run on the accepted unit after the six feature PRs merged. Method: a docs-drift audit
+against the code and the live device, a code review of the whole range (the `@reviewer` subagent
+plus a read-through of every changed module), and the ten-check security audit from
+[`PROCESS.md`](PROCESS.md) done directly on the tree (the `@security-auditor` subagent produced no
+usable output this session, so every check below is backed by a command or a file review rather
+than by a delegation). Deliverables: one docs/fix PR (`fix/m14-review`) with decisions
+[D24](decisions/D24-journal-flush-off-lvgl-task.md), the fixes below, and the docs sweep.
+
+### Findings fixed in this review
+
+| Severity | Finding | Fix |
+|---|---|---|
+| High | **I17 regression:** `cyd_events_add()` appended to the SPIFFS journal synchronously, and tap handlers call it on the **LVGL task** (a flash write, plus a ~6.6 KB compaction every 65th event) — the exact stall I17 forbids | `cyd_events_add` writes only the RAM ring; `cyd_events_flush()` appends/compacts from the 500 ms housekeeping tick; `events_get` already merged un-flushed ring events (D24). ≤ ~500 ms / ≤ 16 events at risk on a power cut, documented in MCP-API/DEBUGGING |
+| High | `cyd_ui_set_status()` copied `s_status` on the heartbeat without the LVGL lock while the renderer and the new 1 Hz clock/footer tick read it (`tz_offset_min`, wifi/ha) | copy under `lvgl_port_lock` (heartbeat retries next tick if busy) |
+| Medium | `cyd_ui_set_theme_override()` did not repaint; it relied on the heartbeat's subsequent `cyd_ui_sync` | setter calls `cyd_ui_sync(false)` after unlocking |
+| Medium | `cyd_events_log_enable()` ran **after** `cyd_events_start()` and reset the ring, so an event added in the boot window could be wiped and its seq reused | the housekeeping task starts after the journal replay |
+| Medium | `events_get` `since` permanently hides pre-sync (`at == 0`) events for a cursor that only advances by `since` | documented (MCP-API argument table, tool description): read them with `afterSeq`; a `since` filter only matches events with `at` |
+| Medium | `display_config` with `quiet:false` plus `quietFrom`/`quietTo` in one call enables quiet (window fields win) | documented in MCP-API and the tool description (kept: setting a window means enabling it) |
+| Low | `row_update {on}` was accepted on timer/clock rows (mutating a field the parser rejects, bumping rev) | `has_on` added to the timer/clock label-only guard |
+| Low | A pause tap at/after a timer's deadline set DONE and swallowed the `timer_done` alert/event | PAUSE with zero remaining leaves the timer RUNNING; the tick completes it and emits `timer_done` |
+| Low | `/api/events` `after`/`since` accepted values that overflow `strtol` as `LONG_MAX` | `errno == ERANGE` rejected with `400` |
+| Low | `events_tick` stack (3072 B) held a ~720 B `cyd_row_t` copy alongside prompt locals | stack raised to 4096 B |
+| Low | Compaction's remove-fallback called `remove(s_path)` while the old journal handle was still open | the fallback closes the old handle before removing |
+| Low | `cyd_display_policy_set()` accepted an equal quiet window (API rejected it; a direct caller could store one that loads disabled) | rejected in the policy layer too |
+| Docs | Stale claims: README "event history is in RAM" and an 11-row/20-tool list; `firmware/README.md` said 19 tools and 5 row types; AGENTS said 20 tools / D01–D17 / I1–I16; INVARIANTS I13 said 20 tools; DEVELOPMENT said 20-tool and 23 fixtures; PLAN M14 counts/order; MCP-API rows guide size (3.0 → 3.5 KB measured); threat model said "Event data: RAM only" and described SNTP impact for messages only; SECURITY lacked the outbound-event, display-policy and flash-wear entries; CHANGELOG fixture counts/blank line | all corrected in the same PR; new DEBUGGING entries for clock/footer, quiet hours, timer reset, `display_config` 400 and `ha_event` failure |
+
+Accepted without change (documented): `since` vs pre-sync events; NVS multi-key write is
+best-effort (same as brightness/HA config); `events_get` reads the journal under the events lock
+(human-paced, ≤ 6.5 KB); a token holder can write NVS repeatedly (flash wear, no new capability);
+`row_update` serialises label changes to a running timer without touching its runtime state.
+
+### Security audit (ten checks)
+
+```
+Security gate: PASSED (no critical/high findings)
+```
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | No secrets | pass | `npm run check:secrets` clean; new NVS keys (`tz_min`, `dq_*`, `th_*`) are non-secret; journal/event data carries row/kind/data/at only; no token in logs (grep of new `ESP_LOG*` lines) |
+| 2 | Bearer gate | pass | Route table enumerated: 31 entries in a dev build — 3 public (`/health`, `/`, `/.well-known/mcp.json`), `GET /mcp` 405 (pre-existing, documented), **27 gated** incl. the new `GET`/`POST /api/display`, the new routes are wrapped by the same `GATED()` gate, catch-all gated, `max_uri_handlers=40` with registration-error logging |
+| 3 | Secrets only in NVS | pass | No credential field added to the screen/action/policy/event schema; `display_config` returns no secret; `device_status` adds only `time`/`synced`/`tzOffsetMin` |
+| 4 | Bounded JSON | pass | `seconds` strict 1..86400; `showDate` bool; `ha_event` event `[a-z0-9_]+` ≤24, string-only data ≤40 JSON-escaped into a worst-case buffer; `alert.at` non-negative, ≤24 h, synced clock; `display_config` strict presence/types/ranges (`args_has`); `/api/events` digits-only + ERANGE; journal treated as untrusted on load (magic/size/count/NUL/seq!=0); tests green |
+| 5 | No full framebuffer | pass | No new draw buffer; clock/footer/timer are LVGL labels; policy changes backlight PWM + theme preset only |
+| 6 | Async waits | pass | Unchanged (I10); a pending prompt overrides quiet brightness (pure-logic tested) so an `ask` cannot be hidden |
+| 7 | Per-entity HA | pass | Poller unchanged and skips timer/clock rows (no entity); `ha_scenes`/`ha_entities` remain the fixed-template exceptions; `ha_event` posts only to the configured HA endpoint |
+| 8 | Tests and simulator | pass | `npm run fw:test`: 20 binaries, 0 failures (`test_events` 246, `test_timer` 94, `test_action` 24, `test_ha` 377, `test_display_policy` 65, `test_api_device` 153, `test_clock` 35, `test_ui_logic` 93, `test_mcp` 114, …); `npm run sim:check`: 27 fixtures, 0 px; device evidence below |
+| 9 | Docs integrity | pass | `npm run check:docs`: clean, 46 markdown files (D24 indexed, README anchor updated) |
+| 10 | Threat model current | pass | `docs/threat-models/device.md` + `SECURITY.md` updated: journal asset (SPIFFS, unattributed), display-policy config, `ha_event` outbound rule, SNTP impact widened to clock/footer/quiet-hours/scheduled alerts (all UX metadata; timer deadlines and lifetimes stay monotonic), NVS-wear/flash-write accepted risk, mitigations 7–8 |
+
+### Gate evidence
+
+- `npm run fw:test` — 20 host binaries, 0 failures.
+- `npm run sim:check` — 27 fixtures, 0 px differ.
+- `npm run check:docs` — clean (46 files); `npm run check:secrets` — clean.
+- `npm run fw:build` — release image **1,533,632 B** (`0x1766c0`), ~27 % of the 2.0 MB app partition
+  free; exit 0.
+
+### Device evidence (accepted unit, review-fix build)
+
+- Flashed the review-fix release image (`1,533,632 B`, hash verified); booted, `synced:true`,
+  heap 96,572 B / largest block 90,112 B, HA up, cached "Office" screen (5 rows, slate) restored.
+- **Durable event journal across a real reboot:** a device-generated event (`ask` timeout → prompt
+  answered on the panel → `{"seq":1,"ts":60628,"at":1798290813,"row":"prompt","kind":"answer",
+  "data":"ok"}`) was returned by `events_get` **after a hard reset** (`esptool ... flash_id`
+  resets the chip), with `nextSeq:2` — the journal replay and `seq` continuity are verified on
+  hardware, and `ts`/`at` survived.
+- `{"tzOffsetMin":60}` via `POST /api/display` persisted across that reboot (`device_status`
+  `tzOffsetMin:60`), and device local time matched the host to the second.
+- **Not yet on the glass / HA:** the clock row, footer date-time, timer sheet, quiet-hours
+  dimming/night theme and a real `ha_event` automation are proven by host tests and simulator
+  references (and the API surface where applicable) but need one human glance / HA automation test
+  (PLAN acceptance rows 26–30); the firmware version string still reads `0.2.8` (feature PRs do not
+  bump it).

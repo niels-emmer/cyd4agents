@@ -15,13 +15,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (blank while the clock is unsynced; refreshed by the 1 Hz tick and only re-written when the
   minute changes). The right icon cluster is content-sized so the title keeps its room. New
   `footer-stress` simulator fixture (long title, offline, alert, date-time) plus re-rendered
-  references for the new footer.
+  references for the new footer (27 fixtures in the suite).
 - **`clock` row and wall-clock fields in `device_status` (D23).** A `clock` row
   (`{id, label?, showDate?}`, date line on by default) shows local `HH:MM` from SNTP plus the
   display policy `tzOffsetMin`, with a short date (`Sat 26 Dec`) when enabled, repainted once a
   second without bumping `rev`; it shows `--:--` and no date while the clock is unsynced.
   `device_status` now returns `time` (UTC epoch seconds, 0 unsynced), `synced` and `tzOffsetMin`.
-  New simulator fixture `clock` (26 fixtures); docs and help updated (12 row types).
+  New simulator fixture `clock`; docs and help updated (12 row types).
 - **Display policy: quiet hours and a day/night theme schedule (D22).** New `display_config` tool
   (21 tools now; `GET`/`POST /api/display`) stores a fixed UTC offset (`tzOffsetMin`), a local quiet
   window (`quietFrom`/`quietTo`, `quietBrightness`), and an optional `themeSchedule` with
@@ -40,12 +40,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   event (`start` / `pause` / `reset`); completion sets DONE, raises a non-sticky "Timer done" alert
   and appends a `timer_done` event within the 500 ms housekeeping tick. Runtime state is RAM-only
   (a reboot returns the timer to idle at its full duration), and a `screen_set` during a run stays
-  a no-op. Simulator fixtures `timer` and `timer-modal` join the visual gate (25 fixtures).
+  a no-op. Simulator fixtures `timer` and `timer-modal` join the visual gate.
 - **Scheduled alerts.** `alert` accepts `at` (UTC epoch seconds, at most 24 h ahead, requires a
   synchronised clock): the alert is reserved invisibly with its returned id and appears when the
   device wall clock reaches `at`, living `timeoutMs` from then; `dismiss` cancels it before or
   after. A time already due shows immediately; an unsynced clock or a far-future time is a `400`.
-
 - **Durable, wall-clock-stamped event history (M14, D19).** Events now survive a reboot: the newest
   64 are appended to a SPIFFS journal (`/spiffs/events.log`, fixed 102-byte records), replayed at
   boot into the 16-entry RAM ring, and `seq` continues after the last stored event. Each event
@@ -64,7 +63,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   content (idempotent `screen_set`/`screen_edit` and `screen_get` round-trips), preserved across an
   offline reboot restore, and re-stamped by `row_update {value}`. `screen_get` writes `ts`, the parser
   accepts it, and other row types reject it. `npm run sim:check` gains the `message-modal` fixture
-  (23 fixtures) and the message/dashboard/degree references pick up the tap arrow.
+  and the message/dashboard/degree references pick up the tap arrow.
+
+### Changed
+
+- **Event-journal appends run off the LVGL task (D24, I17).** Review fix: `cyd_events_add` wrote
+  the SPIFFS journal synchronously, and tap handlers call it on the renderer task (a flash write,
+  plus a full-file compaction every 65th event). It now writes only the RAM ring; the 500 ms
+  housekeeping tick flushes un-journaled events (and compacts) through `cyd_events_flush`, and
+  `events_get` merges un-flushed ring events so reads stay immediate. A power cut loses at most the
+  last ~500 ms (≤ 16 events). The housekeeping task starts after the journal replay at boot.
+- **Review hardening.** `cyd_ui_set_status` copies under the LVGL lock (the 1 Hz clock/footer tick
+  reads `s_status.tz_offset_min`); the theme override repaints immediately instead of relying on
+  heartbeat ordering; `row_update {on}` is rejected on timer/clock rows too; a pause tap at a
+  timer's deadline no longer swallows `timer_done`; `/api/events` rejects `after`/`since` values
+  that overflow `strtol`; the events tick stack is 4096 B; compaction closes the old journal handle
+  before its remove-fallback; `cyd_display_policy_set` rejects an equal quiet window.
 
 ### Fixed
 

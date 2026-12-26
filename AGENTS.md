@@ -8,8 +8,8 @@ Assistant** on the LAN. **The device is the server.** Nothing runs on a desktop,
 runtime; the Node toolchain exists to build, flash and provision only.
 
 This inverts the prior project (`cyd-macropad`), which was a host daemon driving a dumb renderer.
-Here the screen model, the prompt, the event ring, the HA poller and the HTTP surface all live on the
-ESP32. That inversion is the product, and it is affordable because deleting the host-facing
+Here the screen model, the prompt, the durable event history, the display policy, the HA poller and
+the HTTP surface all live on the ESP32. That inversion is the product, and it is affordable because deleting the host-facing
 WebSocket protocol frees about 27 KB of DRAM for the server.
 
 **Status: v3 integration — implemented and hardware-accepted.** The v2 integration merged five worker
@@ -31,11 +31,19 @@ display instead of a ~2.6 s reset loop, and the flasher page opens on a two-step
 flow. **0.2.6** adds the generic `entity` row (12 whitelisted HA domains, a fixed action → service
 sheet) and `ha_entities` (the 20th tool, domain discovery through one fixed template), and moves every
 UI-initiated HA call off the LVGL task onto the HA worker's bounded FIFO (H2, [D17](docs/decisions/D17-tap-ha-dispatch-off-lvgl-task.md)/[I16](docs/INVARIANTS.md)). **0.2.7** moved idle static buffers to checked heap and coalesced value-only saves; **0.2.8** added
-the climate row title dot. The current branch adds the tappable message detail sheet and
-device-stamped SNTP timestamps (M13, D18); the M14 follow-up makes the event history a durable,
-wall-clock-stamped SPIFFS journal (D19). **Home Assistant is configured** on the accepted reference
-unit. `docs/PLAN.md` carries the honest per-milestone status; do not assume a route/tool
-is implemented merely because it is documented — check `firmware/main/` and the live `/health`.
+the climate row title dot. M13 added the tappable message detail sheet and device-stamped SNTP
+timestamps (D18). **M14 (the NTP follow-ups) is implemented and flashed on the accepted reference
+unit:** a durable, wall-clock-stamped SPIFFS event journal (D19, appends flushed from the
+housekeeping tick by D24), a `timer` row and scheduled `alert {at}` (D20), an `ha_event` action that
+fires a Home Assistant event on tap (D21), a persisted display policy for quiet hours and a
+day/night theme schedule (D22), and a `clock` row plus the footer date-time and `device_status`
+`time`/`synced`/`tzOffsetMin` (D23). **12 row types, 21 tools, 27 simulator fixtures, 20 host test
+binaries.** On-device checks for M14 cover the API surface over WiFi (tools/list, device_status,
+display_config, events, aliveness); the on-glass look of the clock row and footer date-time has the
+simulator references and a human glance, not a `/debug/screen.ppm` capture yet. **Home Assistant is
+configured** on the accepted reference unit. `docs/PLAN.md` carries the honest per-milestone status;
+do not assume a route/tool is implemented merely because it is documented — check `firmware/main/`
+and the live `/health`.
 
 ## Documentation split
 
@@ -57,10 +65,12 @@ device correctly, it belongs here or in `docs/`.
 An agent speaks **JSON-RPC 2.0 over `POST /mcp`** (protocol `2025-06-18`, stateless, no SSE) and
 everyone else can use the thin **REST mirror** under `/api/*`. Both land in `esp_http_server` behind
 one bearer gate, except three designed public routes (`/health`, `/`, `/.well-known/mcp.json`).
-Handlers call into four device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
-rows, including the generic HA `entity` row, the timer and the clock), `events.c` (a durable 64-record event journal with a 16-entry RAM ring plus one pending prompt), `ha.c` (an `esp_http_client` poller,
-validated service calls and write-only runtime config against HA's REST API) and `store/` (a
-two-slot SPIFFS cache of the screen plus an NVS pointer). LVGL renders rows, a modal for `ask`, a
+Handlers call into five device-owned stores: `model.c` (a fixed-array `cyd_screen_t` of up to 8 typed
+rows, including the generic HA `entity` row, the timer and the clock), `events.c` (a durable
+64-record event journal with a 16-entry RAM ring plus one pending prompt), `ha.c` (an
+`esp_http_client` poller, validated service calls, tap-fired `ha_event` events and write-only
+runtime config against HA's REST API), `store/` (a two-slot SPIFFS cache of the screen plus an NVS
+pointer) and `display/policy.c` (the persisted quiet-hours / theme-schedule policy in NVS). LVGL renders rows, a modal for `ask`, a
 banner for `alert`, and a status strip; touch resolves a tap to a row or an option. Blocking waits
 (`ask`, `wait_for_answer`, `/api/events/wait`) run off the HTTP worker on both `/mcp` and `/api`. The
 panel renders the cached screen on boot **before the network starts**, so it is a working dashboard
@@ -72,10 +82,10 @@ instead of resetting.
 
 | Trigger | File |
 |---|---|
-| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I16, each with the mechanism that keeps it true |
+| Any change to rendering, state, boot order, protocol, security, or storage | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) — I1–I17, each with the mechanism that keeps it true |
 | Touching the HTTP/MCP contract, tool shapes, screen JSON, limits | [`docs/MCP-API.md`](docs/MCP-API.md) — the full wire contract |
-| Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M7 with acceptance checks and honest status |
-| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D17 with rejected alternatives |
+| Planning work or checking what "done" means | [`docs/PLAN.md`](docs/PLAN.md) — M0–M14 with acceptance checks and honest status |
+| Understanding why something is shaped oddly | [`docs/DECISIONS.md`](docs/DECISIONS.md) and [`docs/decisions/`](docs/decisions/) — D01–D24 with rejected alternatives |
 | Setting up a machine, building, flashing, provisioning, testing over LAN | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 | Starting or ending any work session (docs + security audit ritual) | [`docs/PROCESS.md`](docs/PROCESS.md) |
 | Something does not work | [`docs/DEBUGGING.md`](docs/DEBUGGING.md) — symptom → cause → action |
@@ -117,8 +127,11 @@ instead of resetting.
 - **There is no RTC.** The device has no battery-backed clock: `time/clock.c` starts SNTP
   (`pool.ntp.org`) once WiFi has an IP (idempotent call from `refresh_status()` in the heartbeat
   loop, so the first request does not race DHCP), and `cyd_clock_epoch()` reports 0 until the clock
-  is plausible (>= 2024-01-01). Message `ts` stamps depend on it; an offline board or a pre-sync row
-  shows no timestamp rather than a fabricated one. Host tests link the stub in `tests/stubs/`.
+  is plausible (>= 2024-01-01). Message `ts`/event `at` stamps, the `clock` row, the footer
+  date-time, quiet hours, the day/night theme and `alert {at}` all depend on it; an offline board or
+  a pre-sync row shows no timestamp / `--:--` / a blank footer rather than a fabricated time. The
+  display policy's `tzOffsetMin` is a **fixed offset** (no DST rules — update it across DST). Host
+  tests link the stub in `tests/stubs/`.
 
 ## Build and verify
 
@@ -156,6 +169,25 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 
 - **Screens carry geometry and values, never pixels.** A screen document is a title and up to 8 rows;
   the firmware owns every rectangle. An agent cannot place anything at absolute coordinates (I2).
+- **Time is one source, shown honestly.** The `clock` row, the footer date-time and the quiet-hours
+  window all use the same SNTP epoch plus the display policy's `tzOffsetMin`; while unsynced they
+  show placeholders (`--:--` / blank), never a guessed time. Pure formatters live in `ui_logic.h`.
+- **The display policy is device configuration, not screen content.** Quiet hours, `quietBrightness`,
+  the fixed UTC offset and the day/night theme schedule live in NVS (`display_config`, D22) so a
+  `screen_set` cannot wipe them; the schedule overrides only the rendered preset (the document's
+  `theme` is untouched), a pending prompt always shows at the user brightness, and an explicit
+  `set_brightness` inside quiet hours wakes the panel for the rest of that window. It is
+  heap-guarded like `ha_config_set` (its set path writes NVS) and the heartbeat applies it.
+- **Timer runtime and scheduled alerts are RAM-only by design (D20).** A reboot returns a timer to
+  idle at its full duration and forgets a pending `alert {at}`; completion (DONE + alert +
+  `timer_done`) is device-owned from the 500 ms tick, and a control that changes nothing emits no
+  event. `row_update` on a timer or clock row accepts `label` only. **HA actions fire only what the
+  document names**: `ha_event` posts to a fixed `[a-z0-9_]+` path on the configured HA endpoint
+  with a JSON-escaped string payload (D21) — never a caller-chosen URL.
+- **Journal appends are flushed by the housekeeping tick (D24, I17).** `cyd_events_add` writes only
+  the RAM ring; `cyd_events_flush` appends (and compacts) on the 500 ms tick task so no SPIFFS write
+  runs on the LVGL task. `events_get` merges un-flushed ring events; a power cut loses ≤ ~500 ms
+  (≤ 16 events).
 - **A tapped `message` row opens a read-only detail sheet.** The row is a two-line preview with a
   tap arrow; the sheet shows sender + device-stamped UTC `ts` + the full scrollable text and a close
   icon (backdrop tap also closes). `ts` is device-owned: stamped via SNTP when content changes,
@@ -179,13 +211,13 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 - **Blocking waits never stall the server.** `ask`, `wait_for_answer` and `/api/events/wait` use
   `httpd_req_async_handler_begin()` and a short-lived task on both the MCP and REST surfaces (I10);
   the worker returns before the wait. An MCP `tools/call` is only deferred for those two tools.
-- **HA reads are per-entity; scene listing is the one on-demand exception.** Bound rows poll
+- **HA reads are per-entity; the two listings are the on-demand exceptions.** Bound rows poll
   `GET /api/states/<entity>` only — never the full `/api/states` dump, which does not fit the 2 KB
-  response buffer (I11). `ha_scenes` is the sole exception: one fixed, caller-input-free
-  `POST /api/template` on demand, 4 KB capture, ≤48 scenes (D15), never on a timer. `ha_call`
-  components are charset-validated.
+  response buffer (I11). `ha_scenes` and `ha_entities` are the exceptions: one fixed,
+  caller-input-free `POST /api/template` on demand (4 KB capture, ≤48 entries, D15), never on a
+  timer. `ha_call` components are charset-validated; `ha_event` event names are `[a-z0-9_]+`.
 - **Heavy work is gated by the heap guard, and the LED follows device state.** `screen_set`,
-  `screen_edit`, `row_update`, the HA tools and (dev build) `/debug/screen.ppm` go through
+  `screen_edit`, `row_update`, the HA tools, `display_config` and (dev build) `/debug/screen.ppm` go through
   `cyd_heap_guard_admit()` and fail with `503 "insufficient memory (heap guard)"` instead of gambling
   on an allocation; reads are never gated. The guard is re-checked on the **decoded** MCP tool name,
   so a JSON escape cannot skip it. The LED is computed from WiFi/HA/prompt/agent state on a timer
@@ -197,7 +229,8 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
   `GET /health` is liveness only (`{ok,uptime}`); use the gated `device_status` for detail.
 - **Tool names, row types, limits and partition sizes are one contract.** Change
   [`docs/MCP-API.md`](docs/MCP-API.md), the firmware and the tests together or not at all. The tool
-  count (20) is one macro shared by `tools/list` and discovery.
+  count (21) is one macro shared by `tools/list` and discovery; the row-type set is 12 and the
+  `help section=rows` guide must stay inside the 4 KB tool-result buffer (a host test asserts it).
 - **Request bodies carry `Content-Length`; chunked is refused by the stack.** esp_http_server answers
   any `Transfer-Encoding: chunked` request with `501` (`httpd_parse.c` has no chunk decoder), so a
   client that chunks above ~975 bytes cannot post a whole screen. That is why `screen_edit` exists:
@@ -205,6 +238,10 @@ returned. The device prints `joined "<ssid>" ip=<ip> http://<ip>/mcp` and, on fi
 
 ## Non-negotiable safety
 
+- **Outbound actions stay on the configured HA endpoint.** A tap can only call a validated
+  service/action named by the screen (or fire a fixed-name `ha_event`); there is no caller-chosen
+  URL, host or header. The HA token and device token never appear in event data, alerts, policy
+  values or logs.
 - **Every route except the three public ones passes the bearer gate.** The public routes are
   `GET /health`, `GET /` (landing) and `GET /.well-known/mcp.json` (discovery), by
   [D14](docs/decisions/D14-intentional-public-routes.md). A new public route requires a superseding

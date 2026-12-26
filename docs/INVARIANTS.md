@@ -51,16 +51,19 @@ the host tests cover the event ring, not the blocking prompt (it needs FreeRTOS 
 
 **I5 — Event history never silently loses order or renumbers.** `seq` is monotonic — across a reboot
 too, continuing after the last journal record. The retained history is a 64-record SPIFFS journal
-(`events/event_log.c`, D19) with a 16-entry RAM ring as the hot copy and the no-journal fallback.
-Eviction (journal compaction, or ring overflow when no journal is attached) increments `dropped`;
-a reader that falls behind sees `dropped`/`more`, never a silently reordered or skipped stream.
-`events_get {afterSeq}` is an exclusive cursor; a `since` filter only matches events that carry a
-wall-clock `at`.
-*Kept by (M14):* `events/events.c` owns the only write index and appends each event to the journal
-under the same lock; host tests cover the ring fallback (20 writes, `dropped` 4), journal replay
-across a re-init, `at`/`since`, pagination across a full 64-record history and compaction on the
-65th event. `events/event_log.c` validates the header and record count on open and refuses a record
-without a NUL inside each field.
+(`events/event_log.c`, D19) with a 16-entry RAM ring as the hot copy, the staging buffer and the
+no-journal fallback. `cyd_events_add()` writes only the ring; `cyd_events_flush()` (the 500 ms
+housekeeping tick, D24) appends un-journaled ring events in `seq` order, and `events_get` merges
+un-flushed ring events so a read is immediate. Eviction (journal compaction, or ring overflow when
+no journal is attached) increments `dropped`; a reader that falls behind sees `dropped`/`more`,
+never a silently reordered or skipped stream. A power cut loses at most the last ~500 ms (≤ 16
+events; the ring is the staging bound). `events_get {afterSeq}` is an exclusive cursor; a `since`
+filter only matches events that carry a wall-clock `at`.
+*Kept by (M14):* `events/events.c` owns the only `seq` counter and the flush cursor
+(`s_journal_seq`); host tests cover the ring fallback (20 writes, `dropped` 4), deferred flush
+(visible before flush, journaled after), journal replay across a re-init, `at`/`since`, pagination
+across a full 64-record history and compaction on the 65th event. `events/event_log.c` validates
+the header and record count on open and refuses a record without a NUL inside each field.
 
 ## State and storage
 
@@ -138,18 +141,18 @@ update itself.
 *Kept by (M0):* `partitions.csv` (2.0 MB factory + SPIFFS, no `ota_*`); review of any endpoint or
 tool named "update".
 
-**I13 — `tools/list` is a static flash string.** The 20-tool listing is a `const char[]` compiled
+**I13 — `tools/list` is a static flash string.** The 21-tool listing is a `const char[]` compiled
 into the image. It is not generated per request, not stored in RAM, and not assembled from a table at
 runtime. The transport streams it in chunks straight from the constant, so listing the tools allocates
 nothing on the heap and cannot fail for want of a 16 KB block.
-*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (20) is shared with
+*Kept by:* `net/mcp.c` returns the `TOOLS_JSON` constant; `CYD_MCP_TOOL_COUNT` (21) is shared with
 `/.well-known/mcp.json`. A device check (`tools/list`) returns 21 tools and the same bytes each call.
 `tests/test_mcp.c` (run by `scripts/fw-test.sh`) covers the dispatcher on the host with no HTTP stack:
-`initialize`, a 20-name `tools/list`, the screen/options schemas, the `tools/call`
+`initialize`, a 21-name `tools/list`, the screen/options schemas, the `tools/call`
 envelope and `-32601`.
 
 **I14 — The device is the authoritative state owner; there is no host daemon.** The screen, prompt,
-ring, HA poller and presence all live on the device. No runtime process on another machine is part of
+event history (ring + journal), display policy, HA poller and presence all live on the device. No runtime process on another machine is part of
 the product, and no doc or tool may imply one.
 *Kept by (M0–M7):* repository review — anything that reintroduces a daemon, a shadow model or an
 authoritative host file is an architecture change requiring a superseding decision (D01).
@@ -172,26 +175,29 @@ Device evidence: an NVS-erased board boots once and stays up 60 s+ (`docs/DEBUGG
 ## Interaction
 
 **I16 — A tap never blocks the LVGL task on the network.** Every UI-initiated Home Assistant call
-(`toggle`, HA `action`/`ha_scene`, `stepper`, scene button, thermostat Apply, every `entity`-sheet
-button) is queued to the HA worker and returns to the renderer immediately; the LVGL lock is never held across an
+(`toggle`, HA `action`/`ha_scene`/`ha_event`, `stepper`, scene button, thermostat Apply, every
+`entity`-sheet button, timer sheet controls) is queued to the HA worker and returns to the renderer immediately; the LVGL lock is never held across an
 `esp_http_client` request. The optimistic model update and the event-ring record happen first, a
 transport failure is reported by a deferred toast, and the poller reconciles the value. The blocking
 HA path stays only for the MCP/REST surfaces, which run on non-LVGL tasks.
 *Kept by ([D17](decisions/D17-tap-ha-dispatch-off-lvgl-task.md)):* `app.c` uses
-`cyd_ha_call_async()`, which copies the intended call into a fixed-size job on a bounded FIFO drained
+`cyd_ha_call_async()` / `cyd_ha_event_async()`, which copy the intended call into a fixed-size job on a bounded FIFO drained
 by the 8 KB `ha_http` worker (`net/ha.c`). The job owns its strings, so a screen change while it is
 queued cannot dangle, and `cyd_ui_toast_async()` defers any failure toast to the LVGL task. Host
 tests (`tests/test_ha.c`) prove enqueue performs no HTTP, the bound is enforced, and a failure maps
 to the caller's toast.
 
 **I17 — No SPIFFS write runs on the LVGL task.** The two-slot screen cache is written by the HTTP
-worker (a structural save) or by the store's own 1 s `esp_timer` tick (a coalesced value write) —
-never from the renderer. A flash erase/program is a long, unpredictable stall; running it on the LVGL
-task would freeze the panel and can trip the task watchdog.
-*Kept by:* `store/screen_store.c` owns the only write to SPIFFS and the flush timer
+worker (a structural save) or by the store's own 1 s `esp_timer` tick (a coalesced value write);
+the event journal is appended (and compacted) only by `cyd_events_flush()` from the 500 ms
+housekeeping tick task — never from the renderer. `cyd_events_add()` writes the RAM ring only
+(D24). A flash erase/program is a long, unpredictable stall; running it on the LVGL task would
+freeze the panel and can trip the task watchdog.
+*Kept by:* `store/screen_store.c` owns the screen-slot writes and the flush timer
 (`dispatch_method = ESP_TIMER_TASK`); the only caller of `cyd_screen_store_save` is `api.c`'s
-`persist_screen` (HTTP/REST task), and a tap handler updates the model without persisting. `ui/ui.c`
-never calls the store's write path.
+`persist_screen` (HTTP/REST task), and a tap handler updates the model without persisting;
+`events/events.c` calls `cyd_event_log_append` only from `cyd_events_flush()` (the events tick
+task, 500 ms) — `cyd_events_add` has no file I/O. `ui/ui.c` never calls either write path.
 
 ## How to use this file
 

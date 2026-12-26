@@ -61,13 +61,14 @@ Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
 
 ## Surfaces
 
-- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, **19 tools**: `screen_get`,
+- `POST /mcp` — JSON-RPC 2.0 (stateless), protocol `2025-06-18`, **21 tools**: `screen_get`,
   `screen_set`, `screen_edit`, `row_update`, `alert`, `dismiss`, `ask`, `wait_for_answer`, `cancel_prompt`,
-  `events_get`, `presence`, `ha_states`, `ha_call`, `ha_scenes`, `ha_config_get`, `ha_config_set`,
-  `device_status`, `set_brightness`, `help`. `tools/list` carries a description and input schema for
-  each.
-- REST mirror — `/api/screen`, `/api/screen/row/{id}`, `/api/events`, `/api/events/wait`,
-  `/api/alert`, `/api/ask`, `/api/presence`, `/api/ha/*`, `/api/ha/config`, `/api/scenes`,
+  `events_get`, `presence`, `ha_states`, `ha_call`, `ha_scenes`, `ha_entities`, `ha_config_get`,
+  `ha_config_set`, `device_status`, `set_brightness`, `display_config`, `help`. `tools/list` carries
+  a description and input schema for each.
+- REST mirror — `/api/screen`, `/api/screen/edit`, `/api/screen/row/{id}`, `/api/events`,
+  `/api/events/wait`, `/api/alert`, `/api/ask`, `/api/presence`, `/api/ha/states`,
+  `/api/ha/call`, `/api/ha/config`, `/api/ha/entities`, `/api/scenes`, `/api/display`,
   `/api/device`, `/api/brightness`. Everything except the three public routes needs
   `Authorization: Bearer <token>`.
 - Public — `GET /health` (liveness: `{ok,uptime}` only), `GET /` (landing page),
@@ -75,15 +76,20 @@ Boot prints `joined "<ssid>" ip=<ip> http://<ip>/mcp`.
 - `ha_config_get`/`ha_config_set` (or `GET`/`POST /api/ha/config`) configure Home Assistant at
   runtime; the token is write-only and never returned.
 
-A screen document is `{title, rows[]}` with up to 8 rows of `status`, `action`, `toggle`, `stepper`
-and `divider`. See `docs/MCP-API.md` for the full schema.
+A screen document is `{title, theme?, rows[]}` with up to 8 rows of `status`, `action` (kinds
+`ha`, `ha_scene`, `ha_event`, `event`, `none`), `toggle`, `stepper`, `divider`, `climate`,
+`multi_status`, `scene_bar`, `message`, `entity`, `timer` and `clock`. See `docs/MCP-API.md` for the
+full schema. `help` (in `tools/list`) describes every row and action from the device itself.
 
 ## Persistence
 
 The screen is cached in **two SPIFFS slots** (`/spiffs/screen.0`, `/spiffs/screen.1`) with the active
 slot named by an NVS pointer. A save writes the inactive slot, reads it back, then commits the
 pointer; a torn write leaves the previous screen intact. A legacy single-file cache is migrated once.
-Backlight brightness is also persisted and restored at boot.
+The newest 64 events persist in a SPIFFS **journal** (`/spiffs/events.log`; appends are flushed from
+the 500 ms housekeeping tick, replayed at boot, `seq` continues across reboot). Backlight brightness
+and the display policy (quiet hours, fixed UTC offset, day/night theme schedule) are persisted in
+NVS and restored at boot.
 
 ## What the panel shows
 
@@ -91,15 +97,17 @@ Backlight brightness is also persisted and restored at boot.
   screen with the device IP; the tap is recorded in the durable event history.
 - An agent-pushed screen is cached in SPIFFS and restored at boot before the network starts.
 - Alerts render as a banner; `ask` renders a modal with one row per option (up to 4).
-- The status strip shows WiFi/IP, agent presence, alert count and heap. The screen title is not
-  drawn by default; the title bar is opt-in (`CYD_UI_TITLE_BAR=1` in `include/ui.h`).
+- The footer (status strip) shows the connection dot, the local date-time
+  (`dd-mmm-yy hh:mm am/pm`), the screen title, and the WiFi/HA/alert/presence cluster; tapping the
+  cluster opens the status sheet. The title bar is opt-in (`CYD_UI_TITLE_BAR=1` in `include/ui.h`).
 
 ## Notes
 
 - The display's horizontal mirror is corrected in the flush callback because MADCTL is inert on this
   panel; touch needs no mirror (calibration min/max are the authority).
-- Heap after WiFi + HTTP + LVGL is ~65-80 KB free on this unit; every response/body buffer is
-  bounded and the model allocates nothing after init.
+- Heap after WiFi + HTTP + LVGL is ~85-100 KB free on this unit (measured ~94 KB / 86 KB largest
+  block on the reference unit after the M14 flash); every response/body buffer is bounded and the
+  model allocates nothing after init.
 - The API token lives only in NVS. Never put WiFi/HA tokens in a screen document or the repo.
 - **Development builds only:** `GET /debug/screen.ppm` (bearer token) streams a full 320x240 PPM of
   the LVGL framebuffer using a flush hook; no full framebuffer is allocated. `POST /debug/click

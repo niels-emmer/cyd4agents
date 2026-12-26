@@ -9,6 +9,7 @@ of appending to the same tail. New decision: `decisions/D<n>-<slug>.md` plus one
 
 | # | Date | Decision |
 |---|---|---|
+| [D24](decisions/D24-journal-flush-off-lvgl-task.md) | 2026-12-26 | Event-journal appends are flushed by the 500 ms housekeeping tick, never on the LVGL task (amends D19, restores I17) |
 | [D23](decisions/D23-clock-row.md) | 2026-12-26 | A `clock` row (local HH:MM + optional date from SNTP and the policy offset) and `device_status` `time`/`synced`/`tzOffsetMin` |
 | [D22](decisions/D22-display-policy.md) | 2026-12-26 | Persisted display policy (quiet hours + day/night theme schedule) applied from the heartbeat via `display_config` |
 | [D21](decisions/D21-ha-event-action.md) | 2026-12-26 | `ha_event` action: a tap fires a Home Assistant event (`POST /api/events/<event>`) to wake an automation/agent |

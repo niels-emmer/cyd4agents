@@ -319,7 +319,7 @@ modal; a waiter on that prompt resolves as cancelled.
 | Argument | Type | Required | Notes |
 |---|---|---|---|
 | `afterSeq` | integer | yes | Return events with `seq > afterSeq`; `0` means “from the start of the retained history” |
-| `since` | integer | no | Wall-clock filter: return only events with `at >= since` (UTC epoch seconds). Events without an `at` (recorded while the clock was unsynchronised) never match a `since` filter |
+| `since` | integer | no | Wall-clock filter: return only events with `at >= since` (UTC epoch seconds). Events without an `at` (recorded while the clock was unsynchronised) **never** match a `since` filter — read them with `afterSeq` (unfiltered) instead; `since` filters can be combined with `afterSeq` but a cursor that only advances by `since` will never see pre-sync events |
 
 Returns:
 
@@ -337,6 +337,10 @@ honesty rule as `message.ts` (an unsynced event carries no `at`, never a guessed
 **Durable history.** Events persist across reboots: the firmware keeps a journal (`/spiffs/events.log`)
 of the newest **64** events on SPIFFS and replays it at boot, so an agent that was offline can call
 `events_get {afterSeq:0, since:<last-seen-epoch>}` and see what the human did while it was away.
+Journal writes are deferred to the 500 ms housekeeping tick (never the renderer, I17/D24):
+`cyd_events_add` only appends to the 16-entry RAM ring and `events_get` merges any un-flushed ring
+events, so a read is immediate; a power cut loses at most the last ~500 ms (≤ 16 events, the ring is
+the staging buffer), and a burst above 16 events within one tick keeps only the newest 16 in RAM.
 `seq` continues after the last journal record across a reboot (it does not restart at 1). A 16-entry
 RAM ring is the hot copy and the fallback when the journal is unavailable; its overflow is only a loss
 when no journal is attached. When the journal fills, the oldest 32 records are compacted away and
@@ -501,7 +505,8 @@ reboot restores it (F7). Both the REST route and the MCP tool persist.
 | `dayTheme` / `nightTheme` | string | no | `slate` \| `paper` \| `contrast` used outside / inside the quiet window with `themeSchedule` |
 
 Empty arguments read the policy; any field sets it (the others are unchanged) and the resulting
-policy is returned:
+policy is returned. `quietFrom`/`quietTo` given together also enable quiet hours, even if `quiet:false`
+was sent in the same call (the window fields win — they are the last quiet state applied):
 
 ```json
 {"tzOffsetMin":60,"quiet":true,"quietFrom":"22:00","quietTo":"07:00","quietBrightness":5,
@@ -542,8 +547,8 @@ string, so it works before any other call and does not depend on the screen stat
 patches in place and whose tap opens the full-text sheet) and `entity` (a generic Home Assistant
 control whose tap opens a domain sheet), plus the shared id/label/value limits. `section=all` summarises the types and points at
 `rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
-~3.0 KB, which fits the 4096-byte MCP tool-result buffer with ~1 KB to spare; an unknown `section`
-falls back to `all` rather than erroring.
+~3.5 KB (3,555 chars measured), which fits the 4096-byte MCP tool-result buffer with ~500 bytes to
+spare; an unknown `section` falls back to `all` rather than erroring.
 
 ---
 
@@ -761,6 +766,7 @@ These are the firmware's actual field buffers (`cap - 1`).
 | Bound HA entities polled | ≤ 8 (status/toggle/climate rows + entity-bound `multi_status` items) | poller |
 | Event history | 64 journal records on SPIFFS (16-entry RAM ring hot copy/fallback); compaction evicts the oldest 32 | events |
 | Event `at` | UTC epoch seconds; omitted when 0 (clock unsynchronised) | events |
+| Event journal flush | deferred to the 500 ms housekeeping tick (D24, I17); ≤ ~500 ms / ≤ 16 events at risk on a power cut; a larger burst in one tick journals only the newest 16 | events |
 | Event `data` | ≤ 40 chars | ring entry |
 | Prompt lifetime | 5 minutes; 10 s grace with no waiter | events |
 | Per-call block | ≤ 25 000 ms | handler |

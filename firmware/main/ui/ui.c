@@ -2872,7 +2872,14 @@ static void countdown_tick_cb(lv_timer_t *timer) {
 }
 
 void cyd_ui_set_status(const cyd_ui_status_t *status) {
+    // Called from the heartbeat task; the renderer and the 1 Hz tick read s_status (tz offset,
+    // wifi/ha flags), so the copy takes the LVGL lock. If the lock is busy the heartbeat's next
+    // tick retries with fresh values.
+    if (!lvgl_port_lock(2000)) {
+        return;
+    }
     s_status = *status;
+    lvgl_port_unlock();
 }
 
 bool cyd_ui_set_theme_override(bool active, cyd_theme_t theme) {
@@ -2882,6 +2889,9 @@ bool cyd_ui_set_theme_override(bool active, cyd_theme_t theme) {
     s_theme_override_active = active;
     s_theme_override = theme;
     lvgl_port_unlock();
+    // Repaint now instead of relying on the caller's next sync (the heartbeat also calls one, but
+    // the override must apply on the same tick regardless of call order).
+    cyd_ui_sync(false);
     return true;
 }
 

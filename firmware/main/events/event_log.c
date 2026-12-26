@@ -167,8 +167,9 @@ static void sync_close(FILE *file) {
 // Writes a fresh journal containing the newest CYD_EVENT_LOG_COMPACT_KEEP records from `old`
 // (already open for reading, positioned at the first kept record) followed by `event`, via a temp
 // file and a rename. Returns true when the new file replaced the old one.
-static bool rewrite_with_tail(FILE *old, long first_keep_offset, uint32_t dropped,
+static bool rewrite_with_tail(FILE **old_io, long first_keep_offset, uint32_t dropped,
                               const cyd_event_t *event) {
+    FILE *old = *old_io;
     char temp[PATH_LEN + 8];
     snprintf(temp, sizeof(temp), "%s.tmp", s_path);
     FILE *out = fopen(temp, "wb");
@@ -200,8 +201,11 @@ static bool rewrite_with_tail(FILE *old, long first_keep_offset, uint32_t droppe
         return false;
     }
     // Prefer an atomic replace (SPIFFS rename over an existing file). Only if the filesystem refuses
-    // that, fall back to remove + rename, which has a short window where no journal exists.
+    // that, close the old handle and fall back to remove + rename (a short window where no journal
+    // exists), never removing a file that is still open.
     if (rename(temp, s_path) != 0) {
+        fclose(old);
+        *old_io = NULL;
         remove(s_path);
         if (rename(temp, s_path) != 0) {
             remove(temp);
@@ -276,8 +280,10 @@ bool cyd_event_log_append(const cyd_event_t *event) {
     const uint32_t evicted = s_count - CYD_EVENT_LOG_COMPACT_KEEP;
     const long first_keep_offset =
         (long)CYD_EVENT_LOG_HEADER_SIZE + (long)evicted * CYD_EVENT_LOG_RECORD_SIZE;
-    const bool replaced = rewrite_with_tail(old, first_keep_offset, s_dropped + evicted, event);
-    fclose(old);
+    const bool replaced = rewrite_with_tail(&old, first_keep_offset, s_dropped + evicted, event);
+    if (old != NULL) {
+        fclose(old);
+    }
     if (!replaced) {
         ESP_LOGW(TAG, "journal compaction failed; keeping the previous journal");
         return false;
