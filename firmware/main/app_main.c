@@ -117,7 +117,6 @@ void app_main(void) {
     cyd_token_init();
     cyd_model_init();
     cyd_events_init();
-    cyd_events_start();
     cyd_ha_start();
     cyd_screen_store_init();
     // SPIFFS is mounted now: attach the durable event journal and replay its retained events, so a
@@ -125,6 +124,9 @@ void app_main(void) {
     if (cyd_screen_store_ready()) {
         cyd_events_log_enable("/spiffs/events.log");
     }
+    // The housekeeping task (alerts, timers, journal flush) starts only after the journal replay,
+    // so no event can be added and then wiped by the replay's ring reset.
+    cyd_events_start();
 
     cyd_ui_init();
     cyd_app_register_ui();

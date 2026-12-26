@@ -147,7 +147,20 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
   non-blocking tap queue;
 - **Entity-row rules** (`entity.c`) — the 12-domain whitelist and prefix inference, the fixed
   action → HA-service table for every domain, state tone, number stepping and service bodies;
-- **MCP dispatcher** (`mcp.c`) — `initialize`, a 20-tool streamed `tools/list`, the
+- **Timer row** (`timer`, `model.c`/`model_json.c`) — parse/validate/write, the RAM-only
+  Start/Pause/Reset/completion state machine, `changed` reporting, the `screen_set` no-op rule and
+  the label-only `row_update` guard;
+- **Clock row** (`clock`) — parse defaults (`showDate` true, label optional), validation, writer
+  round-trip and equality;
+- **Action rows** (`action`) — the `ha_event` kind: event charset, string-only `data`, rejected
+  HA-service fields, writer round-trip;
+- **Display policy** (`display_policy_logic.h`) — `HH:MM` parsing/formatting, local minute with a
+  fixed offset, quiet-window wrap, theme override and brightness (prompt/awake) rules;
+- **UI logic** (`ui_logic.h`) — climate clamping/stepping, modal geometry, scene slots, message
+  lines, UTC/short-date/HH:MM/footer-date-time/countdown formatters and the status signatures;
+- **Scheduled alerts** (`test_events.c`) — invisible until `at`, dismissal before/after, expiry,
+  and the deferred journal flush (`cyd_events_flush`);
+- **MCP dispatcher** (`mcp.c`) — `initialize`, a 21-tool streamed `tools/list`, the
   self-describing screen/options schemas (including the `theme` enum), `tools/call` wrapping and
   `-32601`;
 - **HTTP helpers** (`httpd_helpers.h`) — constant-time compare, MCP brightness mirror;
@@ -165,10 +178,11 @@ npm run sim:check    # render and pixel-diff against sim/reference/
 ```
 
 `sim/build.sh` compiles the firmware's own model and UI code against LVGL 9.6.0 on the host and
-`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 23
+`sim/render.mjs` writes PNGs with no npm dependency. CI runs `sim:check` on every push. There are 27
 fixtures: the dashboard rows, the three themes (slate, paper, contrast), the ask/alert/status sheets,
-the climate sheet, the message detail sheet and the entity-row screen plus its light, select and
-number sheets. A visual change
+the climate sheet, the message detail sheet, the entity-row screen plus its light, select and
+number sheets, the timer row and sheet, the clock screen (with a fixed `epoch`), and the
+`footer-stress` screen (long title + offline + alert + footer date-time). A visual change
 updates the fixtures/references deliberately; a diff is a regression, not
 noise. The panel remains the final visual authority, and `GET /debug/screen.ppm` (development build)
 still shows the real framebuffer.

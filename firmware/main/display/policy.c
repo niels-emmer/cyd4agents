@@ -136,8 +136,11 @@ bool cyd_display_policy_set(const cyd_display_policy_t *policy, char *err, size_
         return false;
     }
     if (policy->quiet_from_min >= CYD_POLICY_DAY_MINUTES ||
-        policy->quiet_to_min >= CYD_POLICY_DAY_MINUTES) {
-        if (err != NULL && err_cap > 0) snprintf(err, err_cap, "quiet window must be 00:00..23:59");
+        policy->quiet_to_min >= CYD_POLICY_DAY_MINUTES ||
+        policy->quiet_from_min == policy->quiet_to_min) {
+        if (err != NULL && err_cap > 0) {
+            snprintf(err, err_cap, "quiet window must be 00:00..23:59 and start != end");
+        }
         return false;
     }
     if (policy->quiet_brightness > 100) {

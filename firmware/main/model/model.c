@@ -287,7 +287,7 @@ bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err
             continue;
         }
         if ((row->type == CYD_ROW_TIMER || row->type == CYD_ROW_CLOCK) &&
-            (patch->has_value || patch->has_tone)) {
+            (patch->has_value || patch->has_tone || patch->has_on)) {
             // A timer carries label and seconds, a clock label and showDate; value/tone are rejected
             // by the parser and never written back, so patching them would silently diverge from
             // the document.
@@ -613,9 +613,14 @@ bool cyd_model_timer_control(const char *id, cyd_timer_op_t op, uint32_t now_ms,
                     break;
                 }
                 const uint32_t left = cyd_model_timer_remaining_ms(row, now_ms);
+                if (left == 0) {
+                    // Already past the deadline: leave it RUNNING so the next tick completes it and
+                    // emits timer_done; pausing here would swallow the completion alert/event.
+                    break;
+                }
                 timer->remaining_ms = left;
                 timer->deadline_ms = 0;
-                timer->state = left == 0 ? CYD_TIMER_DONE : CYD_TIMER_PAUSED;
+                timer->state = CYD_TIMER_PAUSED;
                 changed = true;
                 break;
             }

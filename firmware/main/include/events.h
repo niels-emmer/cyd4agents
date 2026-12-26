@@ -72,8 +72,14 @@ void cyd_events_init(void);
 // retained events into the ring, continuing `seq` from the journal. Call after cyd_events_init and
 // once the filesystem is mounted; returns false when the journal cannot be opened (ring only).
 bool cyd_events_log_enable(const char *path);
-// Starts the 500 ms housekeeping task (alert expiry, prompt lifetime, presence timeout).
+// Starts the 500 ms housekeeping task (alert expiry, prompt lifetime, presence timeout, and the
+// deferred event-journal flush).
 void cyd_events_start(void);
+// Appends any ring events not yet in the durable journal, in seq order. Called from the 500 ms
+// housekeeping tick (and by host tests): an append is a SPIFFS write (and every 65th compacts the
+// file), so it must never run on the LVGL task (I17). events_get merges un-flushed ring events, so
+// reads stay immediate; a power cut can lose at most the last ~500 ms of events.
+void cyd_events_flush(void);
 // The UI registers here; events calls it (outside its own lock) when prompt/alert/presence change.
 void cyd_events_set_notify(cyd_events_notify_t notify);
 

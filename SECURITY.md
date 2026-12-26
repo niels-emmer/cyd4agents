@@ -15,11 +15,13 @@ rather than discovered in an incident.
 A small HTTP server on the LAN that can:
 
 - change what is displayed on a 320×240 screen,
-- read and write **Home Assistant** state (lights, climate, scenes), and list all scenes on demand,
+- read and write **Home Assistant** state (lights, climate, scenes), list scenes/entities on demand,
+  and fire a fixed-name Home Assistant event from a screen's `ha_event` action,
 - hold a Home Assistant **long-lived access token** in NVS.
 
 It cannot execute shell commands or install anything. Its only outbound traffic is to Home Assistant
-on the LAN, DNS, and SNTP (`pool.ntp.org`, UDP 123) so message timestamps have a wall clock; it
+on the LAN, DNS, and SNTP (`pool.ntp.org`, UDP 123) so timestamps, the clock row/footer, quiet hours
+and scheduled alerts have a wall clock; it
 accepts no inbound connection from the internet. The worst realistic outcome of a compromise is an
 attacker who can toggle lights, change what the panel shows, and — through HA — do anything that
 particular HA token is allowed to do.
@@ -36,7 +38,9 @@ particular HA token is allowed to do.
 | **Plain HTTP on a trusted LAN** | Deliberate; TLS is absent because the ESP32 has no PSRAM and a server handshake does not fit (D07). Not safe on an untrusted network. |
 | **Secrets only in NVS** | WiFi password, HA long-lived token and device API token are written over the serial console, never compiled in, never in the repo, never in a screen document (I9). |
 | **Bounded parsing** | Fixed buffers, in-place JSON cursor, 4 KB request cap, 3 KB screen cap, 8 rows. Malformed or oversized input is rejected with `400`, not partially applied (I3). |
-| **Explicit HA targets** | Every HA *action* names its own entity and service; there is no default entity, no wildcard, no "admin" path (D04). An `entity` row acts only on its own `entity`, and its sheet can only pick a service from the compile-time table for a whitelisted domain — a caller cannot name a service or another entity. `ha_scenes` and `ha_entities` are read-only listings through one fixed, caller-input-free template each (D15); `ha_entities` rejects an unlisted domain before any request. |
+| **Explicit HA targets** | Every HA *action* names its own entity and service; there is no default entity, no wildcard, no "admin" path (D04). An `entity` row acts only on its own `entity`, and its sheet can only pick a service from the compile-time table for a whitelisted domain — a caller cannot name a service or another entity. `ha_scenes` and `ha_entities` are read-only listings through one fixed, caller-input-free template each (D15); `ha_entities` rejects an unlisted domain before any request. An `ha_event` action fires only a validated `[a-z0-9_]+` event name on the configured HA endpoint with a ≤40-char JSON-escaped string payload — never a caller-chosen URL (D21). |
+| **Validated device configuration** | `display_config` (`GET`/`POST /api/display`) changes only display policy (quiet window/brightness, fixed UTC offset, theme schedule) behind the bearer gate; strict types and ranges, no secret stored or returned, heap-guarded set path. `alert {at}` is bounded (≤24 h ahead, synced clock) and RAM-only. |
+| **Durable event history, untrusted on load** | The newest 64 events persist on SPIFFS with wall-clock `at` (D19); the journal is appended/compacted only from the 500 ms housekeeping tick, never the renderer (I17/D24), and is validated on load (header magic/size, 64-record cap, NUL-checked fields, seq != 0). No credential is stored in it. |
 | **Fixed outbound clock call** | Message timestamps sync from one compile-time SNTP server (`pool.ntp.org`, UDP 123); the server is not caller-configurable and the wall clock is display metadata only (no auth, expiry or timeout reads it). |
 | **No OTA** | Firmware changes require physical USB access (I12). There is no remote update path to attack. |
 | **No runtime dependency** | The Node toolchain is build/flash/provision only; a compromised build machine is out of the runtime threat model. |
@@ -57,8 +61,9 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
   authentication; there is no TLS, so the token crosses the wire in clear text.
 - **device → HA.** The device holds a long-lived token and can call any service that token permits.
   The token's HA-side scope is the real blast radius.
-- **device → NTP.** Unauthenticated SNTP sets the wall clock for message timestamps; the clock is
-  display metadata only and no security decision reads it.
+- **device → NTP.** Unauthenticated SNTP sets the wall clock for timestamps, the clock row/footer,
+  quiet hours and scheduled alerts; the clock is display/UX metadata only and no security decision
+  reads it (timeouts, lifetimes and timer deadlines use the monotonic boot clock).
 - **Physical → device.** USB serial can provision and reflash. Physical access is game over, by
   design (no secure boot, no flash encryption in v1).
 
@@ -80,13 +85,16 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
 - **Physical access.** Serial console provisioning means a USB cable can rewrite WiFi and HA
   credentials. Accepted for a device that lives on a desk in the same house.
 - **No rate limiting beyond the HTTP worker pool.** A LAN host can hammer the device; the outcome is
-  a reboot or a dropped request, not data loss.
+  a reboot or a dropped request, not data loss. An authenticated token holder can also write NVS
+  repeatedly (`display_config`/`set_brightness`) — flash wear, not a new capability.
 - **Event history is durable but unattributed.** The newest 64 events persist on SPIFFS with a
   device-stamped wall-clock `at` when SNTP has synced (D19) and survive a reboot, but there is no
   actor field and no tamper-evident signature: anyone with the device token can read it and the
   human at the panel is anonymous. Accepted for a single-user panel.
-- **Unauthenticated SNTP.** A spoofed NTP reply can shift the displayed message timestamp; timestamps
-  are display-only metadata and no security decision uses the wall clock. Accepted (D18).
+- **Unauthenticated SNTP.** A spoofed NTP reply can shift displayed timestamps, the clock
+  row/footer, quiet-hours/theme timing and when a scheduled `alert {at}` appears; all are display/UX
+  metadata and no security decision (or monotonic timer/lifetime) uses the wall clock. Accepted
+  (D18/D23).
 
 ## Handling secrets
 

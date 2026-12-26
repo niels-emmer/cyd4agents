@@ -489,7 +489,74 @@ The REST body names the field, e.g. `{"error":"unknown field \"colour\""}`; an M
    `afterSeq` to see them.
 5. **You read with `after=0`** and got the retained events (up to 64, paged by `more`) — that is the
    whole retained history, not a bug.
-6. If `seq` is not increasing at all, taps are not reaching `events.c`; go back to the touch entry.
+6. **A brand-new event is visible but not yet in the journal.** Appends are deferred to the 500 ms
+   housekeeping tick (`cyd_events_flush`, D24/I17): `events_get` merges the un-flushed ring, so the
+   event reads immediately; a power cut inside that window loses it (at most the last ~500 ms / 16
+   events). A burst above 16 events in one tick keeps only the newest 16 in RAM.
+7. If `seq` is not increasing at all, taps are not reaching `events.c`; go back to the touch entry.
+
+## The clock row shows `--:--` or the footer has no date-time
+
+1. **No SNTP sync yet.** `device_status` reports `synced` and `time` (0 until the clock is plausible,
+   i.e. >= 2024-01-01). The board has no RTC: SNTP starts once WiFi has an IP and can take a few
+   seconds after association. Both the clock row and the footer stay blank/`--:--` until then —
+   that is the honest placeholder, not a bug.
+2. **WiFi down / UDP 123 blocked.** With no network the clock stays unset across a reboot (the
+   cached screen still renders). Check `device_status.wifi`.
+3. **Time is right but not local.** `tzOffsetMin` is a fixed offset (default 0 = UTC, no DST
+   rules). Set it with `display_config {"tzOffsetMin":60}` (CET) and update it for DST; the footer
+   and clock row pick it up within the 2 s heartbeat.
+4. **Row shows `--:--` only on that row.** A `clock` row is built from the synced clock; if the
+   footer shows a time and the row does not, the row is a stale cached document — `screen_get` will
+   show its `type`. The footer is not a row and cannot be removed by a screen.
+
+## Quiet hours or the day/night theme do nothing
+
+1. **Clock not synced.** Both need a synchronised wall clock; with `device_status.synced:false`
+   nothing changes, whatever the config says.
+2. **Config disabled or window invalid.** `GET /api/display` shows the effective policy: `quiet`
+   must be `true` with a valid `quietFrom`/`quietTo` (`HH:MM`, distinct, may wrap past midnight),
+   and `themeSchedule` must be `true` for the theme swap. Everything defaults off.
+3. **Wrong local time.** `quietFrom`/`quietTo` are local `HH:MM` (epoch + `tzOffsetMin`); with an
+   offset of 0 the window runs in UTC. Check `device_status.tzOffsetMin`.
+4. **Brightness looks unchanged.** A pending `ask` always shows at the user brightness (by design);
+   `quietBrightness:0` blanks the backlight but keeps rendering. The 2 s heartbeat applies changes,
+   so a window boundary can be up to 2 s late.
+5. **You set the brightness during quiet hours.** An explicit `set_brightness` wakes the panel to
+   that brightness for the rest of the current quiet window; it is dimmed again at the next window.
+6. **Theme reverted by the next `screen_set`?** It should not be: the schedule overrides only the
+   rendered preset; `screen_get.theme` stays what the agent set. Check `screen_get` for the
+   document's theme and the display for the override.
+
+## A timer resets to its full duration after a reboot
+
+By design (D20): timer runtime state is RAM-only — a reboot returns every timer row to idle at its
+configured `seconds`. A scheduled `alert {at}` is likewise forgotten. Completion fires a
+non-sticky "Timer done" alert and a `timer_done` event from the 500 ms tick; a control that changes
+nothing (start on a running timer, pause on an idle one) emits no event by design. Logs show
+`events: event seq=… row=… kind=timer|timer_done`.
+
+## `display_config` returns `400`
+
+The tool validates strictly and changes nothing on error: `tzOffsetMin` must be an integer
+-720..840; `quiet`/`themeSchedule` must be JSON booleans; `quietFrom`/`quietTo` are `HH:MM`
+(`00:00..23:59`), must be sent together and must differ; `quietBrightness` 0..100; themes `slate`,
+`paper` or `contrast`; a known field with the wrong JSON type is a `400` (never a silent no-op).
+Giving `quietFrom`/`quietTo` enables quiet hours even if `quiet:false` is also in the same call;
+`quiet:false` alone keeps the stored window. The response is the resulting policy.
+
+## An `ha_event` tap shows `Event failed` or the automation never fires
+
+1. **"Event failed" toast** — HA is unconfigured (`ha_config_get.configured:false`) or the HA
+   worker queue is full; nothing was sent. Check `device_status.ha`.
+2. **Tap does nothing and logs nothing** — the action row is not an `ha_event` kind, its `event`
+   failed validation at `screen_set` (must be `[a-z0-9_]+`, ≤24), or its `data` was an object (must
+   be a string, ≤40; an object is rejected at screen-set time).
+3. **HA's log shows a 400** — the body is `{"data":"<escaped>"}` (or `{}`); HA event types are
+   arbitrary strings so a 400 usually means an HA-side automation/template error, not the device.
+4. **The device sent it but nothing reacts** — an automation must listen for that exact event type
+   (`POST /api/events/<event>`); `dismiss`/`alert` are unrelated. The device never picks the event
+   name or the URL: it is the configured HA endpoint only.
 
 ## Reboot loop / watchdog reset
 

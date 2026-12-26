@@ -1,6 +1,7 @@
 # D19 — Events are a durable, timestamped journal (not a RAM-only ring)
 
-**Date:** 2026-12-26 · **Status:** accepted · **Supersedes:** the RAM-only deviation recorded under
+**Date:** 2026-12-26 · **Status:** accepted; item 2's synchronous append is amended by
+[D24](D24-journal-flush-off-lvgl-task.md) (flushed from the housekeeping tick, I17) · **Supersedes:** the RAM-only deviation recorded under
 [G9](../PLAN.md#known-gaps-and-their-resolution) and the "event ring is RAM-only" consequence of
 [D05](D05-interaction-is-blocking-ask-plus-event-ring.md) (the interaction model itself is unchanged).
 

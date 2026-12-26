@@ -77,7 +77,7 @@ Cause: UI tap handlers run on the LVGL task, and the handler builds a `cyd_scree
 stack) before swapping screens. With the port's 6 KB task stack, that local plus LVGL's event/render
 call depth overflowed. The task stack is now **10 KB** (`port_config.task_stack` in `display.c`).
 
-Diagnosis signature: the event ring contains the tap (`event seq=… row=ok kind=tap`) but no
+Diagnosis signature: the event history contains the tap (`event seq=… row=ok kind=tap`) but no
 `model: screen set` line follows, and the next log line is a fresh boot. `POST /debug/click
 {"id":"<row>"}` replays a row action from the LVGL task without a human tap, which is how this was
 reproduced and fixed without guesswork.

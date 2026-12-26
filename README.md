@@ -20,7 +20,7 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 
 ## What your agent can do with it
 
-- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar, generic Home Assistant entity rows, a countdown timer and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical. Tap a message row for a detail sheet with the full text, sender and a UTC timestamp — the row itself is a two-line preview.
+- **Draw and update a dashboard.** Up to 8 rows — live status values, action buttons, on/off toggles, −/+ steppers, a climate thermostat, up to three live status cells, a scene bar, generic Home Assistant entity rows, a countdown timer, a clock and a message card. Update one value in place with no flicker, or change a single row with `screen_edit` when sending the whole screen is impractical. Tap a message row for a detail sheet with the full text, sender and a UTC timestamp — the row itself is a two-line preview.
 - **Turn any entity into a control.** An `entity` row takes a real entity id — light, switch, fan, cover, lock, media player, vacuum, scene, select or number — and a tap opens the right sheet: On/Off, Open/Stop/Close, Lock/Unlock, Play-Pause/Next/Previous, Start/Pause/Dock, Activate, one button per option, or a −/+ stepper. The poller keeps the live state and colour current. Every tap is queued off the render task, so the panel stays responsive even when Home Assistant is slow.
 - **Set the temperature from the panel.** Tap a climate row for an on-device thermostat sheet: current and target temperature, −/+ steps clamped to the entity's range, then Apply calls `climate.set_temperature`.
 - **Run scenes with one tap.** A scene bar shows up to four short-labelled buttons, each calling `scene.turn_on`; a failed call raises a brief on-screen toast.
@@ -69,6 +69,11 @@ You write no pixels and place no widgets. You tell your agent what to show ("liv
 |---|---|
 | ![Two message rows in the contrast theme: marvin's truncated build note and Claude's short note, each with a tap arrow](sim/reference/message.png) | ![Message detail sheet: marvin, a UTC timestamp, the full text and an X close button](sim/reference/message-modal.png) |
 | A message row is a one-glance preview from the agent; the text ellipsizes after two lines. | Tap the row for the full text and the device-stamped UTC timestamp; close with the X or a tap outside. |
+
+| Clock | Timer |
+|---|---|
+| ![Two clock rows: Local with the date line Sat 26 Dec and 09:05, and Time with 09:05; the footer shows 26-Dec-26 09:05 am next to Desk](sim/reference/clock.png) | ![Two timer rows: Tea running at 3:15 in accent colour and Eggs idle at 3:00; the footer shows 26-Dec-26 09:05 am](sim/reference/timer.png) |
+| A `clock` row shows local HH:MM (and an optional date line) from the device clock and the policy's UTC offset; the footer carries the same date-time. | A `timer` row counts down by itself; tap it for Start / Pause / Reset, and a "Timer done" alert plus a `timer_done` event fire at zero. |
 
 | Entity rows | Entity sheet |
 |---|---|
@@ -219,7 +224,7 @@ Point the board at your Home Assistant once — over serial with `CYDHA <base-ur
 After that:
 
 - **Bound rows stay live.** A status row with an `entity` polls it every 5 s; a toggle row shows its on/off state; a climate row follows the thermostat's current and target temperature and its range; entity-bound `multi_status` cells update too. No agent needed.
-- **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`; an `entity` row opens a domain-appropriate sheet and every button calls one fixed service from a compile-time table.
+- **Taps call services.** Tapping a toggle or stepper calls the matching Home Assistant service; an action row can run a service or a scene, or fire a Home Assistant event (`ha_event`) for an automation to react to; a climate row opens the thermostat sheet, whose Apply calls `climate.set_temperature`; a scene-bar button calls `scene.turn_on`; an `entity` row opens a domain-appropriate sheet and every button calls one fixed service from a compile-time table.
 - **Taps never freeze the panel.** A UI-initiated HA call is validated in place, queued to the HA worker and applied optimistically, so the render task keeps drawing while Home Assistant is slow or unreachable; a failed call raises a toast and the poller reconciles.
 - **Entities and scenes are discoverable.** `ha_entities` lists every entity in one whitelisted domain (12 domains) and `ha_scenes` every scene, so your agent can build the screen without guessing ids; `ha_call` invokes any service.
 
@@ -256,7 +261,9 @@ An agent cannot supply colours or coordinates; a theme is a preset name, never a
 - **No chunked request bodies.** The embedded HTTP server answers `Transfer-Encoding: chunked` with `501`, so a client that chunks large POSTs cannot send a whole screen; keep the body measurable (`Content-Length`) or use `screen_edit` one row at a time.
 - **One screen, one question at a time.** A new screen replaces the last (last writer wins), and a new `ask` replaces a pending one.
 - **Message timestamps need the network clock.** The board has no RTC: SNTP is how UTC time arrives. A note set before the clock syncs, or on an offline board, shows no timestamp; everything else about the message still works.
-- **Event history is in RAM.** The tap ring is lost on reboot (the screen, brightness and message timestamps are not).
+- **Timers and scheduled alerts are RAM-only.** A `timer` row returns to idle on reboot and a pending `alert {at}` is forgotten; the `clock`/footer time, quiet hours and day-night theme need SNTP (they do nothing until the clock syncs, and show `--:--`/blank before that).
+- **The clock offset is fixed.** `tzOffsetMin` is a plain UTC offset (no DST rules); the default is 0 (UTC), so set it for your timezone (e.g. 60 for CET) and update it across DST.
+- **Event history keeps the newest 64 events.** Journal writes are flushed every 500 ms off the renderer, so a power cut can lose up to the last ~500 ms of taps; older events fall off and are counted in `dropped`.
 
 When something misbehaves, [`docs/DEBUGGING.md`](docs/DEBUGGING.md) maps symptoms to causes and fixes.
 

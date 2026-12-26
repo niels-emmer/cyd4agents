@@ -136,8 +136,28 @@ int main(void) {
     CHECK_CONTAINS(err, "label only");
     cyd_row_patch_t bad_tone = {.has_tone = true, .tone = CYD_TONE_OK};
     CHECK(!cyd_model_patch_row("egg", &bad_tone, err, sizeof(err)));
+    cyd_row_patch_t bad_on = {.has_on = true, .on = true};
+    CHECK(!cyd_model_patch_row("egg", &bad_on, err, sizeof(err)));
     CHECK(cyd_model_find_row("egg", &row));
     CHECK_EQ_INT(row.timer.state, CYD_TIMER_RUNNING);
+
+    // A pause tap at/after the deadline does not swallow the completion: the timer stays RUNNING
+    // (no event) and the next tick completes it and reports timer_done.
+    {
+        cyd_row_t t;
+        CHECK(cyd_model_find_row("tea", &t));
+        CHECK(cyd_model_timer_control("tea", CYD_TIMER_OP_START, 1000, NULL)); // deadline 241000
+        bool pause_changed = true;
+        CHECK(cyd_model_timer_control("tea", CYD_TIMER_OP_PAUSE, 241000, &pause_changed));
+        CHECK(!pause_changed);
+        CHECK(cyd_model_find_row("tea", &t));
+        CHECK_EQ_INT(t.timer.state, CYD_TIMER_RUNNING);
+        char late_done[CYD_ID_LEN];
+        CHECK(cyd_model_timer_tick(241000, late_done, sizeof(late_done)));
+        CHECK_STR(late_done, "tea");
+        CHECK(cyd_model_find_row("tea", &t));
+        CHECK_EQ_INT(t.timer.state, CYD_TIMER_DONE);
+    }
 
     // `changed` distinguishes a real control from a no-op (the app only emits an event for a real
     // control).

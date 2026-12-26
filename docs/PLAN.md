@@ -38,9 +38,14 @@ L6 corrects the `status.attr` contract text. A model write-path `ESP_ERR_NO_MEM`
 climate row title now leads with the same 8×8 accent dot the status row carries, via a reusable
 `build_title_group()` helper, so the two title cards read consistently; no route, tool, limit or
 memory behaviour changed. The current branch adds M13: message rows open a full-text detail sheet and
-carry device-owned SNTP-stamped `ts` timestamps (D18). The M14 follow-up adds a durable, wall-clock-stamped
-event journal (D19). The remaining deviation is the em-dash placeholder; everything else is delivered
-or recorded as an accepted/deferred deviation.
+carry device-owned SNTP-stamped `ts` timestamps (D18). **M14 (the NTP follow-ups) is delivered and
+flashed on the reference unit:** a durable, wall-clock-stamped event journal (D19, appends deferred
+to the housekeeping tick by D24), a `timer` row and scheduled `alert {at}` (D20), an `ha_event`
+action that fires a Home Assistant event on tap (D21), a persisted display policy for quiet hours
+and a day/night theme schedule (D22), and a `clock` row, `device_status` `time`/`synced`/
+`tzOffsetMin` and the footer date-time (D23). **12 row types, 21 tools, 27 simulator fixtures, 20
+host test binaries.** The remaining deviation is the em-dash placeholder; everything else is
+delivered or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -53,9 +58,8 @@ build, host tests, docs link check, secret check, simulator diff.
 the secret scan finds nothing; `npm run sim:check` is green.
 
 **Status: delivered.** `fw:build`, `fw:flash`, `fw:test`, `sim`, `sim:check`, `check:secrets`,
-`check:docs` and the CI jobs exist. Latest measured image: **1,506,944 bytes** (`0x16fe80`), 28 % of
-the 2.0 MB app partition free (0.2.8 release build; +112 bytes over 0.2.7 for the shared title-group
-helper).
+`check:docs` and the CI jobs exist. Latest measured image: **1,533,632 bytes** (`0x1766c0`), ~27 % of
+the 2.0 MB app partition free (M14 review-fix release build; 0.2.8 was 1,506,944 bytes).
 
 ## M1 — on-device server bring-up
 
@@ -278,49 +282,72 @@ The SNTP client from M13 unlocked features that were not possible on a board wit
 item lands as its own verified change with host tests, simulator fixtures where the UI changes, and
 the documentation in the same change.
 
-**Delivered — clock row and `device_status` time (D23).** A `clock` row (`label?`, `showDate?`
-default `true`) shows local `HH:MM` from SNTP plus the display policy `tzOffsetMin`, with a short
-date line (`Sat 26 Dec`) when enabled, repainted at 1 Hz without a model change (`--:--` while
-unsynced). `device_status` adds `time` (UTC epoch, 0 unsynced), `synced` and `tzOffsetMin`, so an
-agent can read the device clock and convert to panel-local time. Pure formatters are host-tested
-(`test_ui_logic`, 82 checks), parse/write/equality by `test_clock` (27 checks), the schema by
-`test_mcp`, and the simulator gains a `clock` fixture (26 fixtures).
+**Delivered — durable, wall-clock event journal (D19; flush deferred by D24).** Events carry a
+device-stamped `at` (UTC epoch seconds, omitted while unsynchronised); the newest 64 events persist
+in a SPIFFS journal (`/spiffs/events.log`, fixed 102-byte records, header with `dropped` +
+`last_seq`) and replay at boot, continuing `seq` after the last stored event. `events_get` gains
+`since` (wall-clock filter), streams the journal plus any newer ring events without a RAM cache, and
+paginates with `more:true` / `nextSeq` when a reply cannot fit the 4 KB buffer. When full, the oldest
+32 records are compacted away and counted in `dropped`. Review fix D24: `cyd_events_add` writes only
+the RAM ring and the 500 ms housekeeping tick flushes/compacts the journal (`cyd_events_flush`), so
+no SPIFFS write runs on the LVGL task (I17); `events_get` merges un-flushed ring events, and a power
+cut loses at most the last ~500 ms (≤ 16 events). Host tests: `test_events` (246 checks) covers
+`at`, `since`, deferred flush, reboot replay, pagination, compaction and a torn record.
+
+**Delivered — timer row and scheduled alerts (D20).** A `timer` row (`label`, `seconds` 1–86400)
+renders `M:SS`/`H:MM:SS`, repainting once a second from RAM state; a tap opens a Start / Pause /
+Reset sheet that emits `timer` events (only for a control that actually changes state), and
+completion raises a non-sticky "Timer done" alert and a `timer_done` event from the housekeeping
+tick. Runtime state is RAM-only (reboot returns IDLE); a `screen_set` during a run stays a no-op;
+`row_update` on a timer accepts `label` only. `alert` gains `at` (UTC epoch, ≤ 24 h ahead, needs a
+synced clock): the slot is reserved invisibly and activates when the wall clock reaches it;
+`dismiss` cancels it. Host tests: `test_timer` (94 checks) and the scheduled-alert checks in
+`test_events`; simulator fixtures `timer` and `timer-modal`.
+
+**Delivered — `ha_event` action (D21).** An action row kind `ha_event` (`event` `[a-z0-9_]+` ≤ 24,
+optional string `data` ≤ 40; `domain`/`service`/`entity` and object `data` rejected) fires
+`POST /api/events/<event>` on the configured HA endpoint through the HA worker queue
+(`cyd_ha_event_async`), with `{"data":"<text>"}` (JSON-escaped, worst-case buffer) or `{}`; a
+failure raises the existing toast. It gives the device a way to wake an HA automation (and through
+it an agent) without one holding a call open, narrowing the always-on-subscriber gap. Host tests:
+`test_action` (24 checks) and the HA double in `test_ha` (377 checks, URL/body/escaping/errors). No
+UI change, no new fixture.
 
 **Delivered — display policy (D22).** A persisted NVS policy (`display_config`,
 `GET`/`POST /api/display`; 21 tools now) holds a fixed UTC offset (`tzOffsetMin`), a local quiet
 window (`quietFrom`/`quietTo`, `quietBrightness`) and an optional day/night `themeSchedule`
 (`dayTheme`/`nightTheme`). The 2 s heartbeat applies it: quiet hours dim the backlight to the
 configured percent, a day/night schedule overrides only the rendered theme (the screen document's
-`theme` is untouched), a pending prompt always shows at the user brightness, and without a synced
-clock nothing changes. Everything defaults off, so an unconfigured device behaves as before. Pure
-rules in `display_policy_logic.h` are host-tested (`test_display_policy`, 62 checks); the tool's
-validation and echo are covered via `test_api_device`; `tools/list` count is 21 (`test_mcp`).
+`theme` is untouched), a pending prompt always shows at the user brightness, an explicit
+`set_brightness` inside quiet hours wakes the panel for the rest of that window, and without a
+synced clock nothing changes. Everything defaults off, so an unconfigured device behaves as before.
+Strict types/ranges; the set path is heap-guarded (NVS write); policy/cache state is mutex-guarded
+and the theme override takes the LVGL lock. Pure rules in `display_policy_logic.h` are host-tested
+(`test_display_policy`, 65 checks); validation and echo via `test_api_device` (153 checks);
+`tools/list` count 21 (`test_mcp`, 114 checks).
 
-**Delivered — `ha_event` action (D21).** An action row kind `ha_event` (`event` `[a-z0-9_]+` ≤ 24,
-optional `data` ≤ 40) fires `POST /api/events/<event>` on the configured HA endpoint through the
-HA worker queue (`cyd_ha_event_async`), with `{"data":"<text>"}` or `{}`; a failure raises the
-existing toast. It gives the device a way to wake an HA automation (and through it an agent) without
-one holding a call open, narrowing the always-on-subscriber gap. Host tests cover parse/validation/
-round-trip (`test_action`) and the HA double covers URL, body and error codes (`test_ha`). No UI
-change, no new fixture.
+**Delivered — clock row, `device_status` time and footer date-time (D23).** A `clock` row (`label?`,
+`showDate?` default `true`) shows local `HH:MM` from SNTP plus the display policy `tzOffsetMin`, with
+a short date line (`Sat 26 Dec`) when enabled, repainted at 1 Hz without a model change (`--:--` while
+unsynced); `row_update` on a clock accepts `label` only. `device_status` adds `time` (UTC epoch, 0
+unsynced), `synced` and `tzOffsetMin`. The status-strip footer shows the local date-time
+(`dd-mmm-yy hh:mm am/pm`, e.g. `26-Dec-26 01:51 pm`) between the connection dot and the screen name
+(blank while unsynced; 1 Hz tick; content-sized right cluster). Host tests: `test_clock` (35),
+`test_ui_logic` (93, incl. the footer formatter edge cases); simulator fixtures `clock` and
+`footer-stress`.
 
-**Delivered — timer row and scheduled alerts (D20).** A `timer` row (`label`, `seconds` 1–86400)
-renders `M:SS`/`H:MM:SS`, repainting once a second from RAM state; a tap opens a Start / Pause /
-Reset sheet that emits `timer` events, and completion raises a non-sticky "Timer done" alert and a
-`timer_done` event from the housekeeping tick. Runtime state is RAM-only (reboot returns IDLE); a
-`screen_set` during a run stays a no-op. `alert` gains `at` (UTC epoch, ≤ 24 h ahead, needs a synced
-clock): the slot is reserved invisibly and activates when the wall clock reaches it; `dismiss`
-cancels it. Host tests cover the state machine and scheduled-alert visibility; simulator fixtures
-`timer` and `timer-modal` (25 fixtures) cover the row and sheet.
+**Review (2026-12-26).** Docs, code and security review of the M14 range (recorded in
+[`AUDIT.md`](AUDIT.md#m14-review--docs-code-security-2026-12-26)) found and fixed: journal appends
+on the LVGL task (D24, I17), `cyd_ui_set_status` racing the 1 Hz tick, the theme override not
+repainting on its own, `row_update {on}` on timer/clock rows, a pause tap at a timer deadline
+swallowing `timer_done`, `strtol` overflow in the `/api/events` query parser, a tight events-tick
+stack, the compaction remove-while-open fallback, policy load/save validation gaps, and the docs
+drift below (README/firmware README/AGENTS/INVARIANTS/DEVELOPMENT/DEBUGGING/threat model/SECURITY
+brought up to 12 rows, 21 tools, 27 fixtures, 20 host test binaries).
 
-**Delivered — durable event journal (D19).** Events carry a device-stamped `at` (UTC epoch seconds,
-omitted while unsynchronised); the newest 64 events persist in a SPIFFS journal
-(`/spiffs/events.log`, fixed 102-byte records, header with `dropped`) and replay at boot, continuing
-`seq` after the last stored event. `events_get` gains `since` (wall-clock filter), streams the
-journal plus any newer ring events without a RAM cache, and paginates with `more:true` /
-`nextSeq` when a reply cannot fit the 4 KB buffer. When full, the oldest 32 records are compacted
-away and counted in `dropped`. Host tests cover `at`, `since`, reboot replay, pagination and
-compaction; there is no UI change (no new fixture).
+**Host test suite:** 20 binaries, `0` failures (`npm run fw:test`); simulator 27 fixtures, `0` px
+(`npm run sim:check`); `npm run check:docs` clean; `npm run check:secrets` clean; release image
+1,533,632 B (`npm run fw:build`).
 
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
@@ -330,7 +357,7 @@ compaction; there is no UI change (no new fixture).
 | 2 | Every other route returns `401` without a token; `/` and discovery are the only other public routes | device |
 | 3 | `screen_set` of 5 rows matches the panel; reboot restores it (two-slot store) | device + human |
 | 4 | `row_update` changes one value without flicker | device + human |
-| 5 | MCP client lists **20** tools and calls `screen_get` | device |
+| 5 | MCP client lists **21** tools and calls `screen_get` | device |
 | 6 | `ask` returns the tap in the same call | device + human |
 | 7 | `ask` timeout holds the prompt 10 s; `wait_for_answer` answers within it | device + human |
 | 8 | `alert` appears and dismisses; sticky needs `dismiss` | device + human |
@@ -350,6 +377,13 @@ compaction; there is no UI change (no new fixture).
 | 22 | `ha_entities` lists real entities for every whitelisted domain; an unsupported domain is `400` without a request | device + HA |
 | 23 | An `entity` row shows live state and each sheet control changes real HA state with a responsive UI, no reboot and a restored dashboard | device + HA |
 | 24 | A `message` row opens a sheet with the full text, sender and device-stamped UTC timestamp; close/backdrop dismisses; `ts` survives reboot | device + human |
+| 25 | `events_get` after a reboot returns the event recorded before it with its `at`, continuing `seq`; `since` filters by wall clock | device |
+| 26 | A `timer` row counts down, the sheet's Start/Pause/Reset work, completion raises "Timer done" + `timer_done` | device + human |
+| 27 | `alert {at}` appears at the wall-clock time (≤ 24 h, synced clock); unsynced/far-future is `400`; `dismiss` cancels | device + human |
+| 28 | Tapping an `ha_event` action row makes Home Assistant receive `POST /api/events/<event>`; an automation can react | device + HA |
+| 29 | `display_config` persists quiet hours / `tzOffsetMin` / theme schedule; quiet brightness and night theme apply at the window (prompt overrides, `set_brightness` wakes) | device + human |
+| 30 | A `clock` row and the footer show local HH:MM (`dd-mmm-yy hh:mm am/pm`) from SNTP + `tzOffsetMin`; placeholder while unsynced | device + human |
+| 31 | `device_status` reports `time`/`synced`/`tzOffsetMin`; `row_update` on timer/clock accepts `label` only | device |
 
 Run with HA configured on the accepted unit (2026-12-06): **9** (`ha_states` returned
 `sensor.niels_phone_battery_level` = `66`/`67`), **10** (`ha_call` toggled `light.desk_light`
@@ -360,6 +394,18 @@ of real scenes) and **19** (slate/paper/contrast rendered and the PPM bytes diff
 covered by host tests and returns a structured `503` with no reboot; the panel `—`/recovery rendering
 was not re-checked visually. The first hardware call also surfaced and fixed **F14** (a stack
 overflow), recorded in [`AUDIT.md`](AUDIT.md).
+
+**M14 on the accepted unit (2026-12-26).** The release image was flashed (PR #10 build, then the
+review-fix build, 1,533,632 B) and checked over WiFi: `tools/list` returns 21 tools (including
+`display_config`), `device_status` reports `time`/`synced:true`/`tzOffsetMin` (device time within
+2 s of host UTC), `/api/display` returned the defaults and `{"tzOffsetMin":60}` persisted across a
+reboot, the cached "Office" screen (5 rows) restored, heap ~94–97 KB free / ~86–90 KB largest block.
+**25 passed:** a device-generated event (an `ask` whose prompt left a tap → `answer`, `seq:1`,
+`at:1798290813`) was returned by `events_get` after a hard reset, with `nextSeq:2` — the journal
+replay is verified on hardware. **26–30, 31 (visual part) pending:** the clock row, footer
+date-time, timer sheet, quiet-hours dimming/night theme and a real `ha_event` automation are covered
+by host tests and simulator references only (and checked over the API where applicable); they need a
+human glance at the glass / an HA automation test.
 
 ## Known gaps and their resolution
 

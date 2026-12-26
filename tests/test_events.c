@@ -98,6 +98,13 @@ int main(void) {
     CHECK_EQ_INT(cyd_events_add("tea", "timer_done", "4m"), 1);
     stub_set_epoch(1709000060u);
     CHECK_EQ_INT(cyd_events_add("light", "tap", "on"), 2);
+    // Appends are deferred to the housekeeping tick (I17): nothing is in the journal yet, but
+    // events_get merges the un-flushed ring events so a read is immediate.
+    CHECK_EQ_INT(cyd_event_log_count(), 0);
+    CHECK(cyd_events_to_json(0, 0, json, sizeof(json), &next));
+    CHECK_CONTAINS(json, "\"seq\":2,");
+    cyd_events_flush();
+    CHECK_EQ_INT(cyd_event_log_count(), 2);
     CHECK(cyd_events_to_json(0, 0, json, sizeof(json), &next));
     CHECK_CONTAINS(json, "\"seq\":1,");
     CHECK_CONTAINS(json, "\"at\":1709000000");
@@ -110,6 +117,8 @@ int main(void) {
     // An unsynced event carries no `at`, so a since filter skips it; an unfiltered read still sees it.
     stub_set_epoch(0);
     CHECK_EQ_INT(cyd_events_add("x", "tap", ""), 3);
+    cyd_events_flush();
+    CHECK_EQ_INT(cyd_event_log_count(), 3);
     CHECK(cyd_events_to_json(0, 1709000060u, json, sizeof(json), &next));
     CHECK_NOT_CONTAINS(json, "\"seq\":3,");
     CHECK(cyd_events_to_json(0, 0, json, sizeof(json), &next));
@@ -130,6 +139,8 @@ int main(void) {
     CHECK_CONTAINS(json, "\"seq\":2,");
     CHECK_NOT_CONTAINS(json, "\"seq\":3,");
     CHECK_EQ_INT(cyd_events_add("after_reboot", "tap", ""), 4);
+    cyd_events_flush();
+    CHECK_EQ_INT(cyd_event_log_count(), 4);
     CHECK_EQ_INT(cyd_events_next_seq(), 5);
 
     // A partially unreadable journal (first record's row_id lost its NUL): the replay stops, but the
@@ -169,6 +180,8 @@ int main(void) {
         char row[32];
         snprintf(row, sizeof(row), "row-%02d", i);
         CHECK_EQ_INT(cyd_events_add(row, "tap", "x"), i + 1);
+        // One tick per event: the ring stages at most 16 events between flushes.
+        cyd_events_flush();
     }
     CHECK_EQ_INT(cyd_event_log_count(), CYD_EVENT_LOG_CAP);
     CHECK_EQ_INT(cyd_events_dropped(), 0);
@@ -193,6 +206,7 @@ int main(void) {
     // The 65th event compacts the full journal: the oldest 32 are evicted and counted as dropped,
     // the newest 33 remain.
     CHECK_EQ_INT(cyd_events_add("overflow", "tap", ""), 65);
+    cyd_events_flush();
     CHECK_EQ_INT(cyd_event_log_count(), CYD_EVENT_LOG_COMPACT_KEEP + 1);
     CHECK_EQ_INT(cyd_events_dropped(), CYD_EVENT_LOG_CAP - CYD_EVENT_LOG_COMPACT_KEEP);
     CHECK(cyd_events_to_json(0, 0, json, sizeof(json), &next));

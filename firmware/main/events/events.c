@@ -27,6 +27,9 @@ static cyd_events_notify_t s_notify;
 
 static cyd_event_t s_ring[CYD_EVENT_RING];
 static uint32_t s_next_seq = 1;
+// Highest seq confirmed in the durable journal; ring events above it are flushed by the tick task.
+static uint32_t s_journal_seq;
+static uint32_t s_journal_warn_ms;
 static uint32_t s_dropped;
 static uint32_t s_front; // number of writes; index of the oldest is front % RING
 
@@ -91,6 +94,8 @@ void cyd_events_init(void) {
     cyd_event_log_close();
     memset(s_ring, 0, sizeof(s_ring));
     s_next_seq = 1;
+    s_journal_seq = 0;
+    s_journal_warn_ms = 0;
     s_dropped = 0;
     s_front = 0;
 }
@@ -132,6 +137,7 @@ bool cyd_events_log_enable(const char *path) {
     if (last_seq >= s_next_seq) {
         s_next_seq = last_seq + 1;
     }
+    s_journal_seq = last_seq;
     s_dropped = cyd_event_log_dropped();
     unlock();
     ESP_LOGI(TAG, "event journal replayed: %lu records, next seq %lu", (unsigned long)count,
@@ -154,15 +160,42 @@ uint32_t cyd_events_add(const char *row_id, const char *kind, const char *data) 
         s_dropped++;
     }
     s_front++;
-    if (cyd_event_log_ready() && !cyd_event_log_append(event)) {
-        // The ring still holds the event and events_get merges any ring event newer than the
-        // journal; log so a persistently failing journal is visible on the serial console.
-        ESP_LOGW(TAG, "event journal append failed (seq=%lu)", (unsigned long)seq);
-    }
+    // The journal write is deferred to the housekeeping tick (cyd_events_flush): events are added
+    // from the LVGL tap path, and a SPIFFS write (plus a full-file compaction every 65th event)
+    // must never run there (I17). events_get merges the un-flushed ring events.
     unlock();
     ESP_LOGI(TAG, "event seq=%lu row=%s kind=%s", (unsigned long)seq,
              row_id != NULL ? row_id : "", kind != NULL ? kind : "");
     return seq;
+}
+
+void cyd_events_flush(void) {
+    lock();
+    if (!cyd_event_log_ready()) {
+        unlock();
+        return;
+    }
+    const uint32_t count = s_front < CYD_EVENT_RING ? s_front : CYD_EVENT_RING;
+    const uint32_t start = s_front - count;
+    for (uint32_t i = start; i < s_front; i++) {
+        const cyd_event_t *event = &s_ring[i % CYD_EVENT_RING];
+        if (event->seq <= s_journal_seq) {
+            continue;
+        }
+        if (!cyd_event_log_append(event)) {
+            // Retry on the next tick; rate-limit the warning so a full/broken journal does not
+            // flood the console every 500 ms.
+            const uint32_t now = cyd_events_now_ms();
+            if (s_journal_warn_ms == 0 || (uint32_t)(now - s_journal_warn_ms) >= 10000u) {
+                s_journal_warn_ms = now;
+                ESP_LOGW(TAG, "event journal append failed (seq=%lu)", (unsigned long)event->seq);
+            }
+            break;
+        }
+        s_journal_warn_ms = 0;
+        s_journal_seq = event->seq;
+    }
+    unlock();
 }
 
 uint32_t cyd_events_next_seq(void) {
@@ -703,6 +736,8 @@ static void tick_task(void *arg) {
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
+        // Push the newest events to the durable journal off the LVGL task (I17).
+        cyd_events_flush();
         // Alerts first: scheduled ones wake at their wall-clock time, visible ones expire.
         cyd_alerts_tick();
         // A running timer that reached zero completes here (<= 500 ms late): alert + timer_done
@@ -759,5 +794,7 @@ static void tick_task(void *arg) {
 }
 
 void cyd_events_start(void) {
-    xTaskCreate(tick_task, "events_tick", 3072, NULL, 2, NULL);
+    // 4096: the tick copies a cyd_row_t (~720 B) to read a completed timer's label alongside the
+    // prompt locals; 3072 was tight.
+    xTaskCreate(tick_task, "events_tick", 4096, NULL, 2, NULL);
 }

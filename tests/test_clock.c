@@ -59,6 +59,8 @@ int main(void) {
         CHECK_CONTAINS(merr, "label only");
         cyd_row_patch_t tone_patch = {.has_tone = true, .tone = CYD_TONE_OK};
         CHECK(!cyd_model_patch_row("clock", &tone_patch, merr, sizeof(merr)));
+        cyd_row_patch_t on_patch = {.has_on = true, .on = true};
+        CHECK(!cyd_model_patch_row("clock", &on_patch, merr, sizeof(merr)));
         cyd_row_t row;
         CHECK(cyd_model_find_row("clock", &row));
         CHECK_STR(row.label, "Wall");

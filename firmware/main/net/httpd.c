@@ -1,5 +1,6 @@
 #include "httpd.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -583,8 +584,9 @@ static bool query_nonneg_long(httpd_req_t *req, const char *key, long *out, bool
         }
     }
     char *end = NULL;
+    errno = 0;
     const long value = strtol(text, &end, 10);
-    if (end == text || *end != '\0' || value < 0) {
+    if (errno == ERANGE || end == text || *end != '\0' || value < 0) {
         return false;
     }
     *out = value;
