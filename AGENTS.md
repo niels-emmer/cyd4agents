@@ -39,8 +39,10 @@ fires a Home Assistant event on tap (D21), a persisted display policy for quiet 
 day/night theme schedule (D22), and a `clock` row plus the footer date-time and `device_status`
 `time`/`synced`/`tzOffsetMin` (D23). **12 row types, 21 tools, 27 simulator fixtures, 20 host test
 binaries.** On-device checks for M14 cover the API surface over WiFi (tools/list, device_status,
-display_config, events, aliveness); the on-glass look of the clock row and footer date-time has the
-simulator references and a human glance, not a `/debug/screen.ppm` capture yet. **Home Assistant is
+display_config, events, aliveness) and the human confirmed the display on the panel after the
+review-fix image (the footer date-time and clock-row rendering are accepted on the glass; no
+`/debug/screen.ppm` capture yet). Interactive/HA checks still pending: timer sheet, scheduled
+`alert {at}`, a real `ha_event` automation, quiet-hours dimming/night theme. **Home Assistant is
 configured** on the accepted reference unit. `docs/PLAN.md` carries the honest per-milestone status;
 do not assume a route/tool is implemented merely because it is documented — check `firmware/main/`
 and the live `/health`.
