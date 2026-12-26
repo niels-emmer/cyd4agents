@@ -310,7 +310,10 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
             return;
 
         case CYD_ROW_ACTION:
-            emit_event(row, row->action.kind == CYD_ACTION_EVENT ? row->action.event : "");
+            emit_event(row, (row->action.kind == CYD_ACTION_EVENT ||
+                             row->action.kind == CYD_ACTION_HA_EVENT)
+                                ? row->action.event
+                                : "");
             if (row->action.kind == CYD_ACTION_EVENT) {
                 if (strcmp(row->action.event, "welcome_ok") == 0) {
                     cyd_app_show_ready(from_lvgl);
@@ -319,6 +322,17 @@ void cyd_app_action(const cyd_row_t *row, cyd_row_part_t part, bool from_lvgl) {
                 if (strcmp(row->action.event, "show_welcome") == 0) {
                     cyd_app_show_welcome(from_lvgl);
                     return;
+                }
+            } else if (row->action.kind == CYD_ACTION_HA_EVENT) {
+                // Fire a Home Assistant event so HA (and through it an agent) learns about the tap
+                // without anyone holding a call open. Queued off the LVGL task like every HA call.
+                esp_err_t queued = ESP_ERR_INVALID_STATE;
+                if (cyd_ha_configured()) {
+                    queued = cyd_ha_event_async(row->action.event, row->action.data,
+                                                "Event failed");
+                }
+                if (queued != ESP_OK) {
+                    cyd_ui_toast("Event failed", CYD_TONE_ERR);
                 }
             } else if (row->action.kind == CYD_ACTION_HA || row->action.kind == CYD_ACTION_HA_SCENE) {
                 const char *domain = row->action.domain;

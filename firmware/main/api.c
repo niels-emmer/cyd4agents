@@ -667,8 +667,11 @@ static const char HELP_ROWS[] =
 
 static const char HELP_ACTIONS[] =
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
-    "{kind:'event',event,data?}; {kind:'none'} (an action row still needs a real action). "
-    "Event data<=40 chars. A tap runs the action and appends to the event ring.";
+    "{kind:'ha_event',event,data?}; {kind:'event',event,data?}; {kind:'none'} (an action row still "
+    "needs a real action). Event data<=40 chars. ha_event fires a Home Assistant event (POST "
+    "/api/events/<event>, event [a-z0-9_]+, data as its string payload) so an HA automation can "
+    "react or wake an agent when the human taps the button. A tap runs the action and appends to "
+    "the event ring.";
 
 static const char HELP_TOOLS[] =
     "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
@@ -723,6 +726,7 @@ static const char HELP_ALL[] =
     "ok|warn|err|muted. Every row type in "
     "full, with its fields, limits and what a tap does: help section=rows.\\n"
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
+    "{kind:'ha_event',event,data?} (fires an HA event POST /api/events/<event>); "
     "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
     "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
     "calls<=25000 ms, alert at is <=24 h ahead (a past at shows now) and needs a synced clock, timer "

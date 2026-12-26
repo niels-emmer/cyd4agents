@@ -771,10 +771,65 @@ static void check_async(void) {
     CHECK_EQ_INT(cyd_ha_test_async_pending(), 4);
     cyd_ha_test_async_reset();
 
+    // ha_event: POST /api/events/<event> with the action's data string; invalid names are refused
+    // before anything is queued; empty data sends an empty object.
+    cyd_ha_test_set("http://192.168.1.10:8123", "tok");
+    cyd_ha_test_async_reset();
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    stub_ui_reset_toast();
+    CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", "start_build", "Event failed"), ESP_OK);
+    CHECK_EQ_INT(stub_http_call_count(), 0);
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 1);
+    CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_OK);
+    CHECK_STR(stub_http_url(), "http://192.168.1.10:8123/api/events/cyd_trigger");
+    CHECK_CONTAINS(stub_http_post(), "\"data\":\"start_build\"");
+    CHECK_STR(stub_http_auth(), "Bearer tok");
+    CHECK_STR(stub_ui_last_toast(), "");
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", "", NULL), ESP_OK);
+    CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_OK);
+    CHECK_STR(stub_http_post(), "{}");
+    // Quotes, backslashes and control characters are escaped; the body stays valid JSON even when
+    // every one of the 40 payload chars needs a 6-byte \u escape.
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", "a\"b\\c\nd", NULL), ESP_OK);
+    CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_OK);
+    CHECK_STR(stub_http_post(), "{\"data\":\"a\\\"b\\\\c\\nd\"}");
+    stub_http_reset();
+    stub_http_set_response("[]", 200, ESP_OK);
+    {
+        char ctrl[CYD_DATA_LEN];
+        memset(ctrl, 0x01, 40);
+        ctrl[40] = '\0';
+        CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", ctrl, NULL), ESP_OK);
+        CHECK_EQ_INT(cyd_ha_test_async_run_one(), ESP_OK);
+        CHECK(strlen(stub_http_post()) > 240); // full 40 x 6-byte escapes, not truncated
+        CHECK_CONTAINS(stub_http_post(), "\"data\":\"\\u0001\\u0001");
+        CHECK_EQ_INT(stub_http_post()[strlen(stub_http_post()) - 2], '\"');
+    }
+    CHECK_EQ_INT(cyd_ha_event_async("Bad-Name", "", NULL), ESP_ERR_INVALID_ARG);
+    CHECK_EQ_INT(cyd_ha_event_async("cyd/../x", "", NULL), ESP_ERR_INVALID_ARG);
+    CHECK_EQ_INT(cyd_ha_event_async(NULL, "", NULL), ESP_ERR_INVALID_ARG);
+    {
+        char long_data[64];
+        memset(long_data, 'a', 41); // 41 chars > the 40-char data cap
+        long_data[41] = '\0';
+        CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", long_data, NULL), ESP_ERR_INVALID_ARG);
+        long_data[40] = '\0'; // exactly 40 is accepted
+        CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", long_data, NULL), ESP_OK);
+        cyd_ha_test_async_reset();
+    }
+    CHECK_EQ_INT(cyd_ha_test_async_pending(), 0);
+    cyd_ha_test_async_reset();
+
     // Unconfigured and invalid components are refused before anything is queued.
     cyd_ha_test_set("", "");
     CHECK_EQ_INT(cyd_ha_call_async("light", "toggle", "light.x", NULL, "x"),
                  ESP_ERR_INVALID_STATE);
+    CHECK_EQ_INT(cyd_ha_event_async("cyd_trigger", "", NULL), ESP_ERR_INVALID_STATE);
     cyd_ha_test_set("http://192.168.1.10:8123", "tok");
     CHECK_EQ_INT(cyd_ha_call_async("Light", "toggle", "light.x", NULL, "x"),
                  ESP_ERR_INVALID_ARG);

@@ -128,7 +128,9 @@ static bool read_ts(cyd_json_t *json, uint32_t *out, char *err, size_t err_cap) 
     return true;
 }
 
-static bool parse_action(cyd_json_t *json, cyd_action_t *action, char *err, size_t err_cap) {
+static bool parse_action(cyd_json_t *json, cyd_action_t *action, bool *data_object, char *err,
+                         size_t err_cap) {
+    if (data_object != NULL) *data_object = false;
     if (!cyd_json_eat(json, '{')) {
         set_error(err, err_cap, "action must be an object");
         return false;
@@ -151,6 +153,8 @@ static bool parse_action(cyd_json_t *json, cyd_action_t *action, char *err, size
                 action->kind = CYD_ACTION_HA_SCENE;
                 if (action->domain[0] == '\0') copy_str(action->domain, sizeof(action->domain), "scene");
                 if (action->service[0] == '\0') copy_str(action->service, sizeof(action->service), "turn_on");
+            } else if (strcmp(kind, "ha_event") == 0) {
+                action->kind = CYD_ACTION_HA_EVENT;
             } else if (strcmp(kind, "event") == 0) {
                 action->kind = CYD_ACTION_EVENT;
             } else if (strcmp(kind, "none") == 0) {
@@ -177,6 +181,7 @@ static bool parse_action(cyd_json_t *json, cyd_action_t *action, char *err, size
                     set_error(err, err_cap, "action.data must be valid JSON");
                     return false;
                 }
+                if (data_object != NULL) *data_object = true;
             } else if (!read_string(json, action->data, sizeof(action->data), err, err_cap,
                                     "action.data")) {
                 return false;
@@ -389,6 +394,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     bool has_options = false;
     bool has_seconds = false;
     bool has_tone = false;
+    bool action_data_object = false;
     long seconds = 0;
     char entity_domain[24] = "";
     char option_buf[CYD_ENTITY_OPTIONS_MAX][CYD_OPTION_LEN];
@@ -494,7 +500,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             if (!read_string(json, row->field, sizeof(row->field), err, err_cap, "field")) return false;
         } else if (strcmp(name, "action") == 0) {
             has_action = true;
-            if (!parse_action(json, &row->action, err, err_cap)) return false;
+            if (!parse_action(json, &row->action, &action_data_object, err, err_cap)) return false;
         } else if (strcmp(name, "items") == 0) {
             has_items = true;
             if (!parse_items(json, item_buf, item_flags, &item_count, err, err_cap)) return false;
@@ -843,6 +849,26 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         row->action.event[0] == '\0') {
         set_error(err, err_cap, "event action \"%s\" needs an event name", row->id);
         return false;
+    }
+    if (row->type == CYD_ROW_ACTION && row->action.kind == CYD_ACTION_HA_EVENT) {
+        if (row->action.event[0] == '\0') {
+            set_error(err, err_cap, "ha_event action \"%s\" needs an event name", row->id);
+            return false;
+        }
+        // HA event types use the same [a-z0-9_]+ charset as a service name; it becomes a URL path.
+        if (!is_attr_chars(row->action.event)) {
+            set_error(err, err_cap, "ha_event event \"%s\" must be [a-z0-9_]+", row->action.event);
+            return false;
+        }
+        if (row->action.domain[0] != '\0' || row->action.service[0] != '\0' ||
+            row->action.entity[0] != '\0') {
+            set_error(err, err_cap, "ha_event action \"%s\" accepts event and data only", row->id);
+            return false;
+        }
+        if (action_data_object) {
+            set_error(err, err_cap, "ha_event action \"%s\" needs data as a string", row->id);
+            return false;
+        }
     }
     return true;
 }
@@ -1239,6 +1265,7 @@ static void write_action(writer_t *w, const cyd_action_t *action) {
     switch (action->kind) {
         case CYD_ACTION_HA: w_string(w, "ha"); break;
         case CYD_ACTION_HA_SCENE: w_string(w, "ha_scene"); break;
+        case CYD_ACTION_HA_EVENT: w_string(w, "ha_event"); break;
         case CYD_ACTION_EVENT: w_string(w, "event"); break;
         default: w_string(w, "none"); break;
     }

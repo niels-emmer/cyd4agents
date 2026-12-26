@@ -278,6 +278,14 @@ The SNTP client from M13 unlocked features that were not possible on a board wit
 item lands as its own verified change with host tests, simulator fixtures where the UI changes, and
 the documentation in the same change.
 
+**Delivered — `ha_event` action (D21).** An action row kind `ha_event` (`event` `[a-z0-9_]+` ≤ 24,
+optional `data` ≤ 40) fires `POST /api/events/<event>` on the configured HA endpoint through the
+HA worker queue (`cyd_ha_event_async`), with `{"data":"<text>"}` or `{}`; a failure raises the
+existing toast. It gives the device a way to wake an HA automation (and through it an agent) without
+one holding a call open, narrowing the always-on-subscriber gap. Host tests cover parse/validation/
+round-trip (`test_action`) and the HA double covers URL, body and error codes (`test_ha`). No UI
+change, no new fixture.
+
 **Delivered — timer row and scheduled alerts (D20).** A `timer` row (`label`, `seconds` 1–86400)
 renders `M:SS`/`H:MM:SS`, repainting once a second from RAM state; a tap opens a Start / Pause /
 Reset sheet that emits `timer` events, and completion raises a non-sticky "Timer done" alert and a

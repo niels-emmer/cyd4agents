@@ -67,6 +67,9 @@ typedef enum {
     CYD_ACTION_EVENT,
     CYD_ACTION_HA,
     CYD_ACTION_HA_SCENE,
+    // Fires a Home Assistant event (POST /api/events/<event>, `data` as its string payload) so an
+    // HA automation can react or wake an agent without one holding a call open.
+    CYD_ACTION_HA_EVENT,
 } cyd_action_kind_t;
 
 typedef struct {

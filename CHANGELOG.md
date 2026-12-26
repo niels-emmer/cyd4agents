@@ -9,6 +9,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`ha_event` action: a tap fires a Home Assistant event (D21).** An action row with
+  `{"kind":"ha_event","event":"cyd_trigger","data":"start_build"}` (event `[a-z0-9_]+` ≤ 24, data
+  ≤ 40) POSTs `/api/events/<event>` with `{"data":"<text>"}` (or `{}`) through the existing HA
+  worker queue, so an HA automation can react or wake an agent when the human taps the button. A
+  failure raises the existing "Event failed" toast; `domain`/`service`/`entity` are rejected on
+  this kind.
 - **Timer rows (M14, D20).** A `timer` row (`{id, label, seconds}`) shows a countdown as `M:SS`
   (`H:MM:SS` from an hour); a tap opens a Start / Pause / Reset sheet. Each control emits a `timer`
   event (`start` / `pause` / `reset`); completion sets DONE, raises a non-sticky "Timer done" alert
