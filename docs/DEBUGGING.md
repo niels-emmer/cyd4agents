@@ -31,7 +31,7 @@ heartbeat rather than concluding the board is dead.
 ## A message sheet shows sender but no timestamp
 
 *Cause:* the device clock is not synchronised yet. The board has no RTC; `time/clock.c` starts SNTP
-(`pool.ntp.org`, UDP 123) only when the WiFi station starts, and `cyd_clock_epoch()` reports 0 until
+(`pool.ntp.org`, UDP 123) once WiFi has an IP (from the heartbeat's `refresh_status()`), and `cyd_clock_epoch()` reports 0 until
 the reply arrives (the serial log prints `sntp started (pool.ntp.org)` and then
 `wall clock synced epoch=…`). An offline board, an unprovisioned board, blocked outbound UDP/DNS,
 or a note set before the first sync shows sender and full text with no timestamp. Rows restored with

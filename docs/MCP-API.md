@@ -478,7 +478,7 @@ place and whose tap opens the full-text sheet) and `entity` (a generic Home Assi
 tap opens a domain sheet), plus the
 shared id/label/value limits. `section=all` summarises the types and points at
 `rows`, so an agent asking "what can I draw?" gets the whole table from the device. The rows guide is
-~2.1 KB, which fits the 4096-byte MCP tool-result buffer with ~2 KB to spare; an unknown `section`
+~3.0 KB, which fits the 4096-byte MCP tool-result buffer with ~1 KB to spare; an unknown `section`
 falls back to `all` rather than erroring.
 
 ---
@@ -613,8 +613,8 @@ numbers; the firmware stores them as thousandths internally (the same representa
 
 **Message timestamps.** A `message` row carries a device-owned `ts`: Unix epoch seconds when its
 content was set or changed, formatted as `YYYY-MM-DD HH:MM UTC` in the detail sheet (omitted while
-the clock is unset). The device has no battery-backed RTC; it starts SNTP (`pool.ntp.org`) when
-WiFi starts, so a new or edited message is stamped once the clock has synchronised. `screen_get`
+the clock is unset). The device has no battery-backed RTC; it starts SNTP (`pool.ntp.org`) once
+WiFi has an IP, so a new or edited message is stamped once the clock has synchronised. `screen_get`
 writes `ts` so a cached screen keeps it across a reboot, and `screen_set`/`screen_edit` preserve an
 existing timestamp while `sender`/`text` are unchanged (re-posting the same document or a
 `screen_get` round-trip is still a no-op); `row_update` of `value` (≤ 24 chars) re-stamps. An incoming

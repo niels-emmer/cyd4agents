@@ -37,7 +37,8 @@ L6 corrects the `status.attr` contract text. A model write-path `ESP_ERR_NO_MEM`
 (`CYD_API_UNAVAILABLE`) and leaves the live screen untouched. **0.2.8** is a visual release: the
 climate row title now leads with the same 8×8 accent dot the status row carries, via a reusable
 `build_title_group()` helper, so the two title cards read consistently; no route, tool, limit or
-memory behaviour changed. The remaining deviations are the RAM-only event ring and the em-dash
+memory behaviour changed. The current branch adds M13: message rows open a full-text detail sheet and
+carry device-owned SNTP-stamped `ts` timestamps (D18). The remaining deviations are the RAM-only event ring and the em-dash
 placeholder; everything else is delivered or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
@@ -297,6 +298,7 @@ returned to the dashboard. After flashing the release image (`/debug/*` **404**,
 | 21 | 10 s idle on a static screen: `rev` stable and two captures byte-identical (no 2 s flicker) | device |
 | 22 | `ha_entities` lists real entities for every whitelisted domain; an unsupported domain is `400` without a request | device + HA |
 | 23 | An `entity` row shows live state and each sheet control changes real HA state with a responsive UI, no reboot and a restored dashboard | device + HA |
+| 24 | A `message` row opens a sheet with the full text, sender and device-stamped UTC timestamp; close/backdrop dismisses; `ts` survives reboot | device + human |
 
 Run with HA configured on the accepted unit (2026-12-06): **9** (`ha_states` returned
 `sensor.niels_phone_battery_level` = `66`/`67`), **10** (`ha_call` toggled `light.desk_light`

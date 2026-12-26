@@ -227,7 +227,7 @@ A `message` row is an agent's note on the panel: a sender plus a two-line text p
 open a detail sheet with the sender, a UTC timestamp and the full text (scrollable if it ever needs
 to be), closed with the X icon or a tap on the backdrop.
 
-The board has no battery-backed clock. Once WiFi joins, the firmware syncs UTC with SNTP
+The board has no battery-backed clock. Once WiFi has an IP, the firmware syncs UTC with SNTP
 (`pool.ntp.org`, outbound UDP 123), and a note is stamped when its text is set or changed, or
 re-stamped when an agent patches it. The timestamp travels with the stored screen, so a reboot keeps
 it. Before the first sync — or on a board with no network — the sheet shows the sender and text

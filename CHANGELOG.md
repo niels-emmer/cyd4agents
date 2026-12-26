@@ -14,8 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   timestamp in the header, the complete untruncated text in a vertically scrollable wrapped body, and
   a close icon (a backdrop tap also closes). `/debug/click` opens it by row id and `message-close`
   dismisses it in development builds.
-- **Device-stamped message timestamps.** `time/clock.c` starts SNTP (`pool.ntp.org`) when the WiFi
-  station is up; `cyd_clock_epoch()` reports 0 until the clock is plausible. `message` rows carry a
+- **Device-stamped message timestamps.** `time/clock.c` starts SNTP (`pool.ntp.org`) once WiFi has an IP;
+  `cyd_clock_epoch()` reports 0 until the clock is plausible. `message` rows carry a
   device-owned `ts` (UTC epoch seconds): stamped when sender/text change, preserved for unchanged
   content (idempotent `screen_set`/`screen_edit` and `screen_get` round-trips), preserved across an
   offline reboot restore, and re-stamped by `row_update {value}`. `screen_get` writes `ts`, the parser
