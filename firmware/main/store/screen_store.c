@@ -201,7 +201,9 @@ esp_err_t cyd_screen_store_init(void) {
     const esp_vfs_spiffs_conf_t config = {
         .base_path = MOUNT_POINT,
         .partition_label = "storage",
-        .max_files = 2,
+        // 4: the two screen slots plus the event journal's compaction (old + temp) can be open at
+        // once, and a screen flush can overlap an append on another task.
+        .max_files = 4,
         .format_if_mount_failed = true,
     };
     esp_err_t result = esp_vfs_spiffs_register(&config);

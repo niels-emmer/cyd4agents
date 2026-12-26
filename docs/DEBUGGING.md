@@ -474,11 +474,22 @@ The REST body names the field, e.g. `{"error":"unknown field \"colour\""}`; an M
 
 ## Events are missing / `afterSeq` behaves oddly
 
-1. **Ring overflow.** Capacity 16. More than 16 events between reads drops the oldest; `seq` jumps
-   and the heartbeat's dropped count rises. Use `nextSeq` as the cursor, not a fixed window.
-2. **Reboot.** The ring is RAM-only; `seq` restarts. There is no persistent event history (deferred).
-3. **You read with `after=0`** and got only the retained 16 — that is the whole ring, not a bug.
-4. If `seq` is not increasing at all, taps are not reaching `events.c`; go back to the touch entry.
+1. **Journal full.** The durable history keeps the newest 64 events; when it fills, the oldest 32 are
+   compacted away and `dropped` counts them. A reply that did not fit the 4 KB buffer says
+   `"more":true` and returns `nextSeq` = the last event included: call again with `afterSeq=nextSeq`.
+2. **No journal attached.** If SPIFFS failed to mount (`cyd_screen_store_ready()` false) or the file
+   is unusable, the device falls back to the 16-entry RAM ring; ring overflow then increments
+   `dropped` and the history is lost on reboot. Serial log says
+   `event journal replayed: N records, next seq N` at boot when it is attached.
+3. **Reboot.** With a journal `seq` continues after the last stored event; the serial log line above
+   shows the count replayed. Without one `seq` restarts at 1.
+4. **`since` returns nothing.** The filter matches only events with a wall-clock `at` (UTC epoch
+   seconds) at or after `since`; events recorded while SNTP was unsynchronised have no `at` and are
+   skipped. Check `device_status`/the heartbeat log for `wifi`/time sync, and read unfiltered with
+   `afterSeq` to see them.
+5. **You read with `after=0`** and got the retained events (up to 64, paged by `more`) — that is the
+   whole retained history, not a bug.
+6. If `seq` is not increasing at all, taps are not reaching `events.c`; go back to the touch entry.
 
 ## Reboot loop / watchdog reset
 

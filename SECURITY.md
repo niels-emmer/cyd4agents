@@ -81,8 +81,10 @@ agent / MCP client ──HTTP + bearer──► device ──HTTP + HA token─�
   credentials. Accepted for a device that lives on a desk in the same house.
 - **No rate limiting beyond the HTTP worker pool.** A LAN host can hammer the device; the outcome is
   a reboot or a dropped request, not data loss.
-- **Event ring is RAM-only.** It is lost on reboot, so there is no tamper-evident history (deferred,
-  D05).
+- **Event history is durable but unattributed.** The newest 64 events persist on SPIFFS with a
+  device-stamped wall-clock `at` when SNTP has synced (D19) and survive a reboot, but there is no
+  actor field and no tamper-evident signature: anyone with the device token can read it and the
+  human at the panel is anonymous. Accepted for a single-user panel.
 - **Unauthenticated SNTP.** A spoofed NTP reply can shift the displayed message timestamp; timestamps
   are display-only metadata and no security decision uses the wall clock. Accepted (D18).
 

@@ -9,6 +9,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Durable, wall-clock-stamped event history (M14, D19).** Events now survive a reboot: the newest
+  64 are appended to a SPIFFS journal (`/spiffs/events.log`, fixed 102-byte records), replayed at
+  boot into the 16-entry RAM ring, and `seq` continues after the last stored event. Each event
+  carries `at` (UTC epoch seconds, omitted while SNTP is unsynchronised) alongside `ts` (ms since
+  boot). `events_get` (and `GET /api/events`) gains an optional `since` wall-clock filter and
+  paginates with `more:true` / `nextSeq` when a reply cannot fit the 4 KB buffer. When the journal
+  fills, the oldest 32 records are compacted away and counted in `dropped`.
 - **Message rows open a full-content sheet (M13, D18).** A `message` row gains an accent tap arrow and
   is clickable: a whole-row tap opens a read-only modal with the sender and `YYYY-MM-DD HH:MM UTC`
   timestamp in the header, the complete untruncated text in a vertically scrollable wrapped body, and

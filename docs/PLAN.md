@@ -38,8 +38,9 @@ L6 corrects the `status.attr` contract text. A model write-path `ESP_ERR_NO_MEM`
 climate row title now leads with the same 8×8 accent dot the status row carries, via a reusable
 `build_title_group()` helper, so the two title cards read consistently; no route, tool, limit or
 memory behaviour changed. The current branch adds M13: message rows open a full-text detail sheet and
-carry device-owned SNTP-stamped `ts` timestamps (D18). The remaining deviations are the RAM-only event ring and the em-dash
-placeholder; everything else is delivered or recorded as an accepted/deferred deviation.
+carry device-owned SNTP-stamped `ts` timestamps (D18). The M14 follow-up adds a durable, wall-clock-stamped
+event journal (D19). The remaining deviation is the em-dash placeholder; everything else is delivered
+or recorded as an accepted/deferred deviation.
 
 ## M0 — repo, toolchain, scaffolding
 
@@ -271,6 +272,21 @@ sender `marvin`, `2026-12-26 08:04 UTC`, the full 117-char text and the close ic
 returned to the dashboard. After flashing the release image (`/debug/*` **404**, boot heap
 100,180 B / block 94,208 B) the cached message timestamp survived the reboot (`ts=1798272303`).
 
+## M14 — NTP follow-ups: the device knows what time it is
+
+The SNTP client from M13 unlocked features that were not possible on a board with no wall clock. Each
+item lands as its own verified change with host tests, simulator fixtures where the UI changes, and
+the documentation in the same change.
+
+**Delivered — durable event journal (D19).** Events carry a device-stamped `at` (UTC epoch seconds,
+omitted while unsynchronised); the newest 64 events persist in a SPIFFS journal
+(`/spiffs/events.log`, fixed 102-byte records, header with `dropped`) and replay at boot, continuing
+`seq` after the last stored event. `events_get` gains `since` (wall-clock filter), streams the
+journal plus any newer ring events without a RAM cache, and paginates with `more:true` /
+`nextSeq` when a reply cannot fit the 4 KB buffer. When full, the oldest 32 records are compacted
+away and counted in `dropped`. Host tests cover `at`, `since`, reboot replay, pagination and
+compaction; there is no UI change (no new fixture).
+
 ## Acceptance matrix (run at M6 / re-run on hardware)
 
 | # | Check | Needs |
@@ -325,7 +341,7 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 | G6 | Public `/` alias and unauthenticated `404` | **superseded** — three designed public routes; catch-all gated (D14, F6) |
 | G7 | Bearer compare used `strcmp` | **met** — constant-time compare (F5) |
 | G8 | No simulator / visual gate | **met** — `sim/` + `sim:check` in CI (F8) |
-| G9 | Event ring is RAM-only | **deferred** — documented (D05) |
+| G9 | Event ring is RAM-only | **met** — durable SPIFFS event journal with wall-clock `at`, `since` filter and `seq` continuity across reboot (D19, M14) |
 | G10 | HA `attrs` unused / no any-entity read | **met** — fixed attribute subset + direct entity read (F10) |
 | G11 | HA unconfigured on the accepted unit | **met** — configured and exercised on the accepted unit; the F14 crash found on the first call is fixed and re-verified |
 | G12 | Offline/unknown value shows `-`, not an em dash `—` | **accepted deviation** — the baked Montserrat fonts lack the em dash; widening the font range costs flash (M10 known gap) |
@@ -366,9 +382,10 @@ Recorded so the delivered milestones are not overclaimed. Each row is now either
 
 OTA updates; TLS server; mDNS (v1 — DHCP hostname + reservation instead, D08); SSDP/UPnP and custom UDP
 beacons (deliberately skipped, D08); on-device PNG screenshots; audio/speaker; free-text input;
-multi-agent sessions/screens; widget plug-ins; swipe/double-tap gestures; persistent
-(reboot-surviving) event history; an always-on subscriber implementation (the design allows one
-later); icons (text-only rows in v1 — revisit on a PSRAM board); a dev CLI.
+multi-agent sessions/screens; widget plug-ins; swipe/double-tap gestures; an always-on subscriber
+implementation (the design allows one later; durable history and outbound events narrow it); icons
+(text-only rows in v1 — revisit on a PSRAM board); a dev CLI. (Persistent event history moved from
+deferred to delivered in M14.)
 
 ## Open items
 

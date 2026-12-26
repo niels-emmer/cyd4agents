@@ -88,7 +88,7 @@ Backlight brightness is also persisted and restored at boot.
 ## What the panel shows
 
 - **Welcome** (compiled default): a welcome message and an **OK** button. Tapping OK shows the ready
-  screen with the device IP; the tap is recorded in the event ring.
+  screen with the device IP; the tap is recorded in the durable event history.
 - An agent-pushed screen is cached in SPIFFS and restored at boot before the network starts.
 - Alerts render as a banner; `ask` renders a modal with one row per option (up to 4).
 - The status strip shows WiFi/IP, agent presence, alert count and heap. The screen title is not

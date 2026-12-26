@@ -23,6 +23,9 @@
 typedef struct {
     uint32_t seq;
     uint32_t ts_ms;
+    // Wall-clock stamp (UTC Unix epoch seconds) when the event was added; 0 while the clock is
+    // unsynchronised. Serialised as `at` (omitted when 0) so events stay truthful across reboots.
+    uint32_t at;
     char row_id[CYD_EVENT_ID_LEN];
     char kind[CYD_EVENT_KIND_LEN];
     char data[CYD_EVENT_DATA_LEN];
@@ -60,14 +63,21 @@ typedef struct {
 typedef void (*cyd_events_notify_t)(bool from_lvgl);
 
 void cyd_events_init(void);
+// Attaches the durable event journal at `path` (a SPIFFS file on the device) and replays its
+// retained events into the ring, continuing `seq` from the journal. Call after cyd_events_init and
+// once the filesystem is mounted; returns false when the journal cannot be opened (ring only).
+bool cyd_events_log_enable(const char *path);
 // Starts the 500 ms housekeeping task (alert expiry, prompt lifetime, presence timeout).
 void cyd_events_start(void);
 // The UI registers here; events calls it (outside its own lock) when prompt/alert/presence change.
 void cyd_events_set_notify(cyd_events_notify_t notify);
 
 uint32_t cyd_events_add(const char *row_id, const char *kind, const char *data);
-// Writes {"events":[...],"nextSeq":N,"dropped":N} into `out`.
-bool cyd_events_to_json(uint32_t after, char *out, size_t cap, uint32_t *next_seq);
+// Writes {"events":[...],"nextSeq":N,"dropped":N[,"more":true]} into `out`, oldest-first, for
+// events with seq > `after` and (when `since` != 0) wall-clock `at` >= `since` (unsynced events are
+// skipped by a `since` filter). One reply carries as many events as fit; `more` says to call again
+// with afterSeq = the returned nextSeq. `dropped` counts events evicted from the retained history.
+bool cyd_events_to_json(uint32_t after, uint32_t since, char *out, size_t cap, uint32_t *next_seq);
 uint32_t cyd_events_next_seq(void);
 uint32_t cyd_events_dropped(void);
 

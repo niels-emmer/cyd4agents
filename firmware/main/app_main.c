@@ -113,6 +113,11 @@ void app_main(void) {
     cyd_events_start();
     cyd_ha_start();
     cyd_screen_store_init();
+    // SPIFFS is mounted now: attach the durable event journal and replay its retained events, so a
+    // tap while no agent was listening survives a reboot and carries a wall-clock stamp once synced.
+    if (cyd_screen_store_ready()) {
+        cyd_events_log_enable("/spiffs/events.log");
+    }
 
     cyd_ui_init();
     cyd_app_register_ui();

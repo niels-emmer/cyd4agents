@@ -357,8 +357,12 @@ static cyd_api_result_t events_call(const char *args, size_t len, char *out, siz
                                     size_t err_cap) {
     long after = 0;
     args_int(args, len, "afterSeq", &after);
+    long since = 0;
+    args_int(args, len, "since", &since);
+    if (after < 0) after = 0;
+    if (since < 0) since = 0;
     uint32_t next = 0;
-    if (!cyd_events_to_json((uint32_t)after, out, cap, &next)) {
+    if (!cyd_events_to_json((uint32_t)after, (uint32_t)since, out, cap, &next)) {
         set_err(err, err_cap, "response buffer too small");
         return CYD_API_INTERNAL;
     }
@@ -648,7 +652,9 @@ static const char HELP_TOOLS[] =
     "client that chunks a large POST "
     "gets 501). Use ask for a human decision (it blocks "
     "<=25 s and returns the tap in the same call); use events_get with afterSeq as a cursor "
-    "(0=oldest); use presence to show what you are doing.";
+    "(0=oldest, newest 64 events persist across reboots; pass since as UTC epoch seconds to catch up "
+    "on human activity while you were away, and follow more:true with afterSeq=nextSeq); use "
+    "presence to show what you are doing.";
 
 static const char HELP_CLIENT[] =
     "Connect: POST http://<ip>/mcp, JSON-RPC 2.0, protocol 2025-06-18, stateless, no SSE; GET /mcp "
@@ -689,7 +695,9 @@ static const char HELP_ALL[] =
     "Action kinds: {kind:'ha',domain,service,entity}; {kind:'ha_scene',entity}; "
     "{kind:'event',event,data?}; {kind:'none'}. Event data<=40 chars.\\n"
     "Limits: 8 rows, screen<=3072 bytes, request<=4096 bytes, one pending prompt (5 min), blocking "
-    "calls<=25000 ms, event ring 16 entries (overflow counts dropped).\\n"
+    "calls<=25000 ms, event history 64 entries persisted (durable across reboot; each event has ts "
+    "(ms since boot) and at (UTC epoch, omitted while the clock is unsynced); call again with "
+    "afterSeq=nextSeq while more is true; dropped counts evicted entries).\\n"
     "Tools (20): screen_get, screen_set, screen_edit, row_update, alert, dismiss, ask, "
     "wait_for_answer, cancel_prompt, events_get, presence, ha_states, ha_call, ha_scenes, "
     "ha_entities, ha_config_get, ha_config_set, device_status, set_brightness, help. ha_scenes "

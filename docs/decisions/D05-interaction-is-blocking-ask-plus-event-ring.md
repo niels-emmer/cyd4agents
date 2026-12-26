@@ -1,6 +1,7 @@
 # D05 — Interaction is a blocking `ask` + `wait_for_answer` + an event ring
 
-**Date:** 2026-12-06 · **Status:** accepted
+**Date:** 2026-12-06 · **Status:** accepted; item 3 (RAM-only ring) superseded by
+[D19](D19-event-journal.md) — events are now a durable, wall-clock-stamped SPIFFS journal
 
 ## Context
 

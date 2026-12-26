@@ -29,7 +29,7 @@ $CC $CFLAGS -DCYD_MODEL_TEST_ALLOC_FAIL tests/test_model_oom.c firmware/main/jso
 $CC $CFLAGS tests/test_theme.c firmware/main/json.c firmware/main/model/model_json.c \
   firmware/main/model/model.c firmware/main/model/entity.c tests/stubs/stubs.c -pthread \
   -o "$OUT/test_theme"
-$CC $CFLAGS tests/test_events.c firmware/main/events/events.c \
+$CC $CFLAGS tests/test_events.c firmware/main/events/events.c firmware/main/events/event_log.c \
   firmware/main/model/model.c firmware/main/model/model_json.c firmware/main/model/entity.c \
   firmware/main/json.c tests/stubs/stubs.c -pthread -o "$OUT/test_events"
 $CC $CFLAGS tests/test_store.c -o "$OUT/test_store"

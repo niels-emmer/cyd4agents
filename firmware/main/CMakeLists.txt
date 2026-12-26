@@ -12,6 +12,7 @@ idf_component_register(
     "model/model_json.c"
     "model/entity.c"
     "events/events.c"
+    "events/event_log.c"
     "net/wifi.c"
     "net/ha.c"
     "net/httpd.c"

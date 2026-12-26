@@ -133,8 +133,9 @@ FreeRTOS calls they touch (`tests/stubs/`). No ESP-IDF tree, no board:
 - screen-model validation and limits (`model_json.c`) — 8 rows, title/label/value caps, id slugs,
   duplicate ids, unknown fields, bytes over 3072, round-trip write, the `theme` field/presets, and
   the device-owned message `ts` timestamp rule (stamp on change, preserve on no-op/offline restore);
-- event ring (`events.c`) — order, the 16-entry wrap, `dropped` counting, `events_get` JSON and
-  `afterSeq` filtering;
+- event history (`events.c`, `event_log.c`) — ring fallback order/wrap/`dropped`, the durable
+  journal (record encode/decode, wall-clock `at`, `since`, reboot replay, pagination across a full
+  64-record history, compaction on the 65th event), `events_get` JSON and `afterSeq` filtering;
 - argument / provision-line lookups (`args.c`) — string/int/bool/number lookups, missing keys,
   malformed bodies;
 - the **two-slot store** (`screen_store.c`) — slot selection, inactive-slot write, pointer commit,
