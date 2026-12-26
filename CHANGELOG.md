@@ -9,6 +9,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Timer rows (M14, D20).** A `timer` row (`{id, label, seconds}`) shows a countdown as `M:SS`
+  (`H:MM:SS` from an hour); a tap opens a Start / Pause / Reset sheet. Each control emits a `timer`
+  event (`start` / `pause` / `reset`); completion sets DONE, raises a non-sticky "Timer done" alert
+  and appends a `timer_done` event within the 500 ms housekeeping tick. Runtime state is RAM-only
+  (a reboot returns the timer to idle at its full duration), and a `screen_set` during a run stays
+  a no-op. Simulator fixtures `timer` and `timer-modal` join the visual gate (25 fixtures).
+- **Scheduled alerts.** `alert` accepts `at` (UTC epoch seconds, at most 24 h ahead, requires a
+  synchronised clock): the alert is reserved invisibly with its returned id and appears when the
+  device wall clock reaches `at`, living `timeoutMs` from then; `dismiss` cancels it before or
+  after. A time already due shows immediately; an unsynced clock or a far-future time is a `400`.
+
 - **Durable, wall-clock-stamped event history (M14, D19).** Events now survive a reboot: the newest
   64 are appended to a SPIFFS journal (`/spiffs/events.log`, fixed 102-byte records), replayed at
   boot into the 16-entry RAM ring, and `seq` continues after the last stored event. Each event

@@ -40,6 +40,17 @@ uint32_t cyd_alerts_add(const char *agent, const char *title, const char *body, 
     (void)timeout_ms;
     return 1;
 }
+uint32_t cyd_alerts_add_at(const char *agent, const char *title, const char *body, cyd_tone_t tone,
+                           bool sticky, uint32_t timeout_ms, uint32_t at_epoch) {
+    (void)agent;
+    (void)title;
+    (void)body;
+    (void)tone;
+    (void)sticky;
+    (void)timeout_ms;
+    (void)at_epoch;
+    return 1;
+}
 bool cyd_alerts_dismiss(uint32_t id, bool from_lvgl) {
     (void)id;
     (void)from_lvgl;
@@ -180,13 +191,13 @@ int main(void) {
         CHECK(strchr(guide, '\n') == NULL);
     }
 
-    // The rows section is the full 10-type reference: every type named, with the tap behaviour an
+    // The rows section is the full 11-type reference: every type named, with the tap behaviour an
     // agent needs to choose between them.
     CHECK_EQ_INT(help_section("rows", guide, sizeof(guide), err, sizeof(err)), CYD_API_OK);
     CHECK_CONTAINS(guide, "\"section\":\"rows\"");
     static const char *const types[] = {"status",  "action",  "toggle", "stepper", "divider",
                                         "climate", "multi_status", "scene_bar", "message",
-                                        "entity"};
+                                        "entity",  "timer"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
         CHECK_CONTAINS(guide, types[i]);
     }
@@ -195,6 +206,36 @@ int main(void) {
     CHECK_CONTAINS(guide, "row_update");         // message text patch
     CHECK_CONTAINS(guide, "entity");             // generic HA entity row
     CHECK(strlen(guide) < sizeof(guide));
+
+    // alert {at}: scheduling needs a synced clock, at most 24 h ahead; a time already due shows
+    // now; a negative epoch is refused.
+    {
+        char aout[64];
+        extern void stub_set_epoch(uint32_t epoch);
+        stub_set_epoch(0);
+        static const char *const unsynced = "{\"title\":\"T\",\"at\":1709000000}";
+        CHECK_EQ_INT(cyd_api_call("alert", unsynced, strlen(unsynced), aout, sizeof(aout), err,
+                                  sizeof(err)),
+                     CYD_API_BAD_REQUEST);
+        CHECK_CONTAINS(err, "synchronised clock");
+        stub_set_epoch(1709000000u);
+        static const char *const far = "{\"title\":\"T\",\"at\":1710000000}";
+        CHECK_EQ_INT(cyd_api_call("alert", far, strlen(far), aout, sizeof(aout), err, sizeof(err)),
+                     CYD_API_BAD_REQUEST);
+        CHECK_CONTAINS(err, "too far ahead");
+        static const char *const soon = "{\"title\":\"T\",\"at\":1709000100}";
+        CHECK_EQ_INT(cyd_api_call("alert", soon, strlen(soon), aout, sizeof(aout), err, sizeof(err)),
+                     CYD_API_OK);
+        CHECK_CONTAINS(aout, "\"id\":");
+        static const char *const negative = "{\"title\":\"T\",\"at\":-5}";
+        CHECK_EQ_INT(cyd_api_call("alert", negative, strlen(negative), aout, sizeof(aout), err,
+                                  sizeof(err)),
+                     CYD_API_BAD_REQUEST);
+        static const char *const past = "{\"title\":\"T\",\"at\":1708000000}";
+        CHECK_EQ_INT(cyd_api_call("alert", past, strlen(past), aout, sizeof(aout), err, sizeof(err)),
+                     CYD_API_OK);
+        stub_set_epoch(0);
+    }
 
     // ha_entities: the domain whitelist is enforced before any request, and a whitelisted domain
     // returns the fixed-template list.

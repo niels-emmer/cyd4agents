@@ -1,0 +1,11 @@
+{
+  "status": { "wifi": true, "ha": true },
+  "screen": {
+    "title": "Desk",
+    "rows": [
+      { "id": "tea", "type": "timer", "label": "Tea", "seconds": 240 },
+      { "id": "egg", "type": "timer", "label": "Eggs", "seconds": 180 }
+    ]
+  },
+  "timer": { "id": "tea", "state": "running", "elapsed": 45 }
+}

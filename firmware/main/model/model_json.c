@@ -387,6 +387,9 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     bool has_ts = false;
     bool has_domain = false;
     bool has_options = false;
+    bool has_seconds = false;
+    bool has_tone = false;
+    long seconds = 0;
     char entity_domain[24] = "";
     char option_buf[CYD_ENTITY_OPTIONS_MAX][CYD_OPTION_LEN];
     int option_count = 0;
@@ -429,6 +432,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
                 row->type = CYD_ROW_MESSAGE;
             } else if (strcmp(type, "entity") == 0) {
                 row->type = CYD_ROW_ENTITY;
+            } else if (strcmp(type, "timer") == 0) {
+                row->type = CYD_ROW_TIMER;
             } else {
                 set_error(err, err_cap, "unknown row type \"%s\"", type);
                 return false;
@@ -453,6 +458,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             has_unit = true;
             if (!read_string(json, row->unit, sizeof(row->unit), err, err_cap, "unit")) return false;
         } else if (strcmp(name, "tone") == 0) {
+            has_tone = true;
             char tone[12];
             if (!read_string(json, tone, sizeof(tone), err, err_cap, "tone")) return false;
             row->tone = cyd_tone_parse(tone);
@@ -532,6 +538,17 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             if (!read_string(json, entity_domain, sizeof(entity_domain), err, err_cap, "domain")) {
                 return false;
             }
+        } else if (strcmp(name, "seconds") == 0) {
+            has_seconds = true;
+            if (!cyd_json_int(json, &seconds)) {
+                set_error(err, err_cap, "seconds must be an integer");
+                return false;
+            }
+            if (seconds < 1 || seconds > (long)CYD_TIMER_MAX_SECONDS) {
+                set_error(err, err_cap, "seconds must be 1..%u", (unsigned)CYD_TIMER_MAX_SECONDS);
+                return false;
+            }
+            row->timer.seconds = (uint32_t)seconds;
         } else if (strcmp(name, "options") == 0) {
             has_options = true;
             if (!cyd_json_eat(json, '[')) {
@@ -605,7 +622,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
     switch (row->type) {
         case CYD_ROW_CLIMATE:
             if (has_action || has_on || has_service || has_field || has_value || has_items ||
-                has_message_fields || has_domain || has_options) {
+                has_message_fields || has_domain || has_options || has_seconds) {
                 set_error(err, err_cap,
                           "climate row \"%s\" accepts label, entity, current_value, current_unit, "
                           "target_value, unit, min, max and step only",
@@ -628,7 +645,8 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         case CYD_ROW_SCENE_BAR:
             if (has_action || has_on || has_service || has_field || has_value || has_unit ||
                 has_min || has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
-                has_climate_fields || has_message_fields || has_domain || has_options) {
+                has_climate_fields || has_message_fields || has_domain || has_options ||
+                has_seconds) {
                 set_error(err, err_cap,
                           "%s row \"%s\" accepts id, label and items only",
                           row->type == CYD_ROW_MULTI_STATUS ? "multi_status" : "scene_bar",
@@ -682,7 +700,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
         case CYD_ROW_MESSAGE:
             if (has_action || has_on || has_service || has_field || has_unit || has_min ||
                 has_max || has_step || row->entity[0] != '\0' || row->attr[0] != '\0' ||
-                has_climate_fields || has_items || has_domain || has_options) {
+                has_climate_fields || has_items || has_domain || has_options || has_seconds) {
                 set_error(err, err_cap, "message row \"%s\" accepts sender, text and ts only", row->id);
                 return false;
             }
@@ -700,7 +718,7 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             break;
         case CYD_ROW_ENTITY: {
             if (has_action || has_on || has_service || has_field || has_unit || has_items ||
-                has_climate_fields || has_message_fields || row->attr[0] != '\0') {
+                has_climate_fields || has_message_fields || row->attr[0] != '\0' || has_seconds) {
                 set_error(err, err_cap,
                           "entity row \"%s\" accepts label, entity, domain, options, min, max, "
                           "step, value and tone only",
@@ -776,8 +794,27 @@ static bool parse_row(cyd_json_t *json, cyd_row_t *row, int index, char *err, si
             row->item_count = (uint8_t)option_count;
             break;
         }
+        case CYD_ROW_TIMER:
+            if (has_action || has_on || has_service || has_field || has_value || has_unit ||
+                has_min || has_max || has_step || has_tone || row->entity[0] != '\0' ||
+                row->attr[0] != '\0' || has_items || has_climate_fields || has_message_fields ||
+                has_domain || has_options) {
+                set_error(err, err_cap, "timer row \"%s\" accepts label and seconds only", row->id);
+                return false;
+            }
+            if (!has_seconds || row->timer.seconds == 0) {
+                set_error(err, err_cap, "timer row \"%s\" needs seconds (1..%u)", row->id,
+                          (unsigned)CYD_TIMER_MAX_SECONDS);
+                return false;
+            }
+            // Runtime state is RAM-only: every parse starts a timer idle at its full duration.
+            row->timer.state = CYD_TIMER_IDLE;
+            row->timer.remaining_ms = row->timer.seconds * 1000u;
+            row->timer.deadline_ms = 0;
+            break;
         default:
-            if (has_items || has_climate_fields || has_message_fields || has_domain || has_options) {
+            if (has_items || has_climate_fields || has_message_fields || has_domain || has_options ||
+                has_seconds) {
                 set_error(err, err_cap, "field is not valid for row \"%s\"", row->id);
                 return false;
             }
@@ -1191,6 +1228,7 @@ static const char *type_name(cyd_row_type_t type) {
         case CYD_ROW_SCENE_BAR: return "scene_bar";
         case CYD_ROW_MESSAGE: return "message";
         case CYD_ROW_ENTITY: return "entity";
+        case CYD_ROW_TIMER: return "timer";
         case CYD_ROW_STATUS:
         default: return "status";
     }
@@ -1353,6 +1391,13 @@ bool cyd_model_write_json(const cyd_screen_t *screen, char *out, size_t cap) {
                     w_raw(&w, ",\"max\":"); w_milli(&w, row->max_m);
                     w_raw(&w, ",\"step\":"); w_milli(&w, row->step_m);
                 }
+                break;
+            }
+            case CYD_ROW_TIMER: {
+                char seconds[16];
+                snprintf(seconds, sizeof(seconds), ",\"seconds\":%lu",
+                         (unsigned long)row->timer.seconds);
+                w_raw(&w, seconds);
                 break;
             }
             case CYD_ROW_DIVIDER:

@@ -286,6 +286,12 @@ bool cyd_model_patch_row(const char *id, const cyd_row_patch_t *patch, char *err
         if (strcmp(row->id, id) != 0) {
             continue;
         }
+        if (row->type == CYD_ROW_TIMER && (patch->has_value || patch->has_tone)) {
+            // A timer row carries label and seconds only; value/tone are rejected by the parser and
+            // never written back, so patching them would silently diverge from the document.
+            snprintf(err, err_cap, "timer row accepts label only");
+            break;
+        }
         bool changed = false;
         if (patch->has_value) {
             if (row->type == CYD_ROW_STEPPER) {
@@ -406,6 +412,10 @@ static bool row_payload_equal(const cyd_row_t *a, const cyd_row_t *b) {
                 }
             }
             return true;
+        case CYD_ROW_TIMER:
+            // Only the configured duration is document content; running state is RAM-only, so a
+            // screen_set during a running timer stays a no-op.
+            return a->timer.seconds == b->timer.seconds;
         default:
             return true;
     }
@@ -546,4 +556,109 @@ bool cyd_model_to_json(char *out, size_t cap) {
     const bool ok = cyd_model_write_json(&s_screen, out, cap);
     unlock();
     return ok;
+}
+
+uint32_t cyd_model_timer_remaining_ms(const cyd_row_t *row, uint32_t now_ms) {
+    if (row == NULL || row->type != CYD_ROW_TIMER) {
+        return 0;
+    }
+    switch (row->timer.state) {
+        case CYD_TIMER_RUNNING: {
+            // Signed difference so the wrap of the monotonic ms clock cannot invent time.
+            const int32_t left = (int32_t)(row->timer.deadline_ms - now_ms);
+            return left > 0 ? (uint32_t)left : 0;
+        }
+        case CYD_TIMER_DONE:
+            return 0;
+        case CYD_TIMER_IDLE:
+        case CYD_TIMER_PAUSED:
+        default:
+            return row->timer.remaining_ms;
+    }
+}
+
+bool cyd_model_timer_control(const char *id, cyd_timer_op_t op, uint32_t now_ms, bool *changed_out) {
+    bool found = false;
+    bool moved = false;
+    lock();
+    for (int i = 0; i < s_screen.row_count; i++) {
+        cyd_row_t *row = &s_screen.rows[i];
+        if (row->type != CYD_ROW_TIMER || strcmp(row->id, id) != 0) {
+            continue;
+        }
+        found = true;
+        cyd_timer_t *timer = &row->timer;
+        const uint32_t full_ms = timer->seconds * 1000u;
+        bool changed = false;
+        switch (op) {
+            case CYD_TIMER_OP_START: {
+                if (timer->state == CYD_TIMER_RUNNING) {
+                    break;
+                }
+                if (timer->state != CYD_TIMER_PAUSED || timer->remaining_ms == 0) {
+                    timer->remaining_ms = full_ms;
+                }
+                timer->state = CYD_TIMER_RUNNING;
+                timer->deadline_ms = now_ms + timer->remaining_ms;
+                changed = true;
+                break;
+            }
+            case CYD_TIMER_OP_PAUSE: {
+                if (timer->state != CYD_TIMER_RUNNING) {
+                    break;
+                }
+                const uint32_t left = cyd_model_timer_remaining_ms(row, now_ms);
+                timer->remaining_ms = left;
+                timer->deadline_ms = 0;
+                timer->state = left == 0 ? CYD_TIMER_DONE : CYD_TIMER_PAUSED;
+                changed = true;
+                break;
+            }
+            case CYD_TIMER_OP_RESET:
+            default: {
+                if (timer->state != CYD_TIMER_IDLE || timer->remaining_ms != full_ms) {
+                    timer->state = CYD_TIMER_IDLE;
+                    timer->remaining_ms = full_ms;
+                    timer->deadline_ms = 0;
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (changed) {
+            s_screen.rev++;
+        }
+        moved = changed;
+        break;
+    }
+    unlock();
+    if (changed_out != NULL) {
+        *changed_out = moved;
+    }
+    return found;
+}
+
+bool cyd_model_timer_tick(uint32_t now_ms, char *done_id, size_t cap) {
+    bool completed = false;
+    lock();
+    for (int i = 0; i < s_screen.row_count; i++) {
+        cyd_row_t *row = &s_screen.rows[i];
+        if (row->type != CYD_ROW_TIMER || row->timer.state != CYD_TIMER_RUNNING) {
+            continue;
+        }
+        if ((int32_t)(now_ms - row->timer.deadline_ms) < 0) {
+            continue;
+        }
+        row->timer.state = CYD_TIMER_DONE;
+        row->timer.remaining_ms = 0;
+        row->timer.deadline_ms = 0;
+        s_screen.rev++;
+        if (done_id != NULL && cap > 0) {
+            copy_str(done_id, cap, row->id);
+        }
+        completed = true;
+        break;
+    }
+    unlock();
+    return completed;
 }
