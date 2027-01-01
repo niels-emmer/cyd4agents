@@ -82,7 +82,7 @@ detail, entity sheets, thermostat, timer sheet, status sheet, dense screens).
 
 ## Quick start: set up on your CYD
 
-You need the **original micro-USB Sunton ESP32-2432S028R** ("CYD"): ESP32, **4 MB flash**, **no PSRAM**, an **ILI9341** 320×240 panel and an XPT2046 touch controller. Some dual-USB "CYD2USB" boards ship a different panel and will show a white screen — see [`docs/DISPLAY-HARDWARE.md`](docs/DISPLAY-HARDWARE.md).
+You need the **original micro-USB Sunton ESP32-2432S028R** ("CYD"): ESP32, **4 MB flash**, **no PSRAM**, an **ILI9341** 320×240 panel and an XPT2046 touch controller. Some dual-USB "CYD2USB" boards ship a different panel and will show a white screen — see [`docs/DISPLAY-HARDWARE.md`](docs/DISPLAY-HARDWARE.md). A wider field guide to the board (pin map, flash layout, web flasher, DRAM budget, symptom→cause) is [`docs/CYD-HARDWARE.md`](docs/CYD-HARDWARE.md).
 
 **Prerequisites** (build-from-source path): **Docker** (builds the firmware in the pinned `espressif/idf` image), **`esptool`** on the host (`pipx install esptool`), **Node ≥ 22** only to run the `npm` shortcuts, a **2.4 GHz** WiFi network and the board on USB.
 
