@@ -95,6 +95,7 @@ instead of resetting.
 | Anything involving the network surface or secrets | [`SECURITY.md`](SECURITY.md) and [`docs/threat-models/device.md`](docs/threat-models/device.md) |
 | Module boundaries, data flow, pin map, resource budget | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Panel variant, washed-out colours, LVGL stack overflow on tap | [`docs/DISPLAY-HARDWARE.md`](docs/DISPLAY-HARDWARE.md) |
+| Bringing up the board itself: pins, flash layout, web flasher, DRAM budget | [`docs/CYD-HARDWARE.md`](docs/CYD-HARDWARE.md) — field guide from the original bring-up |
 
 ## Hardware traps
 
